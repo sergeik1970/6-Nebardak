@@ -6,6 +6,7 @@ import {
 import { describe, expect, it } from "vitest";
 import {
     furnitureBelongsToRoom,
+    furnitureEditableInRoom,
     furnitureError,
     furnitureConflicts,
     furnitureInsideRoom,
@@ -276,6 +277,22 @@ describe("furniture in the selected room", () => {
     it("assigns a piece to the room its centre stands in", () => {
         expect(furnitureBelongsToRoom({ ...item, x: 0, y: 0 }, room)).toBe(true);
         expect(furnitureBelongsToRoom({ ...item, x: 5000, y: 0 }, room)).toBe(false);
+    });
+    it("keeps a stray piece outside every room editable, but not another room's", () => {
+        const kitchen = {
+            name: "Кухня",
+            kind: "kitchen" as const,
+            rects: [{ left: 3100, top: 0, right: 6000, bottom: 3000 }],
+        };
+        const rooms = [room, kitchen];
+        expect(furnitureEditableInRoom({ ...item, x: 0, y: 0 }, room, rooms)).toBe(true);
+        // In the kitchen: a quiet layer while the bedroom is chosen.
+        expect(furnitureEditableInRoom({ ...item, x: 4000, y: 0 }, room, rooms)).toBe(false);
+        // Past the contour, as a bed left outside after a wall edit.
+        expect(furnitureEditableInRoom({ ...item, x: 7000, y: 0 }, room, rooms)).toBe(true);
+        // Centred in the wall between the two rooms.
+        expect(furnitureEditableInRoom({ ...item, x: 2600, y: 0 }, room, rooms)).toBe(true);
+        expect(furnitureEditableInRoom({ ...item, x: 7000, y: 0 }, null, rooms)).toBe(true);
     });
     it("pulls a piece flush to a near wall and leaves a far one alone", () => {
         const walls = [

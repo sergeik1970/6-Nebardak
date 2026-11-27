@@ -1,11 +1,14 @@
-import { projectsService } from "@/services/projectsService";
+import { projectsService, type ProjectsApi } from "@/services/projectsService";
+import { normalizeProjectDocument, readProjectDocument } from "@/shared/lib/project-scope/document";
 import {
     PROJECT_STORAGE_PREFIX,
     createNamespacedStorage,
     getGuestStorage,
+    parseProjectId,
     projectStorageNamespace,
+    type KeyValueStorage,
 } from "@/shared/lib/project-scope/storage";
-import { ProjectSync, type BroadcastLike } from "./ProjectSync";
+import { ProjectSync, SYNC_META_KEY, hashProjectDocument, type BroadcastLike } from "./ProjectSync";
 
 /**
  * One engine per open project, kept across the steps of the flow so moving
@@ -78,6 +81,81 @@ export const forgetProjectCache = (projectId: string): void => {
         current = null;
     }
     removeKeys(projectStorageNamespace(projectId));
+};
+
+interface LocalChange {
+    projectId: string;
+    scoped: KeyValueStorage;
+    hash: string;
+}
+
+/**
+ * Cached projects whose local content differs from what this device last
+ * synced. The content decides, not the shared `dirty` flag: pages set it on
+ * every write, even of the same state, and another tab's save can clear it
+ * while this tab's edits are still unsent.
+ */
+const locallyChangedProjects = (): LocalChange[] => {
+    const storage = typeof window === "undefined" ? null : window.localStorage;
+    const base = getGuestStorage();
+    if (!storage || !base) return [];
+    const suffix = `:${SYNC_META_KEY}`;
+    const changed: LocalChange[] = [];
+    try {
+        for (let index = 0; index < storage.length; index += 1) {
+            const key = storage.key(index);
+            if (!key?.startsWith(PROJECT_STORAGE_PREFIX) || !key.endsWith(suffix)) continue;
+            const projectId = parseProjectId(
+                key.slice(PROJECT_STORAGE_PREFIX.length, key.length - suffix.length),
+            );
+            if (!projectId) continue;
+            const scoped = createNamespacedStorage(base, projectStorageNamespace(projectId));
+            const meta = JSON.parse(scoped.getItem(SYNC_META_KEY) ?? "null") as {
+                syncedHash?: unknown;
+            } | null;
+            const local = readProjectDocument(scoped);
+            if (!meta || local.status !== "success") continue;
+            const hash = hashProjectDocument(local.value);
+            if (hash !== meta.syncedHash) changed.push({ projectId, scoped, hash });
+        }
+    } catch {
+        // Blocked or corrupt storage: nothing readable to warn about.
+    }
+    return changed;
+};
+
+/**
+ * Projects whose edits on this device never reached the account: the save was
+ * refused (expired session, conflict) or could not be sent (offline). Their
+ * local copy is the only one, so forgetting it loses the work. A save sent as
+ * a tab closed may have landed unheard, so the account is asked before warning.
+ */
+export const projectsWithUnsavedChanges = async (
+    api: Pick<ProjectsApi, "get"> = projectsService,
+): Promise<string[]> => {
+    const unsaved: string[] = [];
+    for (const change of locallyChangedProjects()) {
+        try {
+            const server = await api.get(change.projectId);
+            const remote = normalizeProjectDocument(server.document);
+            if (remote.status === "success" && hashProjectDocument(remote.value) === change.hash) {
+                // It landed: record that, as opening the project would.
+                change.scoped.setItem(
+                    SYNC_META_KEY,
+                    JSON.stringify({
+                        revision: server.revision,
+                        syncedHash: change.hash,
+                        dirty: false,
+                    }),
+                );
+                continue;
+            }
+        } catch {
+            // Unreachable, signed out or deleted: the local copy may be the only one.
+        }
+        unsaved.push(change.projectId);
+    }
+    return unsaved;
 };
 
 /**

@@ -84,6 +84,22 @@ describe("drawing project files", () => {
             ),
         ).toThrow();
     });
+    it("renames a repeated door or window id instead of losing the drawing", () => {
+        const window = { id: "window-2", wall: "top", offset: 100, width: 900 };
+        const parsed = parseDrawingProject(
+            JSON.stringify({
+                format: "stylefinder-drawing",
+                version: 1,
+                scene: {
+                    ...scene,
+                    windows: [window, { ...window, offset: 1500 }],
+                },
+            }),
+        );
+        expect(parsed.windows.map((item) => item.id)).toEqual(["window-2", "window-3"]);
+        expect(parsed.windows.map((item) => item.offset)).toEqual([100, 1500]);
+        expect(parsed.segments).toEqual(scene.segments);
+    });
     it("rejects foreign files and future schema versions", () => {
         for (const text of [
             "{",

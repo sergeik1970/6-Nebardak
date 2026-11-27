@@ -75,6 +75,8 @@ import {
 } from "@/shared/lib/furniture-planner";
 import styles from "./index.module.scss";
 import { byPointer, isTouchFirst } from "./pointer-wording";
+import { isCoordinatesShortcut, isRedoShortcut, isUndoShortcut } from "./shortcuts";
+import { ensureUniqueOpeningIds, nextOpeningId } from "./opening-ids";
 import FurnitureEditor from "./FurnitureEditor";
 import MeasureTool from "./MeasureTool";
 import {
@@ -244,6 +246,12 @@ interface WallAnchorFeedback {
     attachment: WallAnchorAttachment;
 }
 
+/** The selected wall, as the drag found it. */
+interface WallSelection {
+    contourEdge: number | null;
+    segmentWallId: string | null;
+}
+
 interface ContourWallDrag {
     kind: "contour";
     selectedEdgeIndex: number;
@@ -252,6 +260,12 @@ interface ContourWallDrag {
     startScene: Scene;
     startPreview: RoomPreview;
     changed: boolean;
+    /**
+     * Put back when the drag is cancelled or changes nothing: on the way the
+     * selection follows the wall into the moved contour, whose edges may be
+     * numbered from another corner, so that number names another wall here.
+     */
+    selectionBefore: WallSelection;
 }
 
 interface SegmentWallDrag {
@@ -261,6 +275,7 @@ interface SegmentWallDrag {
     startScene: Scene;
     startPreview: RoomPreview | null;
     changed: boolean;
+    selectionBefore: WallSelection;
 }
 
 type WallDrag = ContourWallDrag | SegmentWallDrag;
@@ -514,8 +529,8 @@ const readEditorSession = (): Scene | null => {
         return bindLegacyOpenings(
             cloneScene({
                 segments: ensureUniqueDrawWallSegmentIds(parsed.segments as DrawWallSegment[]),
-                doors: parsed.doors as DoorOpening[],
-                windows: parsed.windows as WindowOpening[],
+                doors: ensureUniqueOpeningIds(parsed.doors as DoorOpening[], "door"),
+                windows: ensureUniqueOpeningIds(parsed.windows as WindowOpening[], "window"),
                 ...(Array.isArray(parsed.radiators)
                     ? { radiators: parsed.radiators.filter(isDraftRadiator) }
                     : {}),
@@ -4520,6 +4535,8 @@ const DrawRoom: React.FC = () => {
         if (!preview || selectedContourWallEdge === null) return null;
         const start = preview.contour[selectedContourWallEdge];
         const end = preview.contour[(selectedContourWallEdge + 1) % preview.contour.length];
+        // The selection is an edge number; a contour from undo or redo may be shorter.
+        if (!start || !end) return null;
         return {
             edgeIndex: selectedContourWallEdge,
             start,
@@ -5203,6 +5220,10 @@ const DrawRoom: React.FC = () => {
                 startScene: cloneScene(scene),
                 startPreview: preview,
                 changed: false,
+                selectionBefore: {
+                    contourEdge: selectedEdgeIndex,
+                    segmentWallId: selectedSegmentWallId,
+                },
             };
             setActiveContourWallGrab({ edgeIndex: selectedEdgeIndex, grab });
             setSelectedOpening(null);
@@ -5219,7 +5240,7 @@ const DrawRoom: React.FC = () => {
                 // Pointer capture is progressive enhancement only.
             }
         },
-        [preview, scene, selectedContourWallEdge, tool],
+        [preview, scene, selectedContourWallEdge, selectedSegmentWallId, tool],
     );
 
     const startSegmentWallDrag = useCallback(
@@ -5235,6 +5256,10 @@ const DrawRoom: React.FC = () => {
             event.preventDefault();
             event.stopPropagation();
             const segment = getDrawWallRun(scene.segments, segmentId)!;
+            const selectionBefore = {
+                contourEdge: selectedContourWallEdge,
+                segmentWallId: segmentId,
+            };
             const selectedWallIsHorizontal = segment.start.y === segment.end.y;
             const attachedPoint = grab === "start" ? segment.start : segment.end;
             const supportingContourEdge =
@@ -5255,6 +5280,7 @@ const DrawRoom: React.FC = () => {
                           startScene: cloneScene(scene),
                           startPreview: preview!,
                           changed: false,
+                          selectionBefore,
                       }
                     : {
                           kind: "segment",
@@ -5263,6 +5289,7 @@ const DrawRoom: React.FC = () => {
                           startScene: cloneScene(scene),
                           startPreview: preview,
                           changed: false,
+                          selectionBefore,
                       };
             setSelectedOpening(null);
             setHoverPoint(null);
@@ -5280,7 +5307,7 @@ const DrawRoom: React.FC = () => {
                 // Pointer capture is progressive enhancement only.
             }
         },
-        [preview, scene, selectedSegmentWallId, tool],
+        [preview, scene, selectedContourWallEdge, selectedSegmentWallId, tool],
     );
 
     const handleBoardPointerMove = useCallback(
@@ -5904,7 +5931,7 @@ const DrawRoom: React.FC = () => {
             }
             const offset = resolved.offset;
             if (kind === "door") {
-                const id = `door-${scene.doors.length + 1}`;
+                const id = nextOpeningId("door", scene.doors);
                 const candidate = createDoorOpening(
                     id,
                     target.segment,
@@ -5936,7 +5963,7 @@ const DrawRoom: React.FC = () => {
                         : `${getDoorCatalogItem(selectedDoorKind).label} дверь добавлена. Уточните ширину и положение в карточке.`,
                 );
             } else {
-                const id = `window-${scene.windows.length + 1}`;
+                const id = nextOpeningId("window", scene.windows);
                 commitScene({
                     ...scene,
                     windows: [
@@ -6184,6 +6211,9 @@ const DrawRoom: React.FC = () => {
                 return;
             }
             commitScene({ ...scene, segments: added.segments });
+            // The new wall renumbers the contour and its runs.
+            setSelectedContourWallEdge(null);
+            setSelectedSegmentWallId(null);
             setTool(keyboardTool);
             setKeyboardEntryOpen(false);
             setNotice(
@@ -6875,6 +6905,8 @@ const DrawRoom: React.FC = () => {
         setActiveContourWallGrab(null);
         sceneForInteractionRef.current = cloneScene(drag.startScene);
         setHistory((current) => ({ ...current, present: cloneScene(drag.startScene) }));
+        setSelectedContourWallEdge(drag.selectionBefore.contourEdge);
+        setSelectedSegmentWallId(drag.selectionBefore.segmentWallId);
         if (capturedPointerRef.current !== null) {
             try {
                 boardRef.current?.releasePointerCapture(capturedPointerRef.current);
@@ -6907,6 +6939,8 @@ const DrawRoom: React.FC = () => {
                         ...current,
                         present: cloneScene(contourDrag.startScene),
                     }));
+                    setSelectedContourWallEdge(contourDrag.selectionBefore.contourEdge);
+                    setSelectedSegmentWallId(contourDrag.selectionBefore.segmentWallId);
                     setNotice("Стена осталась на прежнем месте.");
                     return;
                 }
@@ -7113,6 +7147,10 @@ const DrawRoom: React.FC = () => {
                 future: [cloneScene(current.present), ...current.future],
             };
         });
+        // A wall is selected by its place in the contour, which the restored
+        // drawing may not have or may give to another wall.
+        setSelectedContourWallEdge(null);
+        setSelectedSegmentWallId(null);
         setNotice("Последнее действие отменено.");
     }, []);
 
@@ -7126,6 +7164,8 @@ const DrawRoom: React.FC = () => {
                 future: current.future.slice(1),
             };
         });
+        setSelectedContourWallEdge(null);
+        setSelectedSegmentWallId(null);
         setNotice("Действие возвращено.");
     }, []);
 
@@ -7139,6 +7179,10 @@ const DrawRoom: React.FC = () => {
             return;
         if (!window.confirm("Очистить контур, проёмы и всю мебель?")) return;
         commitScene(EMPTY_SCENE);
+        // A remembered wall number would otherwise select a wall of the next room drawn.
+        setSelectedContourWallEdge(null);
+        setSelectedSegmentWallId(null);
+        setSelectedOpening(null);
         setTool("wall");
         setNotice(
             byPointer(
@@ -7392,7 +7436,7 @@ const DrawRoom: React.FC = () => {
                     'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]',
                 ),
             );
-            if (event.altKey && event.key.toLowerCase() === "k") {
+            if (isCoordinatesShortcut(event, isTyping)) {
                 event.preventDefault();
                 openKeyboardEntry();
                 return;
@@ -7426,7 +7470,7 @@ const DrawRoom: React.FC = () => {
                     else endWallChain("Незавершённый сегмент отменён.");
                     return;
                 }
-                if (!plain && event.key.toLowerCase() === "z") {
+                if (isUndoShortcut(event) || isRedoShortcut(event)) {
                     endWallChain("Рисование стены закончено.");
                 }
             }
@@ -7496,10 +7540,12 @@ const DrawRoom: React.FC = () => {
                 setNotice("Незавершённый сегмент отменён.");
                 stopWallDrawing();
             }
-            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+            if (isRedoShortcut(event)) {
                 event.preventDefault();
-                if (event.shiftKey) redo();
-                else undo();
+                redo();
+            } else if (isUndoShortcut(event)) {
+                event.preventDefault();
+                undo();
             }
         };
         window.addEventListener("keydown", handleKey);
@@ -7682,6 +7728,7 @@ const DrawRoom: React.FC = () => {
             })),
         [renderedRoomRegions],
     );
+    const furnitureRooms = useMemo(() => regionRooms.map(({ room }) => room), [regionRooms]);
     const resultStep = activeToolGroup === "result";
     const resultSummary = useMemo(() => {
         if (!resultStep) return null;
@@ -11182,6 +11229,7 @@ const DrawRoom: React.FC = () => {
                                 ) : null
                             }
                             room={furnitureRoom}
+                            rooms={furnitureRooms}
                             onChange={(furniture) =>
                                 commitScene({ ...sceneForInteractionRef.current, furniture })
                             }

@@ -19,6 +19,19 @@ import { trackGoal } from "@/shared/lib/analytics";
  */
 const loadProjectSync = () => import("@/shared/lib/project-sync/registry");
 
+/**
+ * Signing out forgets this device's project copies. When a save was refused
+ * (expired session, conflict) or could not be sent (offline), that copy holds
+ * the only version of the edits, so the person decides, not the sign-out.
+ */
+const confirmLosingUnsaved = (unsavedProjects: number): boolean =>
+    unsavedProjects === 0 ||
+    window.confirm(
+        "Не все изменения в проектах сохранены в аккаунте: не было сети, закончилась сессия или проект изменили в другом месте.\n\n" +
+            "Если выйти сейчас, эти изменения пропадут с этого устройства. Чтобы их сохранить, нажмите «Отмена», войдите снова или дождитесь сети.\n\n" +
+            "Выйти и удалить несохранённые изменения?",
+    );
+
 /** How the current session began on this page; drives the guest-draft import. */
 export interface AuthEvent {
     kind: "login" | "register";
@@ -32,8 +45,9 @@ interface AuthContextType {
     login: (data: LoginData) => Promise<LoginResult>;
     confirmLoginCode: (challenge: string, code: string) => Promise<void>;
     register: (data: RegisterData) => Promise<void>;
-    logout: () => Promise<void>;
-    logoutEverywhere: () => Promise<void>;
+    /** Resolves false when the person chose to stay and keep unsaved project edits. */
+    logout: () => Promise<boolean>;
+    logoutEverywhere: () => Promise<boolean>;
     verifyEmail: (token: string) => Promise<void>;
     /** Resolves false when the password changed but a sign-in is still needed. */
     resetPassword: (token: string, password: string) => Promise<boolean>;
@@ -146,20 +160,24 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         // device's copies so the next person here cannot open them.
         const sync = await loadProjectSync();
         await sync.flushProjectSync();
+        if (!confirmLosingUnsaved((await sync.projectsWithUnsavedChanges()).length)) return false;
         try {
             await authService.logout();
         } finally {
             sync.purgeProjectCaches();
             commitUser(null);
         }
+        return true;
     }, [commitUser]);
 
     const logoutEverywhere = useCallback(async () => {
         const sync = await loadProjectSync();
         await sync.flushProjectSync();
+        if (!confirmLosingUnsaved((await sync.projectsWithUnsavedChanges()).length)) return false;
         await authService.logoutEverywhere();
         sync.purgeProjectCaches();
         commitUser(null);
+        return true;
     }, [commitUser]);
 
     const verifyEmail = useCallback(

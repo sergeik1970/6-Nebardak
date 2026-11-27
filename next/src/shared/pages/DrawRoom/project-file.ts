@@ -7,6 +7,7 @@ import {
     type Room,
 } from "@/shared/lib/furniture-planner";
 import { readFurniture, type DrawFurniture } from "./furniture";
+import { ensureUniqueOpeningIds } from "./opening-ids";
 
 export interface DrawingProjectScene {
     segments: DrawWallSegment[];
@@ -31,6 +32,8 @@ const unique = (items: unknown[]) => {
         new Set(ids).size === ids.length
     );
 };
+const named = (items: unknown[]) =>
+    items.every((v) => record(v) && typeof v.id === "string" && v.id.length > 0);
 const opening = (v: unknown) =>
     record(v) &&
     typeof v.id === "string" &&
@@ -68,7 +71,7 @@ export function parseDrawingProject(text: string): DrawingProjectScene {
     const s = value.scene;
     if (!Array.isArray(s.segments) || !Array.isArray(s.doors) || !Array.isArray(s.windows))
         return fail();
-    if (![s.segments, s.doors, s.windows].every(unique)) return fail();
+    if (!unique(s.segments) || !named(s.doors) || !named(s.windows)) return fail();
     if (!s.segments.every((v) => record(v) && point(v.start) && point(v.end))) return fail();
     if (
         !s.doors.every(
@@ -137,5 +140,13 @@ export function parseDrawingProject(text: string): DrawingProjectScene {
         (!Array.isArray(s.furniture) || furniture.length !== s.furniture.length)
     )
         return fail();
-    return { ...s, furniture } as unknown as DrawingProjectScene;
+    // A new door or window could once take a number still in use. Rename the
+    // repeat instead of refusing: the cloud save and the guest import read the
+    // drawing here too, and a refusal there dropped the whole plan.
+    return {
+        ...s,
+        doors: ensureUniqueOpeningIds(s.doors as unknown as DoorOpening[], "door"),
+        windows: ensureUniqueOpeningIds(s.windows as unknown as WindowOpening[], "window"),
+        furniture,
+    } as unknown as DrawingProjectScene;
 }

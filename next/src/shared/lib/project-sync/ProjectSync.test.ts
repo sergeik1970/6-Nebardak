@@ -338,6 +338,35 @@ describe("ProjectSync", () => {
         });
     });
 
+    it("does not let a reloaded stale tab push its copy over another tab's save", async () => {
+        const base = new MemoryStorage();
+        const server = makeApi();
+        const tabA = new ProjectSync({ projectId: PROJECT_ID, base, api: server.api });
+        const tabB = new ProjectSync({ projectId: PROJECT_ID, base, api: server.api });
+        await tabA.load();
+        await tabB.load();
+
+        // A saves revision 4; B still builds on 3 and writes its own copy over the shared one.
+        editDraft(tabA, 1, "Лофт");
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(server.serverRevision).toBe(4);
+        editDraft(tabB, 2, "Сканди");
+        expect(JSON.parse(base.getItem(SYNC_META_KEY)!)).toMatchObject({
+            revision: 3,
+            dirty: true,
+        });
+
+        // B is reloaded before its own save goes out.
+        tabB.dispose();
+        const reloaded = new ProjectSync({ projectId: PROJECT_ID, base, api: server.api });
+        await reloaded.load();
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+
+        expect(reloaded.getState().status).toBe("conflict");
+        expect(server.api.saveDocument).toHaveBeenCalledTimes(1);
+        expect(server.serverRevision).toBe(4);
+    });
+
     it("opens the cached copy offline but refuses without one", async () => {
         const base = new MemoryStorage();
         (await loaded({ base })).sync.dispose();

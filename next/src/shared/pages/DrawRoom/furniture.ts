@@ -144,6 +144,22 @@ export const furnitureBelongsToRoom = (item: DrawFurniture, room: FurnitureRoom)
     );
 };
 
+/**
+ * The pieces the person works on while this room is chosen: its own, and the
+ * strays whose centre stands in no room at all (outside the contour, in a wall,
+ * left behind by a wall edit). Other rooms' furniture stays a quiet layer; a
+ * stray must not, or nothing could pick it up to move it back or delete it.
+ * `rooms` is every room on the plan, the chosen one included.
+ */
+export const furnitureEditableInRoom = (
+    item: DrawFurniture,
+    room: FurnitureRoom | null,
+    rooms: readonly FurnitureRoom[],
+) =>
+    !room ||
+    furnitureBelongsToRoom(item, room) ||
+    !rooms.some((other) => furnitureBelongsToRoom(item, other));
+
 const wallRect = (wall: DrawWallSegment, thickness: number): Rect => ({
     x: Math.min(wall.start.x, wall.end.x) - thickness / 2,
     y: Math.min(wall.start.y, wall.end.y) - thickness / 2,

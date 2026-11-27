@@ -227,7 +227,8 @@ const SessionsSection: React.FC = () => {
         setIsBusy(true);
         setFeedback(null);
         try {
-            await logoutEverywhere();
+            // Staying to keep unsaved project edits leaves the button usable.
+            if (!(await logoutEverywhere())) setIsBusy(false);
         } catch (caught) {
             setFeedback({ kind: "error", text: errorText(caught, "Не удалось завершить сеансы") });
             setIsBusy(false);

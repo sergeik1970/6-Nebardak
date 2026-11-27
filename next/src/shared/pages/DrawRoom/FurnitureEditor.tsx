@@ -9,6 +9,7 @@ import {
 } from "@/shared/lib/furniture-planner";
 import {
     furnitureBelongsToRoom,
+    furnitureEditableInRoom,
     furnitureDefinition,
     furnitureError,
     furnitureConflicts,
@@ -50,6 +51,7 @@ const SHORTCUT_LIST: [string, string][] = [
     ["Shift + щелчок", "Поставить несколько одинаковых"],
     ["⌥ / Alt при переносе", "Без магнитов и автоповорота"],
     ["⌘Z / Ctrl+Z", "Отменить"],
+    ["⌘⇧Z / Ctrl+Y", "Вернуть отменённое"],
     ["Esc", "Снять выбор, отменить перенос"],
 ];
 export default function FurnitureEditor({
@@ -62,6 +64,7 @@ export default function FurnitureEditor({
     doorObstacles,
     radiatorObstacles,
     room,
+    rooms,
     presented = false,
     autoLayout,
     onChange,
@@ -81,6 +84,8 @@ export default function FurnitureEditor({
     autoLayout?: React.ReactNode;
     /** Pieces are placed in this room only; others' furniture stays a quiet layer. */
     room: FurnitureRoom | null;
+    /** Every room on the plan: a piece standing in none of them stays editable. */
+    rooms: readonly FurnitureRoom[];
     onChange: (items: DrawFurniture[]) => void;
 }) {
     const [board, setBoard] = useState<SVGSVGElement | null>(null);
@@ -169,14 +174,26 @@ export default function FurnitureEditor({
         } else update(next);
     };
     const update = (item: DrawFurniture) => {
-        if (items.find((old) => old.id === item.id)?.locked) {
+        const stored = items.find((old) => old.id === item.id);
+        if (stored?.locked) {
             setMessage("Предмет закреплён. Разблокируйте его для редактирования.");
             return;
         }
         const reason = error(item);
         if (reason) {
-            setMessage(`Это положение не сохранено. ${reason}`);
-            if (reposition) setReposition(item);
+            // A stray stands in no room yet: its steps are kept, as for a turned
+            // piece, and saved once it stands free inside the chosen room.
+            const stray = Boolean(stored && !inRoom(stored));
+            const elsewhere =
+                stray && room && !furnitureBelongsToRoom(item, room)
+                    ? rooms.find((other) => furnitureBelongsToRoom(item, other))
+                    : undefined;
+            setMessage(
+                elsewhere
+                    ? `Это положение не сохранено: предмет попал в «${elsewhere.name}». Чтобы поставить его туда, щёлкните по этой комнате на плане.`
+                    : `Это положение не сохранено. ${reason}`,
+            );
+            if (reposition || stray) setReposition(item);
             return;
         }
         setReposition(null);
@@ -351,10 +368,13 @@ export default function FurnitureEditor({
     const symbol = (item: DrawFurniture, ghost = false) => {
         const geometry = furnitureGeometry(item);
         const definition = furnitureDefinition(item.definitionId)!;
-        const own = ghost || inRoom(item);
-        // Another room's furniture is judged on its own ground, not this room's.
+        const own = ghost || furnitureEditableInRoom(item, room, rooms);
+        // Another room's furniture is judged on its own ground, not this room's;
+        // so is a stray off the furniture step, as in the result summary. While
+        // furniture is placed, the chosen room judges a stray: it has to come in.
+        const judgedHere = ghost || inRoom(item) || (active && own);
         const invalid = Boolean(
-            own
+            judgedHere
                 ? error(item)
                 : furnitureError(
                       item,
