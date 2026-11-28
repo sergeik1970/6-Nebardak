@@ -5,6 +5,8 @@ import { buildRectRoom } from "./project-flow";
 // These tests measure the drawing canvas in screen pixels; the project steps
 // above it are covered in project-path.spec.ts, so they keep the old canvas.
 test.beforeEach(async ({ page }) => {
+    const declineAnalytics = page.getByRole("button", { name: "Отказаться", exact: true });
+    await page.addLocatorHandler(declineAnalytics, () => declineAnalytics.click());
     await page.addInitScript(() => {
         const style = document.createElement("style");
         style.textContent = "[data-project-bar] { display: none !important; }";
@@ -1836,6 +1838,7 @@ test("a captured touch survives SVG boundary changes and the wall panel leaves i
     await input.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [end] });
     await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     const midpoint = await getBoardScreenPoint(page, 7000, 6000);
+    await page.getByRole("button", { name: /^Открыть инструменты/ }).tap();
     await page.locator("[data-draw-room-tool='select']").tap();
     await page.touchscreen.tap(midpoint.x, midpoint.y);
     const inspector = page.locator("[data-draw-room-wall-inspector]");
