@@ -1,5 +1,16 @@
-import { furnishRoom, isFurnishableRoomKind, withKitchenZone } from "../furniture-selection";
 import {
+    furnishRoom,
+    fullFurnitureSet,
+    selectionInstances,
+    kitchenZoneCandidates,
+    isFurnishableRoomKind,
+    withKitchenZone,
+    type FurnishableRoomKind,
+} from "../furniture-selection";
+import { getFurniture } from "../catalog";
+import {
+    getRotatedGeometry,
+    hasFurnishingAccess,
     isArmchairAwayFromSofaGroup,
     isAwayFromTargetHead,
     isTvApartFromStand,
@@ -57,6 +68,8 @@ export interface RoomBenchmarkRecord {
         status: "furnished" | "partial";
         /** 0 is the full set; each rung gives way a little more. */
         rung: number;
+        /** Independently compares the initial catalogue sizes and counts to the actual placements. */
+        matchesOriginalSet?: boolean;
         changes: string[];
         layout: string | null;
         valid: boolean;
@@ -161,6 +174,24 @@ const layoutFingerprint = (placements: Placement[]): string | null => {
 const isValid = (room: Room, placements: Placement[], preferences?: LayoutPreferences): boolean =>
     placements.length === 0 || validateLayout(room, placements, preferences).valid;
 
+const matchesOriginalSet = (room: Room, kind: FurnishableRoomKind, placements: Placement[]) => {
+    const kitchen = kind === "kitchen-living" ? kitchenZoneCandidates(room)[0] : undefined;
+    const reserved = kitchen
+        ? kitchen.run.width * kitchen.run.depth + kitchen.passage.width * kitchen.passage.depth
+        : 0;
+    const requested = selectionInstances(
+        fullFurnitureSet(kind, (getRoomArea(room) - reserved) / 1_000_000),
+    );
+    const dimensions = (item: Pick<Placement, "definitionId" | "width" | "depth">) => {
+        const { width, depth } = getRotatedGeometry(getFurniture(item.definitionId), 0, item);
+        return [item.definitionId, width, depth].join(":");
+    };
+    return (
+        requested.length === placements.length &&
+        requested.map(dimensions).sort().join("|") === placements.map(dimensions).sort().join("|")
+    );
+};
+
 const round = (value: number): number => Math.round(value * 100) / 100;
 
 const scenarioOf = (roomCase: RoomLabCase): string => roomCase.tags[1] ?? "";
@@ -189,6 +220,9 @@ export const runRoomBenchmarkCase = (roomCase: RoomLabCase): RoomBenchmarkRun =>
         kind === "kitchen-living" ? { ...roomCase.room, fixedFurniture: undefined } : roomCase.room;
     const selected = isFurnishableRoomKind(kind) ? furnishRoom(emptyRoom, kind) : null;
     const selectionMs = round(performance.now() - selectionStartedAt);
+    const selectedRoom = selected?.kitchenZone
+        ? withKitchenZone(emptyRoom, selected.kitchenZone)
+        : emptyRoom;
     const plannerPlacements = fallback ? fallback.result.placements : execution.placements;
 
     return {
@@ -233,6 +267,9 @@ export const runRoomBenchmarkCase = (roomCase: RoomLabCase): RoomBenchmarkRun =>
             selection: selected && {
                 status: selected.status,
                 rung: selected.rung,
+                matchesOriginalSet:
+                    isFurnishableRoomKind(kind) &&
+                    matchesOriginalSet(emptyRoom, kind, selected.placements),
                 changes: selected.step.changes.map((change) =>
                     change.kind === "smaller"
                         ? `${change.from} → ${change.to}`
@@ -240,15 +277,18 @@ export const runRoomBenchmarkCase = (roomCase: RoomLabCase): RoomBenchmarkRun =>
                 ),
                 armchairAway: isArmchairAwayFromSofaGroup(selected.placements),
                 layout: layoutFingerprint(selected.placements),
-                valid: isValid(
-                    selected.kitchenZone
-                        ? withKitchenZone(emptyRoom, selected.kitchenZone)
-                        : emptyRoom,
-                    selected.placements,
-                    kind === "living" || kind === "kitchen-living"
-                        ? { tvTargetCategory: "living" }
-                        : {},
-                ),
+                valid:
+                    selected.variants.every((v) =>
+                        hasFurnishingAccess(selectedRoom, v.placements),
+                    ) &&
+                    hasFurnishingAccess(selectedRoom, selected.placements) &&
+                    isValid(
+                        selectedRoom,
+                        selected.placements,
+                        kind === "living" || kind === "kitchen-living"
+                            ? { tvTargetCategory: "living" }
+                            : {},
+                    ),
             },
             findings: Array.from(new Set(findings.map((finding) => finding.code))).sort(),
         },
@@ -285,7 +325,11 @@ const totalsOf = (records: RoomBenchmarkRecord[]): RoomBenchmarkTotals => {
             .length,
         selectionArmchairAway: records.filter((record) => record.selection?.armchairAway).length,
         selectionUnchanged: records.filter(
-            (record) => record.selection?.status === "furnished" && record.selection.rung === 0,
+            (record) =>
+                record.selection?.status === "furnished" &&
+                record.selection.rung === 0 &&
+                record.selection.changes.length === 0 &&
+                record.selection.matchesOriginalSet !== false,
         ).length,
         searchExhausted: records.filter((record) => record.strict.status === "search-exhausted")
             .length,

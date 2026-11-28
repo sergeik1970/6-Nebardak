@@ -1392,11 +1392,15 @@ const compressedAxisCoordinates = (
 export const analyzeConnectedAccess = (
     room: Room,
     placements: Placement[],
+    mode: "conservative" | "full-width" = "conservative",
 ): ConnectedAccessAnalysis => {
+    // For integral millimetre drawings a tiny tolerance retains a passage exactly 700 mm wide.
+    const strict = mode === "full-width";
+    const proofWidth = strict ? MIN_CONNECTED_PASSAGE_WIDTH - 0.01 : ACCESS_PATH_PROOF_WIDTH;
     const base = {
         minimumPassageWidth: MIN_CONNECTED_PASSAGE_WIDTH,
-        proofWidth: ACCESS_PATH_PROOF_WIDTH,
-        cellEnvelope: ACCESS_PATH_CELL_ENVELOPE,
+        proofWidth,
+        cellEnvelope: MIN_CONNECTED_PASSAGE_WIDTH - proofWidth,
     };
 
     if (room.doors.every((door) => door.partitionId) || validateRoomGeometry(room) !== null) {
@@ -1419,7 +1423,7 @@ export const analyzeConnectedAccess = (
         };
     }
 
-    const proofDomain = configurationDomain(room, ACCESS_PATH_PROOF_WIDTH);
+    const proofDomain = configurationDomain(room, proofWidth);
     const requiredDomain = configurationDomain(room, MIN_CONNECTED_PASSAGE_WIDTH);
     if (proofDomain.width <= 0 || proofDomain.depth <= 0) {
         return {
@@ -1432,13 +1436,13 @@ export const analyzeConnectedAccess = (
     }
 
     const obstacles = accessObstacleRects(room, placements);
-    const proofObstacles = expandedAccessObstacles(obstacles, ACCESS_PATH_PROOF_WIDTH);
+    const proofObstacles = expandedAccessObstacles(obstacles, proofWidth);
     const requiredObstacles = expandedAccessObstacles(obstacles, MIN_CONNECTED_PASSAGE_WIDTH);
-    const seeds = accessSeedRects(room, ACCESS_PATH_PROOF_WIDTH);
+    const seeds = accessSeedRects(room, proofWidth);
     const contourCoordinates =
         canonicalRoomGeometry(room).kind === "orthogonal"
             ? getRoomVertices(room).flatMap((vertex) =>
-                  [ACCESS_PATH_PROOF_WIDTH / 2, MIN_CONNECTED_PASSAGE_WIDTH / 2].flatMap((radius) =>
+                  [proofWidth / 2, MIN_CONNECTED_PASSAGE_WIDTH / 2].flatMap((radius) =>
                       [-radius, radius].map((direction) => ({
                           x: vertex.x + direction,
                           y: vertex.y + direction,
@@ -1488,7 +1492,7 @@ export const analyzeConnectedAccess = (
                 xIndex,
                 yIndex,
                 navigable:
-                    (isRectRoom || insideRoom(expandRect(rect, ACCESS_PATH_PROOF_WIDTH / 2))) &&
+                    (isRectRoom || insideRoom(expandRect(rect, proofWidth / 2))) &&
                     !proofObstacles.some((obstacle) => rectContainsRect(obstacle, rect)),
                 usableAtRequiredWidth:
                     rectContainsRect(requiredDomain, rect) &&
@@ -1523,6 +1527,7 @@ export const analyzeConnectedAccess = (
         neighbours.forEach((xOffset) =>
             neighbours.forEach((yOffset) => {
                 if (xOffset === 0 && yOffset === 0) return;
+                if (strict && xOffset !== 0 && yOffset !== 0) return;
                 const candidate = cells[cell.yIndex + yOffset]?.[cell.xIndex + xOffset];
                 if (!candidate?.navigable) return;
                 const key = `${candidate.xIndex}:${candidate.yIndex}`;
@@ -1545,6 +1550,13 @@ export const analyzeConnectedAccess = (
         usableCellCount: usableCells.length,
         reachableUsableCellCount,
     };
+};
+
+/** Automatic furnishing only offers plans with a continuous full-width route from the door. */
+export const hasFurnishingAccess = (room: Room, placements: Placement[]): boolean => {
+    if (!room.doors.some((door) => !door.partitionId)) return true;
+    const access = analyzeConnectedAccess(room, placements, "full-width");
+    return access.applicable && access.connected && access.usableCellCount > 0;
 };
 
 const connectedAccessIssues = (room: Room, placements: Placement[]): ValidationIssue[] => {

@@ -36,12 +36,13 @@ describe("apartment brief", () => {
     });
 
     it("puts two adults per bedroom, the largest first, and children two to a room", () => {
-        const { pieces } = allocateApartmentBrief(flat, {
+        const { pieces, adultPairs } = allocateApartmentBrief(flat, {
             version: 1,
             adults: 3,
             children: 3,
         });
 
+        expect(Array.from(adultPairs)).toEqual(["big"]);
         expect(ids(pieces.get("big"))[0]).toBe("double-bed");
         expect(ids(pieces.get("small"))[0]).toBe("double-bed");
         expect(ids(pieces.get("kids")).filter((id) => id === "single-bed")).toHaveLength(2);

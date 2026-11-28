@@ -821,6 +821,29 @@
     color: #edf2f1;
     cursor: pointer;
 }
+.furnishField {
+    display: grid;
+    gap: 4px;
+    select {
+        min-width: 0;
+        width: 100%;
+        min-height: 36px;
+        padding: 4px 8px;
+        border: 1px solid #56646c;
+        border-radius: 4px;
+        background: #253139;
+        color: #edf2f1;
+        font: inherit;
+    }
+}
+.roomFurnishOptions {
+    display: grid;
+    gap: 8px;
+}
+.apartmentFurnish .autoLayoutSolve:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
 .apartmentFurnishProgress {
     display: grid;
     gap: 6px;
@@ -837,6 +860,22 @@
         cursor: pointer;
     }
 }
+.choiceInventory {
+    display: block;
+    font-weight: normal;
+}
+
+.apartmentLayoutChoices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+
+    button[aria-pressed="true"] {
+        font-weight: 700;
+        text-decoration: underline;
+    }
+}
+
 .apartmentFurnishOutcomes {
     display: grid;
     gap: 2px;

@@ -13,6 +13,7 @@ import {
     deriveDrawWallGraphRoom,
     getDrawWallComponents,
     getRoomBoundarySegments,
+    kitchenZoneCandidates,
     getDrawRoomRegions,
     getRoomPartitionSegments,
     getRoomSegment,
@@ -133,6 +134,8 @@ import {
     type TypedWallRequest,
     type WallChainStep,
 } from "./wall-entry";
+import { findWallAlignment, wallAim, diagonal, type WallAlignment } from "./wall-alignment";
+import { angledDrawingFaces } from "../../lib/furniture-planner/draw-room-wall-graph";
 import {
     isRoomDesignAvailable,
     ROOM_DESIGN_UNAVAILABLE_MESSAGE,
@@ -140,6 +143,7 @@ import {
 } from "./room-availability";
 import { RECT_TEMPLATE_LIMITS, createRectTemplateRoom, roomToDrawingScene } from "./room-template";
 
+import { validDrawingKitchens, type DrawingKitchen } from "./project-file";
 import ProjectTools, { DEFAULT_DRAWING_LAYERS } from "./ProjectTools";
 import { trackGoal } from "@/shared/lib/analytics";
 import {
@@ -151,6 +155,13 @@ import {
 import { HeightInput, OpeningHeightFields } from "./OpeningHeightFields";
 
 type Tool = "select" | "wall" | "door" | "window" | "radiator";
+const toolNames: Record<Tool, string> = {
+    wall: "Стена",
+    select: "Выбор",
+    door: "Дверь",
+    window: "Окно",
+    radiator: "Радиатор",
+};
 type ToolGroup = "walls" | "openings" | "rooms" | "furniture" | "result";
 
 /** The drawing is worked through in these steps, each its own layer of the plan. */
@@ -165,6 +176,7 @@ type KeyboardTool = Exclude<Tool, "select" | "radiator">;
 type Point = { x: number; y: number };
 
 interface Scene {
+    kitchens?: DrawingKitchen[];
     furniture?: DrawFurniture[];
     segments: DrawWallSegment[];
     doors: DoorOpening[];
@@ -456,6 +468,15 @@ const clamp = (value: number, minimum: number, maximum: number) =>
     Math.min(Math.max(value, minimum), maximum);
 const roundSubpixel = (value: number) => Math.round(value * 100) / 100;
 const cloneScene = (scene: Scene): Scene => ({
+    ...(scene.kitchens?.length
+        ? {
+              kitchens: scene.kitchens.map((k) => ({
+                  ...k,
+                  run: { ...k.run },
+                  passage: { ...k.passage },
+              })),
+          }
+        : {}),
     furniture: (scene.furniture ?? []).map((item) => ({ ...item })),
     segments: scene.segments.map((segment) => ({
         ...segment,
@@ -535,6 +556,7 @@ const readEditorSession = (): Scene | null => {
                     ? { radiators: parsed.radiators.filter(isDraftRadiator) }
                     : {}),
                 furniture: readFurniture(parsed.furniture),
+                ...(validDrawingKitchens(parsed.kitchens) ? { kitchens: parsed.kitchens } : {}),
                 ...(Number.isFinite(parsed.wallThickness)
                     ? { wallThickness: parsed.wallThickness }
                     : {}),
@@ -745,7 +767,7 @@ const clampViewBox = (raw: CanvasViewBox, fit: CanvasViewBox): CanvasViewBox => 
     };
 };
 
-const drawIcon = (name: Tool | "clear" | "reset" | "undo" | "redo" | "fit" | "back") => {
+const drawIcon = (name: Tool | "reset" | "undo" | "redo" | "fit" | "back") => {
     const common = {
         fill: "none",
         stroke: "currentColor",
@@ -784,7 +806,6 @@ const drawIcon = (name: Tool | "clear" | "reset" | "undo" | "redo" | "fit" | "ba
             </>
         );
     }
-    if (name === "clear") return <path {...common} d="m6 7 12 12M18 7 6 19M4 4l16 16" />;
     if (name === "reset") {
         return (
             <>
@@ -800,66 +821,32 @@ const drawIcon = (name: Tool | "clear" | "reset" | "undo" | "redo" | "fit" | "ba
 };
 
 const ToolIcon: React.FC<{
-    name: Tool | "clear" | "reset" | "undo" | "redo" | "fit" | "back";
+    name: Tool | "reset" | "undo" | "redo" | "fit" | "back";
 }> = ({ name }) => (
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
         {drawIcon(name)}
     </svg>
 );
 
-const normalizeNextPoint = (point: Point, previous?: Point, snapMm = LEGACY_SNAP_MM): Point => {
-    const next = {
-        x: snapDrawRoomCoordinate(point.x, snapMm),
-        y: snapDrawRoomCoordinate(point.y, snapMm),
-    };
-    if (!previous) return next;
-    return Math.abs(next.x - previous.x) >= Math.abs(next.y - previous.y)
-        ? { x: next.x, y: previous.y }
-        : { x: previous.x, y: next.y };
-};
-
-/** Keeps the live wall orthogonal while allowing its free end to land on a graph wall. */
-const resolveDragEnd = (
+const resolveDrawingAim = (
     segments: DrawWallSegment[],
     start: Point,
     point: Point,
-    snapMm = LEGACY_SNAP_MM,
+    snapMm: number,
+    radius: number,
+    magnet: boolean,
 ): Point => {
-    const candidate = normalizeNextPoint(point, start, snapMm);
-    const horizontal = candidate.y === start.y;
     const endpoint = segments
         .flatMap((segment) => [segment.start, segment.end])
-        .filter((target) => (horizontal ? target.y === start.y : target.x === start.x))
-        .map((target) => ({
-            target,
-            distance: Math.hypot(candidate.x - target.x, candidate.y - target.y),
-        }))
+        .filter((node) => !samePoint(node, start))
+        .map((node) => ({ node, distance: Math.hypot(node.x - point.x, node.y - point.y) }))
         .sort((first, second) => first.distance - second.distance)[0];
-    if (endpoint && endpoint.distance <= 260) return { ...endpoint.target };
-
-    const wall = segments
-        .map((segment) => {
-            if (horizontal && segment.start.x === segment.end.x) {
-                const target = { x: segment.start.x, y: start.y };
-                const inside =
-                    target.y >= Math.min(segment.start.y, segment.end.y) &&
-                    target.y <= Math.max(segment.start.y, segment.end.y);
-                return { target, distance: Math.abs(candidate.x - target.x), inside };
-            }
-            if (!horizontal && segment.start.y === segment.end.y) {
-                const target = { x: start.x, y: segment.start.y };
-                const inside =
-                    target.x >= Math.min(segment.start.x, segment.end.x) &&
-                    target.x <= Math.max(segment.start.x, segment.end.x);
-                return { target, distance: Math.abs(candidate.y - target.y), inside };
-            }
-            return null;
-        })
-        .filter((target): target is { target: Point; distance: number; inside: boolean } =>
-            Boolean(target?.inside),
-        )
-        .sort((first, second) => first.distance - second.distance)[0];
-    return wall && wall.distance <= 260 ? wall.target : candidate;
+    if (endpoint && endpoint.distance <= radius) return endpoint.node;
+    const candidate = wallAim(start, point, snapMm, magnet);
+    if (diagonal({ start, end: candidate })) return candidate;
+    const axis = candidate.y === start.y ? "x" : "y";
+    const aim = { ...candidate, [axis]: point[axis] };
+    return findWallAlignment(segments, aim, axis, radius, start[axis])?.point ?? candidate;
 };
 
 const graphPointOnWall = (point: Point, wall: DrawWallSegment) =>
@@ -869,6 +856,7 @@ const graphPointOnWall = (point: Point, wall: DrawWallSegment) =>
     point.y <= Math.max(wall.start.y, wall.end.y);
 
 const getSingleRoomPreview = (scene: Scene): RoomPreview | null => {
+    if (scene.segments.some(diagonal)) return null;
     const wallThickness = getSceneWallThickness(scene);
     const result = deriveDrawWallGraphRoom(scene.segments, wallThickness);
     if (!result) return null;
@@ -1877,6 +1865,19 @@ const getWallEnvelopeFromPoints = (
 };
 
 const getWallStripPolygonFromPoints = (start: Point, end: Point, thickness: number): string => {
+    if (diagonal({ start, end })) {
+        const length = Math.hypot(end.x - start.x, end.y - start.y);
+        const nx = ((start.y - end.y) * thickness) / (2 * length),
+            ny = ((end.x - start.x) * thickness) / (2 * length);
+        return [
+            [start.x + nx, start.y + ny],
+            [end.x + nx, end.y + ny],
+            [end.x - nx, end.y - ny],
+            [start.x - nx, start.y - ny],
+        ]
+            .map((point) => point.join(","))
+            .join(" ");
+    }
     const envelope = getWallEnvelopeFromPoints(start, end, thickness);
     if (!envelope) return "";
     return [
@@ -1897,7 +1898,9 @@ const getWallUnionRect = (segment: DrawWallSegment, thickness: number): WallUnio
  */
 const getOpenWallUnionPath = (segments: DrawWallSegment[], thickness: number): string => {
     if (!segments.length) return "";
-    const rectangles = segments.map((segment) => getWallUnionRect(segment, thickness));
+    const rectangles = segments
+        .filter((segment) => !diagonal(segment))
+        .map((segment) => getWallUnionRect(segment, thickness));
     const xs = Array.from(
         new Set(rectangles.flatMap((rectangle) => [rectangle.left, rectangle.right])),
     ).sort((first, second) => first - second);
@@ -4171,7 +4174,7 @@ const DrawRoom: React.FC = () => {
     const [selectedRegionSignature, setSelectedRegionSignature] = useState<string | null>(null);
     // On narrow screens a group sheet covers much of the canvas, so it folds
     // away once a tool is picked and its group button toggles it back.
-    const [toolSheetCollapsed, setToolSheetCollapsed] = useState(false);
+    const [toolSheetCollapsed, setToolSheetCollapsed] = useState(true);
     const [toolSheetOverlaysCanvas, setToolSheetOverlaysCanvas] = useState(false);
     const autoFitPendingRef = useRef(false);
     const fitOnFurnitureStepRef = useRef(false);
@@ -4223,10 +4226,18 @@ const DrawRoom: React.FC = () => {
         wallChainStepRef.current = step;
         setWallChainStep(step);
     }, []);
+    const [angleMagnet, setAngleMagnet] = useState(true);
+    const angleMagnetRef = useRef(true);
+    const resolveDragEnd = useCallback(
+        (segments: DrawWallSegment[], start: Point, point: Point, step: number, radius: number) =>
+            resolveDrawingAim(segments, start, point, step, radius, angleMagnetRef.current),
+        [],
+    );
     const wallPressRef = useRef<{ x: number; y: number } | null>(null);
     const wallAimRef = useRef<Point | null>(null);
     const wallRawPointRef = useRef<Point | null>(null);
     const [wallChainPointer, setWallChainPointer] = useState<{ x: number; y: number } | null>(null);
+    const [editAlignment, setEditAlignment] = useState<WallAlignment | null>(null);
     const [typedWallLength, setTypedWallLength] = useState("");
     const [wallDrawingAnchorPoint, setWallDrawingAnchorPoint] = useState<Point | null>(null);
     const [wallDrawingAnchorAttachment, setWallDrawingAnchorAttachment] =
@@ -4383,6 +4394,7 @@ const DrawRoom: React.FC = () => {
             ),
         [canvasSize.height, canvasSize.width, viewBox.height, viewBox.width],
     );
+    const alignmentRadius = Math.max(sceneSnapMm / 2, millimetersPerPixel * 9);
     const annotationMillimetersPerPixel = Math.min(
         millimetersPerPixel,
         MAX_ANNOTATION_MM_PER_PIXEL,
@@ -4487,6 +4499,8 @@ const DrawRoom: React.FC = () => {
     );
     const wallMoveGrip = useCallback(
         (start: Point, end: Point): Point => {
+            if (diagonal({ start, end }))
+                return { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
             const horizontal = start.y === end.y;
             const axis = horizontal ? "x" : "y";
             const cross = horizontal ? "y" : "x";
@@ -4664,7 +4678,7 @@ const DrawRoom: React.FC = () => {
     const persistentWallDimensions = useMemo(
         () =>
             getPersistentWallDimensions(
-                detachedOpenWallSegments,
+                detachedOpenWallSegments.filter((segment) => !diagonal(segment)),
                 renderedWallThickness,
                 dimensionLayoutBounds,
                 annotationMillimetersPerPixel,
@@ -5314,52 +5328,69 @@ const DrawRoom: React.FC = () => {
         (event: React.PointerEvent<SVGSVGElement>) => {
             const contourDrag = contourWallDragRef.current;
             if (contourDrag) {
-                const point = pointFromEvent(event, false);
-                if (!point) return;
+                const raw = pointFromEvent(event, false);
+                if (!raw) return;
+                const source = contourDrag.startScene.segments;
+                const run =
+                    contourDrag.kind === "segment"
+                        ? getDrawWallRun(source, contourDrag.segmentId)
+                        : null;
+                const contour = contourDrag.startPreview?.contour ?? [];
+                const movingStart =
+                    contourDrag.kind === "contour"
+                        ? contour[contourDrag.movingEdgeIndex]
+                        : run?.start;
+                const movingEnd =
+                    contourDrag.kind === "contour"
+                        ? contour[(contourDrag.movingEdgeIndex + 1) % contour.length]
+                        : run?.end;
+                if (!movingStart || !movingEnd) return;
+                const along = movingStart.y === movingEnd.y ? "x" : "y";
+                const resizing = contourDrag.kind === "segment" && contourDrag.grab !== "middle";
+                const axis = resizing ? along : along === "x" ? "y" : "x";
+                const cross = axis === "x" ? "y" : "x";
+                const grip = contourDrag.grab === "end" ? movingEnd : movingStart;
+                const crossCoordinate = resizing
+                    ? grip[cross]
+                    : clamp(
+                          raw[cross],
+                          Math.min(movingStart[cross], movingEnd[cross]),
+                          Math.max(movingStart[cross], movingEnd[cross]),
+                      );
+                const aim = { ...raw, [cross]: crossCoordinate };
+                const movesWithGrip = (p: Point) =>
+                    resizing
+                        ? samePoint(p, grip)
+                        : p[axis] === movingStart[axis] &&
+                          p[cross] >= Math.min(movingStart[cross], movingEnd[cross]) &&
+                          p[cross] <= Math.max(movingStart[cross], movingEnd[cross]);
+                const stationary = source.filter(
+                    (wall) => !movesWithGrip(wall.start) && !movesWithGrip(wall.end),
+                );
+                const alignment = findWallAlignment(stationary, aim, axis, alignmentRadius);
+                const point = alignment?.point ?? raw;
+                const step = alignment ? 1 : getSceneSnapMm(contourDrag.startScene);
+                setEditAlignment(null);
                 const moved =
                     contourDrag.kind === "contour"
                         ? moveDrawWallContourSegment(
-                              contourDrag.startScene.segments,
-                              contourDrag.startPreview.contour,
+                              source,
+                              contour,
                               contourDrag.movingEdgeIndex,
                               point,
-                              getSceneSnapMm(contourDrag.startScene),
+                              step,
                           )
                         : contourDrag.grab === "middle"
-                          ? moveDrawWallRun(
-                                contourDrag.startScene.segments,
-                                contourDrag.segmentId,
-                                point,
-                                getSceneSnapMm(contourDrag.startScene),
-                            )
+                          ? moveDrawWallRun(source, contourDrag.segmentId, point, step)
                           : resizeDrawWallRun(
-                                contourDrag.startScene.segments,
+                                source,
                                 contourDrag.segmentId,
                                 contourDrag.grab,
                                 point,
-                                getSceneSnapMm(contourDrag.startScene),
+                                step,
                             );
                 if (moved.status === "invalid") {
                     setNotice(moved.message);
-                    return;
-                }
-                const movingStart =
-                    contourDrag.kind === "contour"
-                        ? contourDrag.startPreview.contour[contourDrag.movingEdgeIndex]
-                        : contourDrag.startScene.segments.find(
-                              (segment) => segment.id === contourDrag.segmentId,
-                          )?.start;
-                const movingEnd =
-                    contourDrag.kind === "contour"
-                        ? contourDrag.startPreview.contour[
-                              (contourDrag.movingEdgeIndex + 1) %
-                                  contourDrag.startPreview.contour.length
-                          ]
-                        : contourDrag.startScene.segments.find(
-                              (segment) => segment.id === contourDrag.segmentId,
-                          )?.end;
-                if (!movingStart || !movingEnd) {
-                    setNotice("Эта стена больше недоступна для перемещения.");
                     return;
                 }
                 const after = getRoomPreview({
@@ -5385,6 +5416,21 @@ const DrawRoom: React.FC = () => {
                     setNotice(reanchored.error);
                     return;
                 }
+                if (alignment && samePoint(alignment.point, alignment.guideEnd)) {
+                    const farEnd =
+                        Math.abs(movingStart[cross] - point[cross]) >
+                        Math.abs(movingEnd[cross] - point[cross])
+                            ? movingStart
+                            : movingEnd;
+                    setEditAlignment({
+                        ...alignment,
+                        guideEnd: resizing
+                            ? contourDrag.grab === "start"
+                                ? movingEnd
+                                : movingStart
+                            : { ...farEnd, [axis]: point[axis] },
+                    });
+                } else setEditAlignment(alignment);
                 contourDrag.changed =
                     JSON.stringify(reanchored.scene.segments) !==
                     JSON.stringify(contourDrag.startScene.segments);
@@ -5505,7 +5551,7 @@ const DrawRoom: React.FC = () => {
                 return;
             }
 
-            const point = pointFromEvent(event);
+            const point = pointFromEvent(event, tool !== "wall" || !wallDrawingRef.current);
             setCursorPoint(point);
             if (tool === "wall") {
                 if (!point) {
@@ -5520,6 +5566,7 @@ const DrawRoom: React.FC = () => {
                         activeDrawing.start,
                         point,
                         getSceneSnapMm(activeScene),
+                        alignmentRadius,
                     );
                     wallRawPointRef.current = point;
                     wallAimRef.current = aim;
@@ -5534,7 +5581,7 @@ const DrawRoom: React.FC = () => {
                 setHoverPoint(null);
             }
         },
-        [fitViewBox, pointFromEvent, preview, previews, tool],
+        [alignmentRadius, fitViewBox, pointFromEvent, preview, previews, tool],
     );
 
     const startPan = useCallback((event: React.PointerEvent<SVGSVGElement>) => {
@@ -5603,6 +5650,17 @@ const DrawRoom: React.FC = () => {
                 setNotice(added.message);
                 return null;
             }
+            if (
+                preview &&
+                added.segments.some(diagonal) &&
+                getRoomPreviews({ ...snapshot, segments: added.segments }).length <
+                    getRoomPreviews(snapshot).length
+            ) {
+                setNotice(
+                    "Наклонные перегородки в готовой комнате пока не поддерживаются. Существующий контур сохранён.",
+                );
+                return null;
+            }
             if (wouldOrphanPartitionDoor(snapshot, added.segments)) {
                 setNotice(
                     "Новая стена изменила бы перегородку с дверью. Сначала перенесите или удалите этот проём.",
@@ -5646,19 +5704,24 @@ const DrawRoom: React.FC = () => {
                           )
                         : added.segments,
             });
-            if (!preview && completedRoom) {
+            const angledClosed =
+                angledDrawingFaces(added.segments).length >
+                angledDrawingFaces(snapshot.segments).length;
+            if ((!preview && completedRoom) || angledClosed) {
                 setTool("select");
                 autoFitPendingRef.current = true;
             }
             setNotice(
-                !preview && completedRoom
-                    ? "Контур замкнут. Режим «Выбрать» включён: нажмите на стену, чтобы открыть три точки перемещения."
-                    : snapshot.segments.length === 0
-                      ? "Первая стена добавлена. Её размеры остаются на чертеже; следующую стену можно начать в любой точке."
-                      : "Сегмент добавлен. Его размеры остаются на чертеже; новую стену можно начать в любой точке или от существующей.",
+                angledClosed
+                    ? "Контур со скошенной стеной замкнут. Авторасстановка для него пока недоступна."
+                    : !preview && completedRoom
+                      ? "Контур замкнут. Режим «Выбрать» включён: нажмите на стену, чтобы открыть три точки перемещения."
+                      : snapshot.segments.length === 0
+                        ? "Первая стена добавлена. Её размеры остаются на чертеже; следующую стену можно начать в любой точке."
+                        : "Сегмент добавлен. Его размеры остаются на чертеже; новую стену можно начать в любой точке или от существующей.",
             );
             return {
-                closed: !preview && Boolean(completedRoom),
+                closed: angledClosed || (!preview && Boolean(completedRoom)),
                 endAttachment,
                 segments: added.segments,
             };
@@ -5680,7 +5743,7 @@ const DrawRoom: React.FC = () => {
             const pointerId = capturedPointerRef.current;
             capturedPointerRef.current = null;
 
-            const point = pointFromEvent(event);
+            const point = pointFromEvent(event, false);
             if (!point) {
                 setNotice("Сейчас ничего не добавлено. Попробуйте ещё раз.");
                 if (pointerId !== null) {
@@ -5698,13 +5761,14 @@ const DrawRoom: React.FC = () => {
                 anchor.start,
                 point,
                 getSceneSnapMm(sceneForInteractionRef.current),
+                alignmentRadius,
             );
             setCursorPoint(end);
             // Do not leave a construction crosshair or a dotted tail at the
             // finished endpoint. The idle affordance returns on the next real
             // pointer move, while the committed material stays clean.
             setHoverPoint(null);
-            placeWall(anchor, end);
+            placeWall(anchor, end, { snapMm: 1 });
             if (pointerId !== null) {
                 try {
                     event.currentTarget.releasePointerCapture(pointerId);
@@ -5713,7 +5777,7 @@ const DrawRoom: React.FC = () => {
                 }
             }
         },
-        [placeWall, pointFromEvent],
+        [placeWall, pointFromEvent, alignmentRadius],
     );
 
     const beginWallDrawing = useCallback(
@@ -5811,6 +5875,7 @@ const DrawRoom: React.FC = () => {
                       end,
                       raw,
                       getSceneSnapMm(sceneForInteractionRef.current),
+                      alignmentRadius,
                   )
                 : end;
             const aimed = aim.x !== end.x || aim.y !== end.y;
@@ -5818,7 +5883,7 @@ const DrawRoom: React.FC = () => {
             setHoverPoint(aim);
             setNotice("Стена добавлена. Следующая точка или длина в мм; Enter — закончить.");
         },
-        [preview, rememberWallChainStep],
+        [alignmentRadius, preview, rememberWallChainStep],
     );
 
     useEffect(() => {
@@ -5844,11 +5909,12 @@ const DrawRoom: React.FC = () => {
                 anchor.start,
                 point,
                 getSceneSnapMm(snapshot),
+                alignmentRadius,
             );
             const placed = placeWall(anchor, end, { snapMm: 1 });
             if (placed) continueWallChain(placed, anchor.start, end, false);
         },
-        [continueWallChain, placeWall, wallChainIsStale],
+        [alignmentRadius, continueWallChain, placeWall, wallChainIsStale],
     );
 
     const commitTypedWall = useCallback(
@@ -6602,6 +6668,7 @@ const DrawRoom: React.FC = () => {
             const openingTarget = (event.target as Element | null)?.closest?.(
                 "[data-draw-room-opening-id]",
             );
+            setToolSheetCollapsed(true);
             const openingId = openingTarget?.getAttribute("data-draw-room-opening-id");
             const openingKind = openingTarget?.getAttribute("data-draw-room-opening-kind");
             if (
@@ -6902,6 +6969,7 @@ const DrawRoom: React.FC = () => {
         const drag = contourWallDragRef.current;
         if (!drag) return false;
         contourWallDragRef.current = null;
+        setEditAlignment(null);
         setActiveContourWallGrab(null);
         sceneForInteractionRef.current = cloneScene(drag.startScene);
         setHistory((current) => ({ ...current, present: cloneScene(drag.startScene) }));
@@ -6924,6 +6992,7 @@ const DrawRoom: React.FC = () => {
             const contourDrag = contourWallDragRef.current;
             if (contourDrag) {
                 contourWallDragRef.current = null;
+                setEditAlignment(null);
                 setActiveContourWallGrab(null);
                 if (capturedPointerRef.current !== null) {
                     try {
@@ -7070,13 +7139,20 @@ const DrawRoom: React.FC = () => {
         }
     }, [rememberWallChainStep]);
 
-    const handleBoardPointerLeave = useCallback(() => {
-        setHoverPoint(null);
-        setCursorPoint(null);
-        stopPan();
-        // A click-drawn wall waits for the cursor to come back.
-        if (!wallChainRef.current) stopWallDrawing();
-    }, [stopPan, stopWallDrawing]);
+    const handleBoardPointerLeave = useCallback(
+        (event: React.PointerEvent<SVGSVGElement>) => {
+            // WebKit can emit a boundary event while transferring touch capture
+            // from an SVG child to the board. The finger is still drawing.
+            if (event.pointerType === "touch" && capturedPointerRef.current === event.pointerId)
+                return;
+            setHoverPoint(null);
+            setCursorPoint(null);
+            stopPan();
+            // A click-drawn wall waits for the cursor to come back.
+            if (!wallChainRef.current) stopWallDrawing();
+        },
+        [stopPan, stopWallDrawing],
+    );
 
     const handleBoardPointerCancel = useCallback(() => {
         stopPan();
@@ -7613,6 +7689,25 @@ const DrawRoom: React.FC = () => {
     // Hover stays deliberately quiet: only the 50 mm cell moves under the
     // cursor.  The magnet is resolved and revealed on pointer down, not while
     // merely passing an existing wall.
+    const angledGhost = ghost && diagonal(ghost);
+    const liveAngle = ghost
+        ? (Math.atan2(
+              Math.abs(ghost.end.y - ghost.start.y),
+              Math.abs(ghost.end.x - ghost.start.x),
+          ) *
+              180) /
+          Math.PI
+        : 0;
+    const angledFaces = useMemo(() => angledDrawingFaces(scene.segments), [scene.segments]);
+    const drawAxis = ghost?.start.y === ghost?.end.y ? "x" : "y";
+    const alignment =
+        ghost && !angledGhost && !typedWallLength
+            ? findWallAlignment(scene.segments, ghost.end, drawAxis, 0, ghost.start[drawAxis])
+            : editAlignment;
+    const guideEnd =
+        alignment && ghost && samePoint(alignment.point, alignment.guideEnd)
+            ? ghost.start
+            : alignment?.guideEnd;
     const wallCursor = tool === "wall" ? ghost?.end ?? hoverPoint : null;
     const wallCursorCellOrigin = wallCursor
         ? getWallCursorCellOrigin(wallCursor, renderedWallThickness)
@@ -7665,22 +7760,25 @@ const DrawRoom: React.FC = () => {
     ];
     const liveDisplayLength = !ghost
         ? undefined
-        : typedWallLength
-          ? Number(typedWallLength)
-          : preview
-            ? undefined
-            : getClearWallLength(ghost, renderedWallThickness);
-    const liveWallDimensions = ghost
-        ? getLiveWallDimensions(
-              ghost,
-              renderedWallThickness,
-              annotationMillimetersPerPixel,
-              wallDrawingAnchorAttachment,
-              liveDimensionObstacles,
-              viewBox,
-              liveDisplayLength,
-          )
-        : [];
+        : angledGhost
+          ? undefined
+          : typedWallLength
+            ? Number(typedWallLength)
+            : preview
+              ? undefined
+              : getClearWallLength(ghost, renderedWallThickness);
+    const liveWallDimensions =
+        ghost && !angledGhost
+            ? getLiveWallDimensions(
+                  ghost,
+                  renderedWallThickness,
+                  annotationMillimetersPerPixel,
+                  wallDrawingAnchorAttachment,
+                  liveDimensionObstacles,
+                  viewBox,
+                  liveDisplayLength,
+              )
+            : [];
     // While a wall is being dragged its live values take priority: a committed
     // label the live overlay could not avoid steps aside until release.
     const liveLabelBounds = liveWallDimensions.map(getLiveDimensionLabelBounds);
@@ -7697,11 +7795,13 @@ const DrawRoom: React.FC = () => {
         ? getWallEnvelopeFromPoints(ghost.start, ghost.end, renderedWallThickness)
         : null;
     const liveWallLength =
-        ghost && liveWallEnvelope
-            ? ghost.start.y === ghost.end.y
-                ? liveWallEnvelope.right - liveWallEnvelope.left
-                : liveWallEnvelope.bottom - liveWallEnvelope.top
-            : 0;
+        ghost && angledGhost
+            ? Math.hypot(ghost.end.x - ghost.start.x, ghost.end.y - ghost.start.y)
+            : ghost && liveWallEnvelope
+              ? ghost.start.y === ghost.end.y
+                  ? liveWallEnvelope.right - liveWallEnvelope.left
+                  : liveWallEnvelope.bottom - liveWallEnvelope.top
+              : 0;
     const liveDimensionLayout =
         ghost && liveWallLength > 0 && liveWallDimensions.length < 4 ? "compact" : "full";
     const roomInspectorOpen = activeToolGroup === "rooms" && renderedRoomRegions.length > 0;
@@ -7711,11 +7811,41 @@ const DrawRoom: React.FC = () => {
         renderedRoomRegions.find((region) => region.signature === selectedRegionSignature) ?? null;
     // Furniture goes into one room; without a choice yet, the first room is it.
     const furnitureRegion = selectedRegion ?? renderedRoomRegions[0] ?? null;
+    const visibleKitchens = useMemo(
+        () =>
+            (scene.kitchens ?? []).filter((kitchen) => {
+                const region = renderedRoomRegions.find(
+                    (r) => r.signature === kitchen.signature && r.kind === "kitchen-living",
+                );
+                const owner = region && previews.find((p) => regionPrefix(p) === region.buildingId);
+                if (!region || !owner) return false;
+                const cut = buildRegionSolverRoom(owner.room, region);
+                if (cut.status !== "ready") return false;
+                const offset = {
+                    x: owner.origin.x + cut.origin.x,
+                    y: owner.origin.y + cut.origin.y,
+                };
+                const matches = (local: Rect, world: Rect) =>
+                    local.x + offset.x === world.x &&
+                    local.y + offset.y === world.y &&
+                    local.width === world.width &&
+                    local.depth === world.depth;
+                return kitchenZoneCandidates(
+                    cut.room,
+                    Math.max(kitchen.run.width, kitchen.run.depth),
+                ).some(
+                    (zone) =>
+                        matches(zone.run, kitchen.run) && matches(zone.passage, kitchen.passage),
+                );
+            }),
+        [scene.kitchens, renderedRoomRegions, previews],
+    );
     const regionRooms = useMemo(
         () =>
             renderedRoomRegions.map((region) => ({
                 region,
                 room: {
+                    kitchenZone: visibleKitchens.find((k) => k.signature === region.signature),
                     name: region.name,
                     kind: region.kind,
                     rects: region.clearRects.map((rect) => ({
@@ -7726,7 +7856,7 @@ const DrawRoom: React.FC = () => {
                     })),
                 } satisfies FurnitureRoom,
             })),
-        [renderedRoomRegions],
+        [renderedRoomRegions, visibleKitchens],
     );
     const furnitureRooms = useMemo(() => regionRooms.map(({ room }) => room), [regionRooms]);
     const resultStep = activeToolGroup === "result";
@@ -7874,22 +8004,9 @@ const DrawRoom: React.FC = () => {
         window.addEventListener("afterprint", done, { once: true });
         return () => window.removeEventListener("afterprint", done);
     }, [printImageUrls]);
-    const furnitureRoom = useMemo<FurnitureRoom | null>(
-        () =>
-            furnitureRegion
-                ? {
-                      name: furnitureRegion.name,
-                      kind: furnitureRegion.kind,
-                      rects: furnitureRegion.clearRects.map((rect) => ({
-                          left: furnitureRegion.origin.x + rect.left,
-                          right: furnitureRegion.origin.x + rect.right,
-                          top: furnitureRegion.origin.y + rect.top,
-                          bottom: furnitureRegion.origin.y + rect.bottom,
-                      })),
-                  }
-                : null,
-        [furnitureRegion],
-    );
+    const furnitureRoom =
+        regionRooms.find(({ region }) => region.signature === furnitureRegion?.signature)?.room ??
+        null;
 
     // «Авторасстановка»: the room's own pieces, solved in a worker for that room alone.
     const [autoLayoutSolving, setAutoLayoutSolving] = useState(false);
@@ -8279,6 +8396,7 @@ const DrawRoom: React.FC = () => {
     );
     // «Обставить квартиру»: every room at once, as one step that «Отменить» takes back.
     const [apartmentKeepFurnished, setApartmentKeepFurnished] = useState(true);
+    const [roomOnlyChoice, setRoomOnlyChoice] = useState<boolean | null>(null);
     const [apartmentRunning, setApartmentRunning] = useState(false);
     const [apartmentProgress, setApartmentProgress] = useState<{
         done: number;
@@ -8286,16 +8404,19 @@ const DrawRoom: React.FC = () => {
         roomName: string;
     } | null>(null);
     const [apartmentOutcomes, setApartmentOutcomes] = useState<RoomOutcome[]>([]);
+    const [choiceHistory, setChoiceHistory] = useState<Map<string, RoomOutcome[]>>(() => new Map());
+    const activeOutcomes = useMemo(() => {
+        if (!apartmentOutcomes.length || !choiceHistory.size) return apartmentOutcomes;
+        return choiceHistory.get(JSON.stringify(scene)) ?? [];
+    }, [apartmentOutcomes, choiceHistory, scene]);
     const [apartmentStatus, setApartmentStatus] = useState("");
+    const [outcomeTarget, setOutcomeTarget] = useState<string>();
     const apartmentAbort = useRef<AbortController | null>(null);
     const [briefDialogOpen, setBriefDialogOpen] = useState(false);
     useEffect(() => () => apartmentAbort.current?.abort(), []);
-    const furnishWholeApartment = useCallback(
-        async (answers?: ApartmentBrief) => {
-            if (apartmentRunning) return;
-            const before = sceneForInteractionRef.current;
-            const brief = answers ?? before.brief;
-            const rooms: ApartmentRoom[] = regionRooms.flatMap(({ region, room }) => {
+    const apartmentRooms = useMemo<ApartmentRoom[]>(
+        () =>
+            regionRooms.flatMap(({ region, room }) => {
                 const owner = previews.find((item) => regionPrefix(item) === region.buildingId);
                 return owner
                     ? [
@@ -8311,10 +8432,25 @@ const DrawRoom: React.FC = () => {
                           },
                       ]
                     : [];
-            });
+            }),
+        [regionRooms, previews],
+    );
+    const roomOnly = roomOnlyChoice ?? apartmentRooms.length === 1;
+    const targetSignature = roomOnly ? furnitureRegion?.signature : undefined;
+    const runFurnishing = useCallback(
+        async (answers?: ApartmentBrief) => {
+            if (apartmentRunning) return;
+            const rooms = targetSignature
+                ? apartmentRooms.filter((room) => room.signature === targetSignature)
+                : apartmentRooms;
+            if (!rooms.length || rooms.some((room) => !room.kind)) return;
+            const before = sceneForInteractionRef.current;
+            const brief = answers ?? before.brief;
             const controller = new AbortController();
             apartmentAbort.current = controller;
             setApartmentRunning(true);
+            setChoiceHistory(new Map());
+            setOutcomeTarget(targetSignature);
             setApartmentOutcomes([]);
             setApartmentStatus("");
             try {
@@ -8371,10 +8507,12 @@ const DrawRoom: React.FC = () => {
                 const planOf = (scene: Scene) =>
                     JSON.stringify([
                         scene.furniture ?? [],
+                        scene.kitchens ?? [],
                         scene.segments,
                         scene.doors,
                         scene.windows,
                         scene.radiators ?? [],
+                        scene.regions,
                     ]);
                 if (planOf(now) !== planOf(before)) {
                     setApartmentStatus(
@@ -8383,18 +8521,38 @@ const DrawRoom: React.FC = () => {
                     return;
                 }
                 const furnished = result.rooms.filter((room) => room.status !== "skipped").length;
-                if (furnished > 0) commitScene({ ...now, furniture: result.furniture });
+                if (furnished > 0) {
+                    const changed = result.rooms.filter((r) => r.status !== "skipped");
+                    const kitchens = [
+                        ...(now.kitchens ?? []).filter(
+                            (k) => !changed.some((r) => r.signature === k.signature),
+                        ),
+                        ...changed.flatMap((r) =>
+                            r.kitchenZone ? [{ signature: r.signature, ...r.kitchenZone }] : [],
+                        ),
+                    ];
+                    commitScene({ ...now, furniture: result.furniture, kitchens });
+                }
+                if (result.rooms.some((r) => r.choices?.length)) {
+                    setChoiceHistory(
+                        new Map([[JSON.stringify(sceneForInteractionRef.current), result.rooms]]),
+                    );
+                }
                 setApartmentOutcomes(result.rooms);
                 const summary = [
                     furnished
-                        ? `Обставлено комнат: ${furnished} из ${result.rooms.length}. Отменить можно кнопкой «Отменить».`
-                        : "Ни одну комнату не удалось обставить.",
+                        ? targetSignature
+                            ? `«${rooms[0].name}»: мебель расставлена.`
+                            : `Обставлено комнат: ${furnished} из ${result.rooms.length}. Отменить можно кнопкой «Отменить».`
+                        : result.rooms.length === 1
+                          ? result.rooms[0].message
+                          : "Расстановка не изменилась. Причина указана у каждой комнаты.",
                     ...result.notes,
                 ].join(" ");
                 setApartmentStatus(summary);
                 setNotice(summary);
                 trackGoal(furnished ? "layout_generated" : "layout_failed", {
-                    source: "apartment",
+                    source: targetSignature ? "room" : "apartment",
                     rooms: result.rooms.length,
                     furnished,
                 });
@@ -8418,12 +8576,64 @@ const DrawRoom: React.FC = () => {
             commitScene,
             furnitureDoorObstacles,
             furnitureRadiatorObstacles,
-            previews,
-            regionRooms,
+            apartmentRooms,
+            targetSignature,
             renderedWallThickness,
             requestSolver,
         ],
     );
+    const chooseApartmentLayout = (outcome: RoomOutcome, index: number) => {
+        const now = sceneForInteractionRef.current;
+        const current = outcome.choices?.[outcome.selectedChoice ?? 0];
+        const next = outcome.choices?.[index];
+        const room = apartmentRooms.find((r) => r.signature === outcome.signature);
+        if (!current || !next || !room || !choiceHistory.has(JSON.stringify(now))) return;
+        const oldIds = new Set(current.pieces.map((p) => p.id));
+        const furniture = [
+            ...(now.furniture?.filter((p) => !oldIds.has(p.id)) ?? []),
+            ...next.pieces,
+        ];
+        if (
+            next.pieces.some((p) =>
+                furnitureError(
+                    p,
+                    furniture,
+                    now.segments,
+                    renderedWallThickness,
+                    furnitureDoorObstacles,
+                    { ...room.furnitureRoom, kitchenZone: next.kitchenZone },
+                    furnitureRadiatorObstacles,
+                ),
+            )
+        ) {
+            setApartmentStatus(
+                "Этот вариант пересекается с текущей расстановкой. Выберите другой.",
+            );
+            return;
+        }
+        const kitchens = (now.kitchens ?? []).map((k) =>
+            k.signature === outcome.signature && next.kitchenZone
+                ? { signature: k.signature, ...next.kitchenZone }
+                : k,
+        );
+        commitScene({ ...now, furniture, kitchens });
+        const sceneKey = JSON.stringify(sceneForInteractionRef.current);
+        const outcomes = activeOutcomes.map((r) =>
+            r.signature === outcome.signature
+                ? {
+                      ...r,
+                      selectedChoice: index,
+                      kitchenZone: next.kitchenZone,
+                      status: next.status ?? r.status,
+                      message: next.message ?? r.message,
+                  }
+                : r,
+        );
+        setChoiceHistory(
+            (previous) =>
+                new Map([...Array.from(previous).slice(-MAX_HISTORY), [sceneKey, outcomes]]),
+        );
+    };
     // Opening the contour again takes away the rooms and the furniture step.
     const activeStepLost =
         (activeToolGroup === "rooms" && renderedRoomRegions.length === 0) ||
@@ -8561,6 +8771,11 @@ const DrawRoom: React.FC = () => {
                         <button
                             type="button"
                             onClick={undo}
+                            className={
+                                activeToolGroup === "walls" || activeToolGroup === "openings"
+                                    ? styles.dockedUndo
+                                    : undefined
+                            }
                             disabled={history.past.length === 0}
                             aria-label="Отменить"
                             title="Отменить"
@@ -8644,6 +8859,7 @@ const DrawRoom: React.FC = () => {
                     </div>
                 </header>
                 <ProjectTools
+                    onClear={clearScene}
                     scene={{
                         ...scene,
                         regions: {
@@ -8753,7 +8969,7 @@ const DrawRoom: React.FC = () => {
                     onSubmit={(brief) => {
                         setBriefDialogOpen(false);
                         commitScene({ ...sceneForInteractionRef.current, brief });
-                        void furnishWholeApartment(brief);
+                        void runFurnishing(brief);
                     }}
                 />
                 <Dialog
@@ -8884,17 +9100,7 @@ const DrawRoom: React.FC = () => {
                         <i aria-hidden="true">
                             <ToolIcon name={tool} />
                         </i>
-                        <b>
-                            {tool === "wall"
-                                ? "Стена"
-                                : tool === "door"
-                                  ? "Дверь"
-                                  : tool === "window"
-                                    ? "Окно"
-                                    : tool === "radiator"
-                                      ? "Радиатор"
-                                      : "Выбор"}
-                        </b>
+                        <b>{toolNames[tool]}</b>
                     </span>
                     <span className={styles.canvasNoticeSlot}>
                         <button
@@ -8950,6 +9156,9 @@ const DrawRoom: React.FC = () => {
 
                 <section
                     className={styles.drawingArea}
+                    data-floating-tools={
+                        activeToolGroup === "walls" || activeToolGroup === "openings" || undefined
+                    }
                     aria-label="Поле чертежа комнаты"
                     data-draw-room-overlay={
                         keyboardEntryOpen
@@ -8965,7 +9174,11 @@ const DrawRoom: React.FC = () => {
                 >
                     {/* Rooms and furniture bring their own panels; drawing tools belong to the wall steps. */}
                     {(activeToolGroup === "walls" || activeToolGroup === "openings") && (
-                        <aside className={styles.toolRail} aria-label="Инструменты чертежа">
+                        <aside
+                            className={styles.toolRail}
+                            aria-label="Инструменты чертежа"
+                            data-collapsed={toolSheetCollapsed}
+                        >
                             {isToolSheetOpen("walls") && (
                                 <div id="draw-room-walls-tools" className={styles.toolGroupPanel}>
                                     <button
@@ -8998,6 +9211,21 @@ const DrawRoom: React.FC = () => {
                                             </small>
                                         </span>
                                     </button>
+                                    {tool === "wall" && (
+                                        <button
+                                            type="button"
+                                            className={styles.snapToggle}
+                                            aria-label="Привязка к углам 45° и 90°"
+                                            aria-pressed={angleMagnet}
+                                            onClick={() => {
+                                                angleMagnetRef.current = !angleMagnet;
+                                                setAngleMagnet(!angleMagnet);
+                                            }}
+                                        >
+                                            <span aria-hidden="true">∠</span>{" "}
+                                            {angleMagnet ? "45° / 90°" : "Свободно"}
+                                        </button>
+                                    )}
                                 </div>
                             )}
                             {isToolSheetOpen("openings") && (
@@ -9065,19 +9293,28 @@ const DrawRoom: React.FC = () => {
                                     </button>
                                 </div>
                             )}
-                            <button
-                                type="button"
-                                className={`${styles.toolButton} ${styles.clearButton}`}
-                                onClick={clearScene}
-                                title="Очистить контур"
-                                aria-label="Очистить контур"
-                            >
-                                <ToolIcon name="clear" />
-                                <span className={styles.toolCopy}>
-                                    <b>Очистить</b>
-                                    <small>Удалить контур, проёмы и мебель</small>
-                                </span>
-                            </button>
+                            <div className={styles.mobileToolDock}>
+                                <button
+                                    type="button"
+                                    aria-expanded={!toolSheetCollapsed}
+                                    aria-label={`${toolSheetCollapsed ? "Открыть" : "Свернуть"} инструменты: ${toolNames[tool]}`}
+                                    onClick={() => {
+                                        setKeyboardEntryOpen(false);
+                                        toggleToolGroup(activeToolGroup);
+                                    }}
+                                >
+                                    {measuring ? "Линейка" : toolNames[tool]}
+                                    <span aria-hidden="true">{toolSheetCollapsed ? "▴" : "▾"}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label="Отменить"
+                                    onClick={undo}
+                                    disabled={!history.past.length}
+                                >
+                                    <ToolIcon name="undo" />
+                                </button>
+                            </div>
                         </aside>
                     )}
 
@@ -9564,6 +9801,29 @@ const DrawRoom: React.FC = () => {
                                 }),
                             )}
                             {/* Furniture stands over the room fill and walls, under the dimensions. */}
+                            <g data-draw-furniture-layer="kitchens" pointerEvents="none">
+                                {visibleKitchens.map(({ signature, run, passage }) => (
+                                    <g key={signature} data-draw-kitchen={signature}>
+                                        <title>{`Гарнитур ${Math.max(run.width, run.depth)} мм, проход ${Math.min(passage.width, passage.depth)} мм`}</title>
+                                        <rect
+                                            data-kitchen-passage=""
+                                            className={styles.kitchenPassage}
+                                            x={passage.x}
+                                            y={passage.y}
+                                            width={passage.width}
+                                            height={passage.depth}
+                                        />
+                                        <rect
+                                            data-kitchen-run=""
+                                            className={styles.kitchenRun}
+                                            x={run.x}
+                                            y={run.y}
+                                            width={run.width}
+                                            height={run.depth}
+                                        />
+                                    </g>
+                                ))}
+                            </g>
                             <g data-draw-furniture-host="true" />
                             {tool === "select" && (preview || scene.segments.length > 0) && (
                                 <g
@@ -9694,6 +9954,28 @@ const DrawRoom: React.FC = () => {
                                 </g>
                             )}
 
+                            {angledFaces.map((face, index) => (
+                                <polygon
+                                    key={index}
+                                    data-draw-room-angled-face="true"
+                                    points={face.map((p) => [p.x, p.y].join(",")).join(" ")}
+                                    fill="rgba(34,133,107,0.06)"
+                                    pointerEvents="none"
+                                />
+                            ))}
+                            {scene.segments.filter(diagonal).map((segment) => (
+                                <polygon
+                                    key={segment.id}
+                                    className={styles.wallStrip}
+                                    data-draw-room-diagonal={segment.id}
+                                    pointerEvents="none"
+                                    points={getWallStripPolygonFromPoints(
+                                        segment.start,
+                                        segment.end,
+                                        segment.thickness ?? renderedWallThickness,
+                                    )}
+                                />
+                            ))}
                             {!preview && openWallComponents.length > 0 && (
                                 <g className={styles.wallLayers} data-draw-room-open-contour="true">
                                     {openWallComponents.map((component) => (
@@ -10179,12 +10461,43 @@ const DrawRoom: React.FC = () => {
                                         )}
                                     />
                                     {(() => {
+                                        if (angledGhost)
+                                            return (
+                                                <g
+                                                    className={styles.rightAngleFeedback}
+                                                    pointerEvents="none"
+                                                >
+                                                    {angleMagnet && liveAngle === 45 && (
+                                                        <line
+                                                            x1={ghost.start.x}
+                                                            y1={ghost.start.y}
+                                                            x2={ghost.end.x}
+                                                            y2={ghost.end.y}
+                                                            stroke="#22856b"
+                                                            strokeWidth={millimetersPerPixel * 2}
+                                                        />
+                                                    )}
+                                                    <text
+                                                        x={(ghost.start.x + ghost.end.x) / 2}
+                                                        y={
+                                                            (ghost.start.y + ghost.end.y) / 2 -
+                                                            millimetersPerPixel * 9
+                                                        }
+                                                        fontSize={dimensionFontSize}
+                                                    >
+                                                        {Math.round(liveAngle)}° ·{" "}
+                                                        {Math.round(liveWallLength)} мм
+                                                    </text>
+                                                </g>
+                                            );
                                         const horizontal = ghost.start.y === ghost.end.y;
                                         const direction = horizontal
                                             ? { x: ghost.end.x >= ghost.start.x ? 1 : -1, y: 0 }
                                             : { x: 0, y: ghost.end.y >= ghost.start.y ? 1 : -1 };
                                         const perpendicular = { x: -direction.y, y: direction.x };
-                                        const size = Math.max(95, millimetersPerPixel * 17);
+                                        const size = toolSheetOverlaysCanvas
+                                            ? millimetersPerPixel * 13
+                                            : Math.max(95, millimetersPerPixel * 17);
                                         const label = {
                                             x:
                                                 ghost.start.x +
@@ -11046,6 +11359,32 @@ const DrawRoom: React.FC = () => {
                                             />
                                         );
                                     })}
+                            {alignment && guideEnd && (
+                                <g
+                                    pointerEvents="none"
+                                    aria-hidden="true"
+                                    data-wall-alignment="true"
+                                    stroke="#20a660"
+                                >
+                                    <line
+                                        x1={alignment.point.x}
+                                        y1={alignment.point.y}
+                                        x2={guideEnd.x}
+                                        y2={guideEnd.y}
+                                        strokeWidth={2}
+                                        strokeDasharray="6 4"
+                                        vectorEffect="non-scaling-stroke"
+                                    />
+                                    <circle
+                                        cx={alignment.point.x}
+                                        cy={alignment.point.y}
+                                        r={millimetersPerPixel * 4}
+                                        fill="white"
+                                        strokeWidth={2}
+                                        vectorEffect="non-scaling-stroke"
+                                    />
+                                </g>
+                            )}
                         </svg>
                         <MeasureTool
                             boardRef={boardRef}
@@ -11053,89 +11392,6 @@ const DrawRoom: React.FC = () => {
                             onClose={() => setMeasuring(false)}
                             scale={millimetersPerPixel}
                         />
-                        {tool === "select" && selectedSegmentWall && !measuring && (
-                            <form
-                                className={styles.wallLengthPanel}
-                                aria-label="Размер стены"
-                                key={`${selectedSegmentWall.segmentId}-${selectedSegmentWall.start.x}-${selectedSegmentWall.start.y}-${selectedSegmentWall.end.x}-${selectedSegmentWall.end.y}`}
-                                onSubmit={(event) => {
-                                    event.preventDefault();
-                                    const raw = new FormData(event.currentTarget).get("length");
-                                    const length = Number(raw) - renderedWallThickness;
-                                    if (!Number.isFinite(length) || length < 500) {
-                                        setNotice("Стена должна быть не короче 500 мм по оси.");
-                                        return;
-                                    }
-                                    const horizontal =
-                                        selectedSegmentWall.start.y === selectedSegmentWall.end.y;
-                                    const point = horizontal
-                                        ? {
-                                              x: selectedSegmentWall.start.x + length,
-                                              y: selectedSegmentWall.start.y,
-                                          }
-                                        : {
-                                              x: selectedSegmentWall.start.x,
-                                              y: selectedSegmentWall.start.y + length,
-                                          };
-                                    const moved = resizeDrawWallRun(
-                                        scene.segments,
-                                        selectedSegmentWall.segmentId,
-                                        "end",
-                                        point,
-                                        sceneSnapMm,
-                                    );
-                                    if (moved.status === "invalid") {
-                                        setNotice(moved.message);
-                                        return;
-                                    }
-                                    const anchored = reanchorOpeningsAfterWallMove(
-                                        scene,
-                                        moved.segments,
-                                    );
-                                    if ("error" in anchored) {
-                                        setNotice(anchored.error);
-                                        return;
-                                    }
-                                    if (preview && !getRoomPreview(anchored.scene)) {
-                                        setNotice("Изменение разорвало бы замкнутый контур.");
-                                        return;
-                                    }
-                                    commitScene(anchored.scene);
-                                    setSelectedSegmentWallId(
-                                        moved.segments.find((item) =>
-                                            selectedSegmentWall.segmentIds.includes(item.id),
-                                        )?.id ?? null,
-                                    );
-                                    setNotice(
-                                        "Длина стены изменена. Противоположный конец остался на месте.",
-                                    );
-                                }}
-                            >
-                                <label>
-                                    Длина стены, мм
-                                    <input
-                                        name="length"
-                                        type="number"
-                                        min={500 + renderedWallThickness}
-                                        step={sceneSnapMm}
-                                        defaultValue={
-                                            Math.abs(
-                                                selectedSegmentWall.end.x -
-                                                    selectedSegmentWall.start.x,
-                                            ) +
-                                            Math.abs(
-                                                selectedSegmentWall.end.y -
-                                                    selectedSegmentWall.start.y,
-                                            ) +
-                                            renderedWallThickness
-                                        }
-                                        required
-                                    />
-                                </label>
-                                <small>По внешним краям. Меняется правый или нижний конец.</small>
-                                <button type="submit">Применить длину</button>
-                            </form>
-                        )}
                         <FurnitureEditor
                             boardRef={boardRef}
                             active={activeToolGroup === "furniture"}
@@ -11156,6 +11412,20 @@ const DrawRoom: React.FC = () => {
                                 furnitureRegion ? (
                                     <>
                                         <ApartmentFurnishPanel
+                                            rooms={apartmentRooms}
+                                            selectedSignature={furnitureRegion.signature}
+                                            roomOnly={roomOnly}
+                                            onScopeChange={(value) => {
+                                                setRoomOnlyChoice(value);
+                                                setApartmentOutcomes([]);
+                                                setApartmentStatus("");
+                                            }}
+                                            onKindChange={(signature, kind) => {
+                                                updateRegion(signature, { kind });
+                                                setApartmentOutcomes([]);
+                                                setApartmentStatus("");
+                                            }}
+                                            onFurnishRoom={(brief) => void runFurnishing(brief)}
                                             running={apartmentRunning}
                                             progress={apartmentProgress}
                                             keepFurnishedRooms={apartmentKeepFurnished}
@@ -11163,14 +11433,23 @@ const DrawRoom: React.FC = () => {
                                             onRun={() =>
                                                 // The first run asks about the family; later runs reuse the answers.
                                                 scene.brief
-                                                    ? void furnishWholeApartment()
+                                                    ? void runFurnishing()
                                                     : setBriefDialogOpen(true)
                                             }
                                             briefSummary={describeApartmentBrief(scene.brief)}
                                             onEditBrief={() => setBriefDialogOpen(true)}
+                                            onChoose={chooseApartmentLayout}
                                             onCancel={() => apartmentAbort.current?.abort()}
-                                            outcomes={apartmentOutcomes}
-                                            status={apartmentStatus}
+                                            outcomes={
+                                                outcomeTarget === targetSignature
+                                                    ? activeOutcomes
+                                                    : []
+                                            }
+                                            status={
+                                                outcomeTarget === targetSignature
+                                                    ? apartmentStatus
+                                                    : ""
+                                            }
                                         />
                                         <AutoLayoutPanel
                                             key={furnitureRegion.signature}
@@ -11533,6 +11812,100 @@ const DrawRoom: React.FC = () => {
                                     <small className={styles.openingWidthHint}>
                                         Одна на весь внешний контур.
                                     </small>
+                                )}
+                                {selectedSegmentWall && !measuring && (
+                                    <form
+                                        className={styles.wallLengthPanel}
+                                        aria-label="Размер стены"
+                                        key={`${selectedSegmentWall.segmentId}-${selectedSegmentWall.start.x}-${selectedSegmentWall.start.y}-${selectedSegmentWall.end.x}-${selectedSegmentWall.end.y}`}
+                                        onSubmit={(event) => {
+                                            event.preventDefault();
+                                            const raw = new FormData(event.currentTarget).get(
+                                                "length",
+                                            );
+                                            const length = Number(raw) - renderedWallThickness;
+                                            if (!Number.isFinite(length) || length < 500) {
+                                                setNotice(
+                                                    "Стена должна быть не короче 500 мм по оси.",
+                                                );
+                                                return;
+                                            }
+                                            const horizontal =
+                                                selectedSegmentWall.start.y ===
+                                                selectedSegmentWall.end.y;
+                                            const point = horizontal
+                                                ? {
+                                                      x: selectedSegmentWall.start.x + length,
+                                                      y: selectedSegmentWall.start.y,
+                                                  }
+                                                : {
+                                                      x: selectedSegmentWall.start.x,
+                                                      y: selectedSegmentWall.start.y + length,
+                                                  };
+                                            const moved = resizeDrawWallRun(
+                                                scene.segments,
+                                                selectedSegmentWall.segmentId,
+                                                "end",
+                                                point,
+                                                sceneSnapMm,
+                                            );
+                                            if (moved.status === "invalid") {
+                                                setNotice(moved.message);
+                                                return;
+                                            }
+                                            const anchored = reanchorOpeningsAfterWallMove(
+                                                scene,
+                                                moved.segments,
+                                            );
+                                            if ("error" in anchored) {
+                                                setNotice(anchored.error);
+                                                return;
+                                            }
+                                            if (preview && !getRoomPreview(anchored.scene)) {
+                                                setNotice(
+                                                    "Изменение разорвало бы замкнутый контур.",
+                                                );
+                                                return;
+                                            }
+                                            commitScene(anchored.scene);
+                                            setSelectedSegmentWallId(
+                                                moved.segments.find((item) =>
+                                                    selectedSegmentWall.segmentIds.includes(
+                                                        item.id,
+                                                    ),
+                                                )?.id ?? null,
+                                            );
+                                            setNotice(
+                                                "Длина стены изменена. Противоположный конец остался на месте.",
+                                            );
+                                        }}
+                                    >
+                                        <label>
+                                            Длина стены, мм
+                                            <input
+                                                name="length"
+                                                type="number"
+                                                min={500 + renderedWallThickness}
+                                                step={sceneSnapMm}
+                                                defaultValue={
+                                                    Math.abs(
+                                                        selectedSegmentWall.end.x -
+                                                            selectedSegmentWall.start.x,
+                                                    ) +
+                                                    Math.abs(
+                                                        selectedSegmentWall.end.y -
+                                                            selectedSegmentWall.start.y,
+                                                    ) +
+                                                    renderedWallThickness
+                                                }
+                                                required
+                                            />
+                                        </label>
+                                        <small>
+                                            По внешним краям. Меняется правый или нижний конец.
+                                        </small>
+                                        <button type="submit">Применить длину</button>
+                                    </form>
                                 )}
                                 <p className={styles.openingInspectorNote}>
                                     Тяните точки на стене, чтобы сдвинуть её или изменить длину.
@@ -11905,7 +12278,7 @@ const DrawRoom: React.FC = () => {
                             aria-live="polite"
                         >
                             {ghost && liveWallLength > 0
-                                ? `${wallDrawingAnchorAttachment === "endpoint" ? "Привязка к концу стены." : wallDrawingAnchorAttachment === "side" ? "Привязка к стороне стены." : "Свободная точка."} Угол 90 градусов, направление по оси. Длина: ${formatWallLengthWithUnit(liveDisplayLength ?? liveWallLength)}. Толщина: ${formatWallThickness(renderedWallThickness)}.${liveDimensionLayout === "compact" ? " Компактная подача: дублирующий размер у занятого торца скрыт, исходная толщина сохранена." : ""}`
+                                ? `${wallDrawingAnchorAttachment === "endpoint" ? "Привязка к концу стены." : wallDrawingAnchorAttachment === "side" ? "Привязка к стороне стены." : "Свободная точка."} Угол к горизонтали: ${Math.round(liveAngle)}°. Длина: ${formatWallLengthWithUnit(liveDisplayLength ?? liveWallLength)}. Толщина: ${formatWallThickness(renderedWallThickness)}.${liveDimensionLayout === "compact" ? " Компактная подача: дублирующий размер у занятого торца скрыт, исходная толщина сохранена." : ""}`
                                 : ""}
                         </span>
                         <span
@@ -11950,7 +12323,9 @@ const DrawRoom: React.FC = () => {
                     <span data-draw-room-status="contour">
                         {preview
                             ? `Контур готов: ${formatMeters(preview.room.width)} × ${formatMeters(preview.room.depth)} · ${closedRoomArea}`
-                            : "Контур ещё не замкнут"}
+                            : angledFaces.length
+                              ? "Контур со скошенной стеной замкнут"
+                              : "Контур ещё не замкнут"}
                     </span>
                     <span data-draw-room-status="coordinates">
                         {cursorPoint

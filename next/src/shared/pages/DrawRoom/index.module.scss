@@ -1436,6 +1436,11 @@
     stroke-width: 20;
     vector-effect: non-scaling-stroke;
 }
+@media (max-width: 900px) {
+    .rightAngleFeedback path {
+        stroke-width: 2px;
+    }
+}
 .rightAngleFeedback text {
     fill: #176b56;
     font-family: var(--font-primary);
@@ -1640,14 +1645,6 @@
     margin: 6px 12px;
     background: #4a5860;
 }
-.clearButton {
-    color: #d9e0df;
-}
-.clearButton:hover,
-.clearButton:focus-visible {
-    color: #fff;
-    background: #634139;
-}
 
 .statusBar {
     min-height: 40px;
@@ -1755,8 +1752,7 @@
         justify-content: center;
         padding: 0;
     }
-    .toolRail > .toolGroupButton > span,
-    .toolRail > .clearButton .toolCopy {
+    .toolRail > .toolGroupButton > span {
         display: none;
     }
     .toolRail .toolGroupPanel {
@@ -1782,14 +1778,16 @@
     /* A selected opening needs the actual room, split H/S labels and
        dimension chains visible at the same time. Reserve a real right-hand
        editing pane instead of laying a full-width sheet over the CAD board. */
-    .drawingArea[data-draw-room-overlay="opening"] .canvasShell {
+    .drawingArea[data-draw-room-overlay="opening"] .canvasShell,
+    .drawingArea[data-draw-room-overlay="wall"] .canvasShell {
         right: 342px;
         /* The inspector is intentionally a child of the scene shell. Let that
            one panel occupy the reserved column without clipping it at the
            shell edge; the SVG itself keeps its own viewport. */
         overflow: visible;
     }
-    .drawingArea[data-draw-room-overlay="opening"] .openingInspector {
+    .drawingArea[data-draw-room-overlay="opening"] .openingInspector,
+    .drawingArea[data-draw-room-overlay="wall"] .openingInspector {
         top: 18px;
         /* `openingInspector` lives in `canvasShell`; its containing block is
            the narrowed drawing shell, not the whole drawing area. */
@@ -1907,6 +1905,18 @@
     .drawingArea[data-draw-room-overlay="opening"] .canvas {
         bottom: 310px;
         height: calc(100% - 310px);
+    }
+    .drawingArea[data-draw-room-overlay="wall"] {
+        --wall-inspector-height: min(156px, 32%);
+    }
+    .drawingArea[data-draw-room-overlay="wall"] .canvas {
+        bottom: calc(82px + var(--wall-inspector-height));
+        height: calc(100% - 82px - var(--wall-inspector-height));
+    }
+    .drawingArea[data-draw-room-overlay="wall"] .openingInspector {
+        left: 10px;
+        width: auto;
+        max-height: var(--wall-inspector-height);
     }
     .openingInspector,
     .keyboardEntry {
@@ -2038,9 +2048,6 @@
         display: block;
         padding-left: 52px;
     }
-    .clearButton {
-        width: 25% !important;
-    }
     .roomInspector {
         top: auto;
         right: 10px;
@@ -2131,6 +2138,94 @@
     }
 }
 
+.mobileToolDock {
+    display: none;
+}
+.snapToggle {
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    font: 700 14px var(--font-primary);
+    cursor: pointer;
+}
+.snapToggle[aria-pressed="true"] {
+    color: #a5ebcd;
+}
+@media (min-width: 761px) and (max-width: 900px) {
+    .toolRail:not(:has(.toolGroupPanel)) {
+        display: none;
+    }
+}
+@media (max-width: 760px) {
+    .drawingArea[data-floating-tools][data-draw-room-overlay="tools"] .canvas {
+        bottom: 0;
+        height: 100%;
+    }
+    .topTools .dockedUndo {
+        display: none;
+    }
+    .toolRail,
+    .toolRail:hover,
+    .toolRail:focus-within {
+        right: 12px;
+        left: auto;
+        bottom: 10px;
+        width: max-content;
+        height: auto;
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+        pointer-events: none;
+    }
+    .mobileToolDock {
+        display: flex;
+        gap: 6px;
+    }
+    .mobileToolDock button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-width: 44px;
+        min-height: 44px;
+        padding: 0 12px;
+        border: 1px solid #46525a;
+        border-radius: 12px;
+        background: var(--draw-graphite);
+        color: #fff;
+        font: 750 14px var(--font-primary);
+        box-shadow: 0 2px 8px rgba(20, 29, 34, 0.18);
+        pointer-events: auto;
+    }
+    .mobileToolDock svg {
+        width: 20px;
+        height: 20px;
+    }
+    .mobileToolDock button:disabled {
+        color: #abb5b9;
+    }
+    .toolRail .toolGroupPanel {
+        left: auto;
+        right: 0;
+        bottom: calc(100% + 6px);
+        width: min(218px, calc(100vw - 44px));
+        border-radius: 12px;
+        background: var(--draw-graphite);
+        pointer-events: auto;
+    }
+    .toolRail[data-collapsed="true"] .toolGroupPanel,
+    .toolGroupPanel .toolButton[data-draw-room-tool="wall"] small,
+    .toolGroupPanel .toolButton[data-draw-room-tool="select"] small {
+        display: none;
+    }
+    .snapToggle {
+        width: 100%;
+        text-align: left;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .toolRail,
     .toolButton {
@@ -2215,19 +2310,10 @@
 }
 
 .wallLengthPanel {
-    position: absolute;
-    z-index: 5;
-    top: 14px;
-    right: 16px;
-    width: 250px;
-    max-width: calc(100% - 100px);
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 14px;
-    background: #fffdfa;
-    border: 1px solid #bbc6c4;
-    border-radius: 6px;
+    gap: 6px;
+    margin-top: 10px;
     font-size: 13px;
     label {
         display: flex;
@@ -2446,4 +2532,17 @@
         height: auto;
         break-after: page;
     }
+}
+
+.kitchenRun {
+    fill: #d5e2d9;
+    stroke: #536e60;
+    stroke-width: 16;
+}
+
+.kitchenPassage {
+    fill: rgba(92, 132, 109, 0.06);
+    stroke: #81988a;
+    stroke-width: 10;
+    stroke-dasharray: 44 28;
 }

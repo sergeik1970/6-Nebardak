@@ -56,6 +56,7 @@ export const FURNITURE_MENU: FurnitureMenuSection[] = [
                 ids: [
                     "dining-round-four",
                     "dining-square-four",
+                    "dining-rect-four",
                     "dining-oval-six",
                     "dining-rect-six",
                     "dining-table",

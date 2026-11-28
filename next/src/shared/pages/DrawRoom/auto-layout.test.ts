@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
     createDefaultRoom,
+    furnishRoom,
+    validateLayout,
     getDrawRoomRegions,
     getFurniture,
     getRotatedGeometry,
@@ -51,6 +53,58 @@ const building: Room = {
 
 describe("auto layout in one room of the drawing", () => {
     const [left, right] = getDrawRoomRegions(building);
+
+    it("keeps the Ryazansky entrance and fits a 1350 mm wardrobe past the small wall steps", () => {
+        const hall: Room = {
+            width: 3000,
+            depth: 5350,
+            geometry: {
+                version: 1,
+                kind: "orthogonal",
+                vertices: [
+                    [0, 0],
+                    [2850, 0],
+                    [2850, 4250],
+                    [2900, 4250],
+                    [2900, 4300],
+                    [3000, 4300],
+                    [3000, 5350],
+                    [0, 5350],
+                    [0, 3700],
+                    [1700, 3700],
+                    [1700, 3650],
+                    [1750, 3650],
+                    [1750, 1000],
+                    [1700, 1000],
+                    [1700, 950],
+                    [0, 950],
+                ].map(([x, y], index) => ({ id: `v${index + 1}`, x, y })),
+            },
+            doors: [
+                {
+                    id: "entrance",
+                    segmentId: "segment-v7",
+                    wall: "bottom",
+                    offset: 1570,
+                    width: 1010,
+                    clearanceDepth: 900,
+                    hinge: "start",
+                    swingDirection: "inward",
+                },
+            ],
+            windows: [],
+        };
+        const [region] = getDrawRoomRegions(hall);
+        const cut = buildRegionSolverRoom(hall, region);
+        expect(cut.status).toBe("ready");
+        if (cut.status !== "ready") return;
+        expect(cut.room.doors).toHaveLength(1);
+        expect(cut.room.doors[0].width).toBe(1010);
+        const result = furnishRoom(cut.room, "hallway");
+        expect(result.placements).toHaveLength(1);
+        expect(result.placements[0]).toMatchObject({ width: 1350, depth: 600 });
+        expect(validateLayout(cut.room, result.placements).valid).toBe(true);
+    });
 
     it("cuts the room out on the 50 mm lattice with its own window and radiator", () => {
         const result = buildRegionSolverRoom(building, left);

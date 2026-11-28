@@ -141,6 +141,7 @@ interface DiningLayout {
     tableDepth: number;
     /** Chair centres along the long sides, relative to the table centre. */
     sideChairs: number[];
+    endChairs?: boolean;
 }
 const DINING: Record<string, DiningLayout> = {
     "dining-round-four": {
@@ -150,6 +151,15 @@ const DINING: Record<string, DiningLayout> = {
         tableWidth: 1000,
         tableDepth: 1000,
         sideChairs: [0],
+    },
+    "dining-rect-four": {
+        width: 1600,
+        depth: 1800,
+        table: "rect",
+        tableWidth: 1600,
+        tableDepth: 800,
+        sideChairs: [-400, 400],
+        endChairs: false,
     },
     "dining-square-four": {
         width: 2340,
@@ -204,11 +214,23 @@ const diningGroup = (layout: DiningLayout): Shapes => {
                 "bottom",
             ),
         ]),
-        ...chair(
-            { x: cx - tw / 2 - reach + tuck, y: cy - seat / 2, width: reach, depth: seat },
-            "left",
-        ),
-        ...chair({ x: cx + tw / 2 - tuck, y: cy - seat / 2, width: reach, depth: seat }, "right"),
+        ...(layout.endChairs === false
+            ? []
+            : [
+                  ...chair(
+                      {
+                          x: cx - tw / 2 - reach + tuck,
+                          y: cy - seat / 2,
+                          width: reach,
+                          depth: seat,
+                      },
+                      "left",
+                  ),
+                  ...chair(
+                      { x: cx + tw / 2 - tuck, y: cy - seat / 2, width: reach, depth: seat },
+                      "right",
+                  ),
+              ]),
     ];
 };
 
@@ -341,6 +363,7 @@ const symbolShapes = (
         case "dining-chair":
             return chair(b, "top");
         case "dining-round-four":
+        case "dining-rect-four":
         case "dining-square-four":
         case "dining-oval-six":
         case "dining-rect-six": {

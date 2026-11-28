@@ -1634,6 +1634,74 @@ test("free wall drawing snaps to existing walls without forcing the next cursor 
     await expect(page.getByRole("button", { name: "К итогу" })).toBeEnabled();
 });
 
+test("a projected wall end holds briefly and releases beyond the guide", async ({ page }, info) => {
+    test.skip(info.project.name !== "desktop-chromium", "Desktop pointer drawing");
+    await page.goto("/planner/draw");
+    await dragOnBoardWorld(page, { x: 4000, y: 2500 }, { x: 9000, y: 2500 });
+    const start = await getBoardScreenPoint(page, 4000, 6000);
+    const aligned = await getBoardScreenPoint(page, 9000, 6000);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(aligned.x - 4, aligned.y, { steps: 8 });
+    const guide = page.locator("[data-wall-alignment] line");
+    await expect(guide).toHaveCount(1);
+    expect(await guide.getAttribute("y1")).not.toBe(await guide.getAttribute("y2"));
+    const axis = await guide.getAttribute("x1");
+    expect(await guide.getAttribute("x2")).toBe(axis);
+    await page.mouse.move(aligned.x + 4, aligned.y);
+    await expect(guide).toHaveAttribute("x1", axis!);
+    await page.mouse.move(aligned.x + 24, aligned.y);
+    await expect(guide).toHaveCount(0);
+    await page.mouse.move(aligned.x + 3, aligned.y);
+    await page.mouse.up();
+    await expect(guide).toHaveCount(0);
+    const saved = await page.evaluate(
+        () => JSON.parse(localStorage.getItem("stylefinder:draw-room-editor:v1")!).segments,
+    );
+    expect(saved).toHaveLength(2);
+    expect(saved[1].end.x).toBe(saved[0].end.x);
+
+    await page.locator("[data-draw-room-tool='select']").click();
+    const middle = await getBoardScreenPoint(page, 6500, 6000);
+    await page.mouse.click(middle.x, middle.y);
+    const endGrip = page.locator(
+        "[data-draw-room-wall-segment-grips] [data-draw-room-wall-edit-grab='end']",
+    );
+    const end = await getBoardScreenPoint(
+        page,
+        Number(await endGrip.getAttribute("cx")),
+        Number(await endGrip.getAttribute("cy")),
+    );
+    await page.mouse.move(end.x, end.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x + 24, end.y, { steps: 5 });
+    await expect(guide).toHaveCount(0);
+    await page.mouse.move(end.x + 4, end.y);
+    await expect(guide).toHaveAttribute("x1", axis!);
+    await expect(guide).toHaveAttribute("x2", axis!);
+    await page.mouse.up();
+    await expect(guide).toHaveCount(0);
+
+    await page.locator("[data-draw-room-tool='wall']").click();
+    const upper = await getBoardScreenPoint(page, saved[0].end.x, saved[0].end.y);
+    await page.mouse.move(end.x, end.y);
+    await page.mouse.down();
+    await page.mouse.move(upper.x, upper.y + 4, { steps: 8 });
+    await expect(guide).toHaveAttribute("y1", String(saved[0].end.y));
+    await page.mouse.up();
+    await expect
+        .poll(() =>
+            page.evaluate(
+                () => JSON.parse(localStorage.getItem("stylefinder:draw-room-editor:v1")!).segments,
+            ),
+        )
+        .toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ start: saved[1].end, end: saved[0].end }),
+            ]),
+        );
+});
+
 test("wall guides identify endpoint and wall-side attachments during a real drag", async ({
     page,
 }, testInfo) => {
@@ -1726,6 +1794,67 @@ test("attached live dimensions remain collision-free at 25, 100 and 300 percent"
         await expectAttachedDimensionsToBeClear(page, { expectCommitted: zoom === 300 });
         await page.mouse.up();
     }
+});
+
+test("a captured touch survives SVG boundary changes and the wall panel leaves its grips accessible", async ({
+    page,
+}, info) => {
+    test.skip(info.project.name !== "mobile-chromium", "Uses native Chromium touch input");
+    await page.setViewportSize({ width: 393, height: 800 });
+    await page.goto("/planner/draw", { waitUntil: "networkidle" });
+    const input = await page.context().newCDPSession(page);
+    const board = page.locator("[data-draw-room-board]");
+    const start = await getBoardScreenPoint(page, 4000, 6000);
+    const end = await getBoardScreenPoint(page, 10000, 6000);
+    await board.evaluate((svg) => {
+        svg.addEventListener(
+            "pointerdown",
+            (event) =>
+                svg.setAttribute("data-test-touch-id", String((event as PointerEvent).pointerId)),
+            { once: true },
+        );
+    });
+    await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [start] });
+    // Safari retargets the touch from a child to the capturing SVG and can
+    // emit pointerout with no relatedTarget while the finger is still down.
+    await board.evaluate(
+        (svg, { position, pointerId }) => {
+            const child = document.elementFromPoint(position.x, position.y)!;
+            if (!svg.hasPointerCapture(pointerId))
+                throw new Error("Board did not capture the touch");
+            child.dispatchEvent(
+                new PointerEvent("pointerout", {
+                    bubbles: true,
+                    pointerType: "touch",
+                    pointerId,
+                    isPrimary: true,
+                }),
+            );
+        },
+        { position: start, pointerId: Number(await board.getAttribute("data-test-touch-id")) },
+    );
+    await input.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [end] });
+    await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    const midpoint = await getBoardScreenPoint(page, 7000, 6000);
+    await page.locator("[data-draw-room-tool='select']").tap();
+    await page.touchscreen.tap(midpoint.x, midpoint.y);
+    const inspector = page.locator("[data-draw-room-wall-inspector]");
+    await expect(inspector).toBeVisible();
+    const grips = page.locator("[data-draw-room-wall-edit-grab]");
+    await expect(grips).toHaveCount(3);
+    await expect
+        .poll(async () =>
+            grips.evaluateAll((elements) =>
+                elements.every((el) => {
+                    const box = el.getBoundingClientRect();
+                    return (
+                        document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) ===
+                        el
+                    );
+                }),
+            ),
+        )
+        .toBe(true);
 });
 
 test("mobile endpoint and side magnets keep all live dimensions clear", async ({
@@ -5496,6 +5625,71 @@ test("a wall carries its own parameters and a narrow door warns about furniture"
     await expect(warning).toBeHidden();
 });
 
+test("an unassigned single room is furnished for its chosen purpose", async ({ page }) => {
+    await page.goto("/planner");
+    await buildRectRoom(page, "4", "3");
+    await page.locator("[data-draw-room-step='furniture']").click();
+    await page.locator("[data-furniture-auto-layout]").click();
+
+    const panel = page.locator("[data-apartment-furnish]");
+    const run = panel.getByRole("button", { name: "Обставить комнату" });
+    await expect(panel.getByLabel("Что обставить")).toHaveValue("room");
+    await expect(run).toBeDisabled();
+    const kind = panel.getByRole("combobox", { name: /^Назначение/ });
+    await kind.selectOption("bedroom");
+    await panel.getByLabel("Взрослых спит в комнате").selectOption("1");
+    await panel.getByLabel("Туалетный столик с зеркалом").check();
+    await run.click();
+    await expect(panel.locator("[data-apartment-furnish-outcome='furnished']")).toBeVisible({
+        timeout: 60_000,
+    });
+    await expect(
+        page.locator("[data-draw-furniture][data-definition-id='double-bed']"),
+    ).toHaveCount(1);
+    await expect(
+        page.locator("[data-draw-furniture][data-definition-id='dressing-table']"),
+    ).toHaveCount(1);
+    await expect(panel.getByRole("status")).not.toContainText("Не хватило спален");
+    await page.reload();
+    await page.locator("[data-draw-room-step='rooms']").click();
+    await expect(page.locator("[data-draw-room-region-item] select")).toHaveValue("bedroom");
+});
+
+test("furnishing one room leaves the other room outside the calculation", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Draw the partition once");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/planner");
+    await drawMeasuredRectangle(page, { x: 3000, y: 2000 }, 8000, 4000);
+    await openToolGroup(page, "walls");
+    await page.locator("[data-draw-room-tool='wall']").click();
+    await dragOnBoardWorld(page, { x: 7000, y: 2000 }, { x: 7000, y: 6000 });
+    await page.locator("[data-draw-room-step='furniture']").click();
+    await page.locator("[data-furniture-auto-layout]").click();
+    const panel = page.locator("[data-apartment-furnish]");
+    const purposes = panel.getByRole("combobox", { name: /^Назначение/ });
+    await expect(purposes).toHaveCount(2);
+    await purposes.first().selectOption("living");
+    await expect(panel.getByRole("button", { name: "Обставить квартиру" })).toBeDisabled();
+    await panel.getByLabel("Что обставить").selectOption("room");
+    await expect(purposes).toHaveCount(1);
+    await panel.getByRole("button", { name: "Обставить комнату" }).click();
+    await expect(panel.locator("[data-apartment-furnish-outcome='furnished']")).toBeVisible({
+        timeout: 60_000,
+    });
+    await expect(page.locator("[data-draw-furniture][data-definition-id='tv']")).toHaveCount(1);
+    await expect(
+        page.locator("[data-draw-furniture][data-definition-id='tv-console']"),
+    ).toHaveCount(1);
+    await expect(page.locator("[data-draw-furniture][data-invalid='true']")).toHaveCount(0);
+    await expect(panel.getByRole("status")).not.toContainText("спальн");
+    await page.keyboard.press("Escape");
+    await page.locator("[data-draw-room-step='result']").click();
+    const resultRooms = page.locator("[data-draw-room-result-room]");
+    await expect(resultRooms.nth(1)).toContainText("Мебели пока нет.");
+});
+
 test("«Обставить квартиру» furnishes every room in one step that undo takes back", async ({
     page,
 }, testInfo) => {
@@ -5509,6 +5703,7 @@ test("«Обставить квартиру» furnishes every room in one step t
     await page.locator("[data-draw-room-step='furniture']").click();
     await page.locator("[data-furniture-auto-layout]").click();
     const apartment = page.locator("[data-apartment-furnish='true']");
+    await apartment.getByLabel("Что обставить").selectOption("apartment");
     await expect(apartment.getByRole("checkbox")).toBeChecked();
     await apartment.getByRole("button", { name: "Обставить квартиру" }).click();
     // The first run asks about the family; an ordinary one is a single click.
@@ -5543,6 +5738,7 @@ test("the family brief is asked once, saved with the plan and shapes the furnitu
     await page.locator("[data-draw-room-step='furniture']").click();
     await page.locator("[data-furniture-auto-layout]").click();
     const apartment = page.locator("[data-apartment-furnish='true']");
+    await apartment.getByLabel("Что обставить").selectOption("apartment");
     await expect(apartment.locator("[data-apartment-brief-summary]")).toContainText(
         "Анкета не заполнена",
     );
@@ -5582,6 +5778,7 @@ test("the family brief is asked once, saved with the plan and shapes the furnitu
     await page.reload();
     await page.locator("[data-draw-room-step='furniture']").click();
     await page.locator("[data-furniture-auto-layout]").click();
+    await apartment.getByLabel("Что обставить").selectOption("apartment");
     await expect(
         page.locator("[data-apartment-furnish='true'] [data-apartment-brief-summary]"),
     ).toContainText("2 взрослых, 1 ребёнок");

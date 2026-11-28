@@ -644,6 +644,13 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
  */
 export const ADDITIONAL_FURNITURE_CATALOG: FurnitureDefinition[] = [
     {
+        id: "dining-rect-four",
+        label: "Прямоугольный стол и 4 стула",
+        width: 1600,
+        depth: 1800,
+        category: "living" as const,
+    },
+    {
         id: "dining-square-four",
         label: "Квадратный стол и 4 стула",
         width: 2340,

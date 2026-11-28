@@ -2372,6 +2372,20 @@ const profileForLayout = (
     };
 };
 
+export const fullSetVariant = (
+    room: Room,
+    placements: Placement[],
+    exploredNodes: number,
+): LayoutVariant => ({
+    status: "success",
+    placements,
+    exploredNodes,
+    score: scoreLayoutForProfile(room, placements, "fit-all"),
+    notes: [],
+    profile: profileForLayout("fit-all", room, placements, 1),
+    variantId: "fit-all-1",
+});
+
 /**
  * Turns the profile objective into short, verifiable user-facing evidence.
  * These statements describe the current placements rather than exposing the
@@ -2583,6 +2597,126 @@ export const solveRoomVariants = (
 };
 
 /** How far to look for the main piece's positions, and how many to try in full. */
+/** Representative valid corner positions of a free-standing piece, in each rotation. */
+const cornerPositions = (
+    instance: FurnitureInstance,
+    room: Room,
+    existing: Placement[],
+    television?: FurnitureInstance,
+): Placement[] => {
+    const definition = getFurniture(instance.definitionId);
+    const output: Placement[] = [];
+    for (const rotation of canonicalRotations(definition)) {
+        const geometry = getRotatedGeometry(definition, rotation, instance);
+        const xs = coordinateSets(room, geometry, existing, "x", "edge").critical;
+        const ys = coordinateSets(room, geometry, existing, "y", "edge").critical;
+        const candidates: Placement[] = [];
+        for (const x of xs) {
+            for (const y of ys) {
+                const p = {
+                    instanceId: instance.instanceId,
+                    definitionId: instance.definitionId,
+                    ...instanceSize(instance),
+                    x,
+                    y,
+                    rotation,
+                };
+                if (validatePlacement(p, room, existing).valid) candidates.push(p);
+            }
+        }
+        if (!candidates.length) continue;
+        // TV viewing distance also bounds the sofa's positions along the viewing axis.
+        const viable = television
+            ? candidates.filter((p) => {
+                  const tvRotation = oppositeRotation(rotation);
+                  const wall = wallForBack(tvRotation);
+                  const along = wall === "top" || wall === "bottom" ? p.x : p.y;
+                  return tvFacesTarget(
+                      candidateForWall(television, room, tvRotation, wall, along),
+                      p,
+                      "living",
+                  );
+              })
+            : candidates;
+        if (!viable.length) continue;
+        for (const x of [0, room.width]) {
+            for (const y of [0, room.depth]) {
+                const distance = (p: Placement) => Math.abs(p.x - x) + Math.abs(p.y - y);
+                const nearest = viable.reduce((a, b) => (distance(b) < distance(a) ? b : a));
+                if (!output.includes(nearest)) output.push(nearest);
+            }
+        }
+    }
+    return output;
+};
+
+/** Anchor seating and dining at opposite ends before fitting the smaller pieces. */
+export const solveDiningCompositions = (
+    room: Room,
+    instances: FurnitureInstance[],
+    preferences: LayoutPreferences,
+): LayoutVariant[] => {
+    const dining = instances.find((i) => i.definitionId.startsWith("dining-"));
+    const sofa = instances.find((i) => i.definitionId.startsWith("sofa-"));
+    if (!dining || !sofa) return [];
+    const tv = instances.find((i) => getFurniture(i.definitionId).category === "media");
+    const variants: LayoutVariant[] = [];
+    const tables = cornerPositions(dining, room, []);
+    const horizontal = room.width >= room.depth;
+    const half = (p: Placement) => {
+        const box = getBounds(getWorldBodyRects(p));
+        return horizontal
+            ? box.x + box.width / 2 < room.width / 2
+            : box.y + box.depth / 2 < room.depth / 2;
+    };
+    for (const firstHalf of [false, true]) {
+        let remainingNodes = MAX_SEARCH_NODES;
+        const firstSeat = variants[0]?.placements.find((p) => p.instanceId === sofa.instanceId);
+        const pairs = tables
+            .filter((t) => half(t) === firstHalf)
+            .flatMap((table) =>
+                cornerPositions(sofa, room, [table], tv).map((seat) => ({ table, seat })),
+            );
+        if (firstSeat) {
+            const facing = oppositeRotation(firstSeat.rotation);
+            pairs.sort(
+                (a, b) => Number(b.seat.rotation === facing) - Number(a.seat.rotation === facing),
+            );
+        }
+        for (const { table, seat } of pairs) {
+            const result = solveRoomInternal(room, instances, {
+                preferences,
+                profileId: "zoned",
+                seedPlacements: [table, seat],
+                dependentsFirst: true,
+                maxSearchNodes: Math.min(2000, remainingNodes),
+                maxNodesAfterSolution: 0,
+                armchairsInSofaGroup: true,
+            });
+            remainingNodes -= result.exploredNodes;
+            if (result.status !== "success" && remainingNodes <= 0) break;
+            if (result.status !== "success") continue;
+            const side = horizontal
+                ? firstHalf
+                    ? "слева"
+                    : "справа"
+                : firstHalf
+                  ? "сверху"
+                  : "снизу";
+            variants.push({
+                ...result,
+                variantId: `dining-${variants.length + 1}`,
+                profile: {
+                    ...profileForLayout("zoned", room, result.placements, variants.length + 1),
+                    label: `Обеденный стол ${side}`,
+                },
+            });
+            break;
+        }
+    }
+    return variants;
+};
+
 const MAX_MAIN_PIECE_CANDIDATES = 4_000;
 // Chosen on the benchmark: 16 positions and 16 000 nodes give two different
 // plans in 81% of rooms from 12 m² with the slowest room under 3 s.

@@ -1,5 +1,7 @@
 import {
     FURNITURE_CATALOG,
+    TV_STAND_ID,
+    isTvOverStand,
     getRotatedGeometry,
     type ClearanceZone,
     type DrawWallSegment,
@@ -112,6 +114,7 @@ export interface FurnitureConflict {
 
 /** The room furniture is being placed in, as clear rectangles in plan coordinates. */
 export interface FurnitureRoom {
+    kitchenZone?: { run: Rect; passage: Rect };
     name: string;
     kind?: RoomKind;
     rects: readonly { left: number; top: number; right: number; bottom: number }[];
@@ -160,6 +163,32 @@ export const furnitureEditableInRoom = (
     furnitureBelongsToRoom(item, room) ||
     !rooms.some((other) => furnitureBelongsToRoom(item, other));
 
+const asPlacement = (piece: DrawFurniture) => ({
+    instanceId: piece.id,
+    definitionId: piece.definitionId,
+    x: piece.x,
+    y: piece.y,
+    rotation: piece.rotation,
+    width: piece.width,
+    depth: piece.depth,
+});
+
+const isScreen = (piece: DrawFurniture) =>
+    piece.definitionId !== TV_STAND_ID &&
+    furnitureDefinition(piece.definitionId)?.category === "media";
+
+/**
+ * A TV hangs on the wall over its stand and shares its footprint on the plan,
+ * as the planner lays it out; the overlap is not a collision.
+ */
+const tvHangsOverStand = (first: DrawFurniture, second: DrawFurniture) =>
+    (first.definitionId === TV_STAND_ID &&
+        isScreen(second) &&
+        isTvOverStand(asPlacement(second), asPlacement(first))) ||
+    (second.definitionId === TV_STAND_ID &&
+        isScreen(first) &&
+        isTvOverStand(asPlacement(first), asPlacement(second)));
+
 const wallRect = (wall: DrawWallSegment, thickness: number): Rect => ({
     x: Math.min(wall.start.x, wall.end.x) - thickness / 2,
     y: Math.min(wall.start.y, wall.end.y) - thickness / 2,
@@ -193,6 +222,20 @@ export function furnitureConflicts(
     }));
     const mounting = furnitureDefinition(item.definitionId)?.mounting;
     const candidates: FurnitureConflict[] = [
+        ...(room?.kitchenZone
+            ? [
+                  {
+                      kind: "furniture" as const,
+                      rect: room.kitchenZone.run,
+                      message: "Это место занимает кухонный гарнитур.",
+                  },
+                  {
+                      kind: "furniture" as const,
+                      rect: room.kitchenZone.passage,
+                      message: "Перед гарнитуром нужен свободный проход 1200 мм.",
+                  },
+              ]
+            : []),
         // A swinging door leaf passes under upper units.
         ...(mounting === "upper" ? [] : doorObstacles).map((rect) => ({
             kind: "door" as const,
@@ -216,7 +259,8 @@ export function furnitureConflicts(
             .filter(
                 (other) =>
                     other.id !== item.id &&
-                    furnitureDefinition(other.definitionId)?.mounting === mounting,
+                    furnitureDefinition(other.definitionId)?.mounting === mounting &&
+                    !tvHangsOverStand(item, other),
             )
             .flatMap((other) =>
                 furnitureGeometry(other).bodyRects.map((body) => ({

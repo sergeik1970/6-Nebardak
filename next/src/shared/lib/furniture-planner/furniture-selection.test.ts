@@ -6,14 +6,20 @@ import {
     kitchenZoneCandidates,
     selectionInstances,
     selectionLadder,
+    selectionLadderFrom,
+    withKitchenZone,
 } from "./furniture-selection";
 import {
+    analyzeConnectedAccess,
     getDoorFurnitureObstacles,
+    getWorldBodyRects,
     getRadiatorBody,
     getWindowCurtainObstacle,
     rectsIntersect,
     validateLayout,
 } from "./geometry";
+import { allocateApartmentBrief, wardrobesFor } from "./apartment-brief";
+import { getRoomArea, rectInsideRoomGeometry } from "./room-geometry";
 import { createDefaultRoom } from "./room";
 import type { Room } from "./types";
 import { ROOM_LAB_GENERATED_CASES } from "./room-lab";
@@ -25,6 +31,115 @@ const generatedRoom = (id: string) => {
 };
 
 describe("furniture selection", () => {
+    it.each([
+        ["facing", 2800],
+        ["side-door", 2800],
+        ["corner-door", 2800],
+        ["radiator", 2800],
+        ["two-windows", 2600],
+        ["long-window", 2400],
+    ] as const)(
+        "offers a full set without narrowing the kitchen aisle in %s",
+        (opening, knownLength) => {
+            const room = {
+                ...generatedRoom(`GEN-kitchen-living-3800x6000-${opening}`),
+                fixedFurniture: undefined,
+            };
+            const result = furnishRoom(room, "kitchen-living");
+            const shorter = result.shorterKitchen!;
+            expect(Math.max(result.kitchenZone!.run.width, result.kitchenZone!.run.depth)).toBe(
+                3000,
+            );
+            expect(
+                Math.max(shorter.kitchenZone.run.width, shorter.kitchenZone.run.depth),
+            ).toBeGreaterThanOrEqual(knownLength);
+            expect(
+                Math.max(shorter.kitchenZone.run.width, shorter.kitchenZone.run.depth),
+            ).toBeLessThan(3000);
+            const expected = selectionInstances(fullFurnitureSet("kitchen-living", 17.4));
+            expect(shorter.placements.map((p) => p.instanceId).sort()).toEqual(
+                expected.map((p) => p.instanceId).sort(),
+            );
+            for (const { kitchenZone: zone, placements } of [result, shorter]) {
+                const { run, passage } = zone!;
+                expect(Math.min(passage.width, passage.depth)).toBe(1200);
+                expect(Math.max(passage.width, passage.depth)).toBe(Math.max(run.width, run.depth));
+                expect(
+                    placements
+                        .flatMap(getWorldBodyRects)
+                        .some((body) => rectsIntersect(body, passage)),
+                ).toBe(false);
+                const actual = withKitchenZone(room, zone!);
+                expect(
+                    validateLayout(actual, placements, { tvTargetCategory: "living" }).valid,
+                ).toBe(true);
+                expect(analyzeConnectedAccess(actual, placements, "full-width")).toMatchObject({
+                    applicable: true,
+                    connected: true,
+                });
+            }
+        },
+        60_000,
+    );
+
+    it.each([
+        "GEN-bedroom-4200x5400-l-shape",
+        "GEN-living-5000x6000-facing",
+        "GEN-kitchen-living-4000x5000-side-door",
+        "GEN-kitchen-living-4000x5000-two-windows",
+        "GEN-kitchen-living-4500x5500-two-windows",
+        "GEN-kitchen-living-4500x5500-l-shape",
+        "GEN-kitchen-living-4000x7000-l-shape",
+        "GEN-living-3800x5600-facing",
+        "GEN-kitchen-living-5000x6000-l-shape",
+    ])(
+        "places the original set with connected access in %s",
+        (id) => {
+            const room = { ...generatedRoom(id), fixedFurniture: undefined };
+            const kind = id.startsWith("GEN-kitchen")
+                ? "kitchen-living"
+                : id.startsWith("GEN-bedroom")
+                  ? "bedroom"
+                  : "living";
+            const original = kind === "kitchen-living" ? kitchenZoneCandidates(room)[0] : undefined;
+            const reserved = original
+                ? original.run.width * original.run.depth +
+                  original.passage.width * original.passage.depth
+                : 0;
+            const expected = selectionInstances(
+                fullFurnitureSet(kind, (getRoomArea(room) - reserved) / 1_000_000),
+            );
+            const result = furnishRoom(room, kind);
+            expect(result.rung).toBe(0);
+            expect(result.step.changes).toEqual([]);
+            const placed = result.placements.map(({ instanceId, definitionId, width, depth }) => ({
+                instanceId,
+                definitionId,
+                width,
+                depth,
+            }));
+            expect(placed).toHaveLength(expected.length);
+            for (const { instanceId, definitionId, width, depth } of expected)
+                expect(placed).toContainEqual({ instanceId, definitionId, width, depth });
+            const zone = result.kitchenZone;
+            const actual = zone ? withKitchenZone(room, zone) : room;
+            if (original) {
+                expect(zone).toBeTruthy();
+                expect(zone!.run.width * zone!.run.depth).toBe(
+                    original.run.width * original.run.depth,
+                );
+                expect(Math.min(zone!.passage.width, zone!.passage.depth)).toBe(1200);
+            }
+            for (const variant of result.variants) {
+                expect(validateLayout(actual, variant.placements).valid).toBe(true);
+                expect(
+                    analyzeConnectedAccess(actual, variant.placements, "full-width"),
+                ).toMatchObject({ applicable: true, connected: true });
+            }
+        },
+        60_000,
+    );
+
     it("starts from what the room is for", () => {
         expect(fullFurnitureSet("bedroom", 15)[0].definitionId).toBe("double-bed");
         expect(fullFurnitureSet("living", 18)[0].definitionId).toBe("sofa-three");
@@ -44,6 +159,72 @@ describe("furniture selection", () => {
                 { definitionId: "child-bed", count: 1 },
             ]),
         );
+    });
+
+    it("fits a 1350 mm wardrobe beside the entrance on the original Ryazansky plan", () => {
+        const room: Room = {
+            width: 2850,
+            depth: 5350,
+            wallThickness: 100,
+            geometry: {
+                version: 1,
+                kind: "orthogonal",
+                vertices: [
+                    [0, 0],
+                    [2850, 0],
+                    [2850, 5350],
+                    [0, 5350],
+                    [0, 3700],
+                    [1750, 3700],
+                    [1750, 950],
+                    [0, 950],
+                ].map(([x, y], index) => ({ id: `v${index + 1}`, x, y })),
+            },
+            doors: [
+                {
+                    id: "door-5",
+                    segmentId: "segment-v3",
+                    wall: "bottom",
+                    offset: 1420,
+                    width: 1010,
+                    clearanceDepth: 900,
+                    hinge: "start",
+                    swingDirection: "inward",
+                    doorKind: "room",
+                },
+            ],
+            windows: [],
+        };
+        const result = furnishRoom(room, "hallway");
+        expect(result.status).toBe("furnished");
+        expect(result.placements).toHaveLength(1);
+        const [wardrobe] = result.placements;
+        expect(wardrobe).toMatchObject({ width: 1350, depth: 600, rotation: 180 });
+        const freeInFront = { x: wardrobe.x, y: wardrobe.y - 1050, width: 1350, depth: 1050 };
+        expect(rectInsideRoomGeometry(freeInFront, room)).toBe(true);
+        for (const obstacle of getDoorFurnitureObstacles(room.doors[0], room))
+            expect(rectsIntersect(obstacle, freeInFront)).toBe(false);
+        expect(validateLayout(room, result.placements).valid).toBe(true);
+        const access = analyzeConnectedAccess(room, result.placements);
+        expect(access).toMatchObject({ applicable: true, connected: true });
+        expect(access.reachableUsableCellCount).toBeGreaterThan(0);
+    });
+
+    it("tries catalogue and made-to-measure wardrobes in descending size, preserving their count", () => {
+        const pieces = wardrobesFor(4600, [
+            { lengthMm: 2500, reason: "верхняя одежда в два яруса" },
+            { lengthMm: 2700, reason: "размер из анкеты" },
+        ]);
+        const steps = selectionLadderFrom("hallway", pieces);
+        expect(steps.map(({ pieces: [item] }) => item.size?.width)).toEqual([
+            2300, 2000, 1500, 1350, 1250, 900, 700, 600,
+        ]);
+        expect(steps.every(({ pieces: [item] }) => item.count === 2)).toBe(true);
+        expect(steps[3].changes.at(-1)?.reason).toBe("размер из анкеты");
+        expect(steps.at(-1)?.pieces[0]).toMatchObject({
+            definitionId: "wardrobe-small",
+            size: { width: 600, depth: 450 },
+        });
     });
 
     it("gives way step by step and never drops the main piece", () => {
@@ -127,6 +308,79 @@ describe("furniture selection", () => {
                 },
             ],
         };
+
+        it.each([1200, 1250])(
+            "keeps the full set with dining on either side of the Ryazansky kitchen (return at %i mm)",
+            (wallReturn) => {
+                const room: Room = {
+                    width: 6200,
+                    depth: 3300,
+                    geometry: {
+                        version: 1,
+                        kind: "orthogonal",
+                        vertices: [
+                            [0, 0],
+                            [6200, 0],
+                            [6200, 3300],
+                            [wallReturn, 3300],
+                            [wallReturn, 2150],
+                            [0, 2150],
+                        ].map(([x, y], index) => ({ id: `v${index + 1}`, x, y })),
+                    },
+                    doors: [],
+                    windows: [
+                        {
+                            id: "window-2",
+                            wall: "right",
+                            segmentId: "segment-v2",
+                            offset: 1460,
+                            width: 1630,
+                        },
+                    ],
+                };
+                const pieces = allocateApartmentBrief(
+                    [{ signature: "k", kind: "kitchen-living", areaM2: 19.085 }],
+                    { version: 1, adults: 2, children: 2, tv: "compact" },
+                ).pieces.get("k");
+                const result = furnishRoom(room, "kitchen-living", {}, { pieces });
+                expect(result).toMatchObject({
+                    status: "furnished",
+                    rung: 0,
+                    step: { changes: [] },
+                });
+                const zone = result.kitchenZone!;
+                expect(zone.passage).toEqual({ x: 600, y: 0, width: 1200, depth: 2150 });
+                const sides = new Set<boolean>();
+                const facings = new Set<number>();
+                for (const variant of result.variants) {
+                    const ids = variant.placements.map((p) => p.definitionId).sort();
+                    expect(ids).toEqual(
+                        [
+                            "sofa-three",
+                            "tv",
+                            "tv-console",
+                            "coffee-table",
+                            "bookcase",
+                            "dining-rect-four",
+                        ].sort(),
+                    );
+                    const table = variant.placements.find(
+                        (p) => p.definitionId === "dining-rect-four",
+                    )!;
+                    const sofa = variant.placements.find((p) => p.definitionId === "sofa-three")!;
+                    const tableBox = getWorldBodyRects(table)[0];
+                    sides.add(tableBox.x + tableBox.width / 2 < room.width / 2);
+                    facings.add(sofa.rotation);
+                    expect(
+                        validateLayout(withKitchenZone(room, zone), variant.placements, {
+                            tvTargetCategory: "living",
+                        }).valid,
+                    ).toBe(true);
+                }
+                expect(sides.size).toBe(2);
+                expect(facings).toEqual(new Set([0, 180]));
+            },
+        );
 
         it("reserves a kitchen run clear of the door, window and radiator", () => {
             const zones = kitchenZoneCandidates(room);

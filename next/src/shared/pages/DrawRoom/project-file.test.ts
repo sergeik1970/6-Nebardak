@@ -43,6 +43,15 @@ const scene: DrawingProjectScene = {
             rotation: 90,
             locked: true,
         },
+        {
+            id: "table-and-four-chairs",
+            definitionId: "dining-rect-four",
+            x: 13050,
+            y: 1600,
+            width: 1600,
+            depth: 1800,
+            rotation: 0,
+        },
     ],
     regions: { version: 1, items: [{ signature: "room", name: "Спальня", kind: "bedroom" }] },
 };
