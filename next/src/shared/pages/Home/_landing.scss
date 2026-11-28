@@ -69,11 +69,15 @@ $marble-tile: url("/images/Home/landing-marble-tile.6fa4c5be73ee.webp");
     }
 }
 
-/** White copy on the marble keeps a soft burnt-orange halo to stay legible. */
+/**
+ * White copy on the bright marble: a thin burnt-orange edge, close to the
+ * letters and barely visible as a shadow, that keeps them apart from the
+ * lighter veins of the stone.
+ */
 @mixin on-marble {
     text-shadow:
-        0 1px 2px rgb(150 52 0 / 45%),
-        0 0 12px rgb(150 52 0 / 25%);
+        0 1px 1.5px rgb(110 38 0 / 40%),
+        0 0 4px rgb(110 38 0 / 22%);
 }
 
 @mixin visually-hidden {
