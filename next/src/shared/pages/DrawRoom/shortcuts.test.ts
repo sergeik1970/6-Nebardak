@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { isCoordinatesShortcut, isLetterKey, isRedoShortcut, isUndoShortcut } from "./shortcuts";
+import {
+    historyShortcut,
+    isCoordinatesShortcut,
+    isLetterKey,
+    isRedoShortcut,
+    isUndoShortcut,
+} from "./shortcuts";
 
 const press = (
     key: string,
@@ -60,6 +66,20 @@ describe("planner shortcuts", () => {
         expect(isRedoShortcut(press("я", "KeyZ", { ctrlKey: true }))).toBe(false);
         expect(isRedoShortcut(press("z", "KeyY", { ctrlKey: true }))).toBe(false);
         expect(isRedoShortcut(press("f", "KeyY", { ctrlKey: true }))).toBe(false);
+    });
+
+    it("names the history direction of a key press for every tab's single handler", () => {
+        expect(historyShortcut(press("z", "KeyZ", { ctrlKey: true }))).toBe("undo");
+        expect(historyShortcut(press("я", "KeyZ", { metaKey: true }))).toBe("undo");
+        // ⌘⇧Z reports a lowercase key on macOS; Caps Lock gives an uppercase one.
+        expect(historyShortcut(press("z", "KeyZ", { metaKey: true, shiftKey: true }))).toBe("redo");
+        expect(historyShortcut(press("Z", "KeyZ", { ctrlKey: true }))).toBe("undo");
+        expect(historyShortcut(press("Я", "KeyZ", { ctrlKey: true, shiftKey: true }))).toBe("redo");
+        expect(historyShortcut(press("н", "KeyY", { ctrlKey: true }))).toBe("redo");
+        expect(historyShortcut(press("z", "KeyY", { ctrlKey: true }))).toBe("undo");
+        expect(historyShortcut(press("z", "KeyZ"))).toBeNull();
+        expect(historyShortcut(press("y", "KeyY", { metaKey: true }))).toBeNull();
+        expect(historyShortcut(press("c", "KeyC", { ctrlKey: true }))).toBeNull();
     });
 
     it("opens coordinates with Alt+K in any layout but keeps AltGr and ⌥ letters in fields", () => {

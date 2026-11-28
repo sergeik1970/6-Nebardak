@@ -160,12 +160,32 @@ export const furnitureEditableInRoom = (
     furnitureBelongsToRoom(item, room) ||
     !rooms.some((other) => furnitureBelongsToRoom(item, other));
 
-const wallRect = (wall: DrawWallSegment, thickness: number): Rect => ({
-    x: Math.min(wall.start.x, wall.end.x) - thickness / 2,
-    y: Math.min(wall.start.y, wall.end.y) - thickness / 2,
-    width: Math.abs(wall.end.x - wall.start.x) + thickness,
-    depth: Math.abs(wall.end.y - wall.start.y) + thickness,
-});
+/** A partition keeps its own thickness; every other wall has the drawing's. */
+const wallThickness = (wall: DrawWallSegment, drawingThickness: number) =>
+    wall.thickness ?? drawingThickness;
+
+/**
+ * A wall's material. Collisions, passages, gaps and magnets all measure it
+ * this way, so a piece pulled flush to a thin partition is not then refused
+ * for crossing it.
+ */
+const wallRect = (wall: DrawWallSegment, drawingThickness: number): Rect => {
+    const thickness = wallThickness(wall, drawingThickness);
+    return {
+        x: Math.min(wall.start.x, wall.end.x) - thickness / 2,
+        y: Math.min(wall.start.y, wall.end.y) - thickness / 2,
+        width: Math.abs(wall.end.x - wall.start.x) + thickness,
+        depth: Math.abs(wall.end.y - wall.start.y) + thickness,
+    };
+};
+
+/**
+ * A TV hangs on the wall above its stand, as the solver places it: the two
+ * share floor space on the plan by design. Without this every furnished
+ * living room failed the apartment check and was left empty.
+ */
+const hangsOver = (first: string, second: string) =>
+    (first === "tv" && second === "tv-console") || (first === "tv-console" && second === "tv");
 
 export function furnitureConflicts(
     item: DrawFurniture,
@@ -216,7 +236,8 @@ export function furnitureConflicts(
             .filter(
                 (other) =>
                     other.id !== item.id &&
-                    furnitureDefinition(other.definitionId)?.mounting === mounting,
+                    furnitureDefinition(other.definitionId)?.mounting === mounting &&
+                    !hangsOver(item.definitionId, other.definitionId),
             )
             .flatMap((other) =>
                 furnitureGeometry(other).bodyRects.map((body) => ({
@@ -370,39 +391,88 @@ export interface FurnitureWallDistance {
     direction: 1 | -1;
 }
 
+/**
+ * A gap to the nearest wall, with what a dimension line needs to draw it:
+ * the line runs across the gap at `at` (the middle of the stretch where the
+ * piece and that wall face each other), from the piece's side `from` to the
+ * wall face `to`.
+ */
+export interface FurnitureWallGap extends FurnitureWallDistance {
+    at: number;
+    from: number;
+    to: number;
+}
+
+/**
+ * Nearest wall face on each side whose projection overlaps the furniture
+ * bounding box. A partition is measured with its own thickness.
+ */
+export function furnitureWallGaps(
+    item: DrawFurniture,
+    walls: DrawWallSegment[],
+    thickness: number,
+): FurnitureWallGap[] {
+    const { width, depth } = furnitureGeometry(item);
+    const found = new Map<FurnitureWallDistance["side"], FurnitureWallGap>();
+    const add = (
+        side: FurnitureWallDistance["side"],
+        distance: number,
+        axis: "x" | "y",
+        direction: 1 | -1,
+        at: number,
+    ) => {
+        if (distance < -0.01) return;
+        const current = found.get(side);
+        if (current && distance >= current.distance) return;
+        const clear = Math.max(0, distance);
+        const from =
+            side === "left"
+                ? item.x
+                : side === "right"
+                  ? item.x + width
+                  : side === "top"
+                    ? item.y
+                    : item.y + depth;
+        found.set(side, {
+            side,
+            distance: clear,
+            axis,
+            direction,
+            at,
+            from,
+            to: from - direction * clear,
+        });
+    };
+    walls.forEach((wall) => {
+        const r = wallRect(wall, thickness);
+        if (wall.start.x === wall.end.x && r.y < item.y + depth && r.y + r.depth > item.y) {
+            const at = (Math.max(r.y, item.y) + Math.min(r.y + r.depth, item.y + depth)) / 2;
+            add("left", item.x - r.x - r.width, "x", 1, at);
+            add("right", r.x - item.x - width, "x", -1, at);
+        }
+        if (wall.start.y === wall.end.y && r.x < item.x + width && r.x + r.width > item.x) {
+            const at = (Math.max(r.x, item.x) + Math.min(r.x + r.width, item.x + width)) / 2;
+            add("top", item.y - r.y - r.depth, "y", 1, at);
+            add("bottom", r.y - item.y - depth, "y", -1, at);
+        }
+    });
+    return (["left", "right", "top", "bottom"] as const).flatMap((side) =>
+        found.has(side) ? [found.get(side)!] : [],
+    );
+}
+
 /** Nearest wall face whose projection overlaps the furniture bounding box. */
 export function furnitureWallDistances(
     item: DrawFurniture,
     walls: DrawWallSegment[],
     thickness: number,
 ): FurnitureWallDistance[] {
-    const { width, depth } = furnitureGeometry(item);
-    const found = new Map<FurnitureWallDistance["side"], FurnitureWallDistance>();
-    const add = (
-        side: FurnitureWallDistance["side"],
-        distance: number,
-        axis: "x" | "y",
-        direction: 1 | -1,
-    ) => {
-        if (distance < -0.01) return;
-        const current = found.get(side);
-        if (!current || distance < current.distance)
-            found.set(side, { side, distance: Math.max(0, distance), axis, direction });
-    };
-    walls.forEach((wall) => {
-        const r = wallRect(wall, thickness);
-        if (wall.start.x === wall.end.x && r.y < item.y + depth && r.y + r.depth > item.y) {
-            add("left", item.x - r.x - r.width, "x", 1);
-            add("right", r.x - item.x - width, "x", -1);
-        }
-        if (wall.start.y === wall.end.y && r.x < item.x + width && r.x + r.width > item.x) {
-            add("top", item.y - r.y - r.depth, "y", 1);
-            add("bottom", r.y - item.y - depth, "y", -1);
-        }
-    });
-    return (["left", "right", "top", "bottom"] as const).flatMap((side) =>
-        found.has(side) ? [found.get(side)!] : [],
-    );
+    return furnitureWallGaps(item, walls, thickness).map(({ side, distance, axis, direction }) => ({
+        side,
+        distance,
+        axis,
+        direction,
+    }));
 }
 
 /** Try rotation around the centre, then preserve a nearby corner when against a wall. */
@@ -478,9 +548,9 @@ export function turnToNearestWall(
     if (!turnsToWall(item.definitionId)) return item;
     const current = furnitureGeometry(item);
     const centre = { x: item.x + current.width / 2, y: item.y + current.depth / 2 };
-    const half = thickness / 2;
     const faces: { side: keyof typeof BACK_TO; at: number; distance: number }[] = [];
     for (const wall of walls) {
+        const half = wallThickness(wall, thickness) / 2;
         if (wall.start.x === wall.end.x) {
             const [y0, y1] = [wall.start.y, wall.end.y].sort((a, b) => a - b);
             if (centre.y < y0 || centre.y > y1) continue;

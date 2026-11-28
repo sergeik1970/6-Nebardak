@@ -36,6 +36,10 @@ export const isRedoShortcut = (event: ShortcutEvent): boolean =>
         !event.shiftKey &&
         isLetterKey(event, "y"));
 
+/** Which way through the plan's history a key press asks to go, if any. */
+export const historyShortcut = (event: ShortcutEvent): "undo" | "redo" | null =>
+    isUndoShortcut(event) ? "undo" : isRedoShortcut(event) ? "redo" : null;
+
 /**
  * Alt+K / ⌥K opens the coordinates entry. AltGr (Ctrl+Alt) types letters such
  * as «ł», and in a text field ⌥K types «˚»: there only the typed «k» or «л» counts.

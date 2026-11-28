@@ -57,6 +57,30 @@ describe("drawing project files", () => {
             ).segments,
         ).toEqual([]);
     });
+    it.each([50, 75, 150, 380, 600])(
+        "opens any outer wall thickness the wall card can save: %i mm",
+        (wallThickness) => {
+            expect(
+                parseDrawingProject(serializeDrawingProject({ ...scene, wallThickness }))
+                    .wallThickness,
+            ).toBe(wallThickness);
+        },
+    );
+    it("keeps each wall's type and a partition's own thickness", () => {
+        const segments = [
+            { ...scene.segments[0], loadBearing: false },
+            {
+                id: "partition",
+                start: { x: 2000, y: 0 },
+                end: { x: 2000, y: 3000 },
+                loadBearing: true,
+                thickness: 250,
+            },
+        ];
+        expect(
+            parseDrawingProject(serializeDrawingProject({ ...scene, segments })).segments,
+        ).toEqual(segments);
+    });
     it.each([
         { doors: [null] },
         { windows: [{ id: "bad", wall: "top", offset: 0, width: -1 }] },
@@ -65,7 +89,11 @@ describe("drawing project files", () => {
         { furniture: [{ id: "unknown", definitionId: "no-such-item" }] },
         { regions: { version: 1, items: [null] } },
         { regions: { version: 1, items: [{ signature: "room", name: "Гараж", kind: "garage" }] } },
-        { wallThickness: 75 },
+        { wallThickness: 40 },
+        { wallThickness: 601 },
+        { wallThickness: "100" },
+        { segments: [{ ...scene.segments[0], thickness: 20 }] },
+        { segments: [{ ...scene.segments[0], loadBearing: "yes" }] },
         {
             radiators: [
                 { id: "r", wall: "top", offset: 0, width: 800, depth: -1, clearanceDepth: 300 },

@@ -1,4 +1,4 @@
-import { buildRectRoom, openAutoLayoutWithBed } from "../e2e/project-flow";
+import { buildRectRoom, openAutoLayoutWithBed, openFurnitureEditor } from "../e2e/project-flow";
 import { expect, registerByApi, test } from "./support";
 
 test("a signed-in person sends a solved variant to the designer review queue", async ({ page }) => {
@@ -7,7 +7,8 @@ test("a signed-in person sends a solved variant to the designer review queue", a
     await buildRectRoom(page, "5", "4");
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("bedroom");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    // Step 4 has no tab: the editor opens from «Мебель вручную» beside the logo.
+    await openFurnitureEditor(page);
 
     const auto = await openAutoLayoutWithBed(page);
     // Each offered variant is saved for the review queue as it is solved.

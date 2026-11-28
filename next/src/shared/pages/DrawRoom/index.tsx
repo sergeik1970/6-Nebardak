@@ -33,6 +33,16 @@ import {
     getDoorFurnitureObstacles,
     getRadiatorBody,
     getRadiatorServiceObstacle,
+    getRadiatorSpanUnderWindow,
+    followWindowRadiators,
+    isRadiatorUnderWindow,
+    nextRadiatorId,
+    planRadiatorUnderWindow,
+    RADIATOR_CLEARANCE_MM,
+    RADIATOR_DEFAULT_DEPTH_MM,
+    RADIATOR_DEFAULT_WIDTH_MM,
+    type DrawingBuildingOf,
+    getPartitionMaterial,
     buildDrawingPlanSpecification,
     getPlanExportFilename,
     buildPlanSheets,
@@ -75,9 +85,28 @@ import {
 } from "@/shared/lib/furniture-planner";
 import styles from "./index.module.scss";
 import { byPointer, isTouchFirst } from "./pointer-wording";
-import { isCoordinatesShortcut, isRedoShortcut, isUndoShortcut } from "./shortcuts";
+import { historyShortcut, isCoordinatesShortcut, isLetterKey } from "./shortcuts";
+import {
+    canRedo,
+    canUndo,
+    commitHistory,
+    createHistory,
+    previewHistory,
+    redoHistory,
+    undoHistory,
+    type History,
+} from "./history";
+import {
+    isBehindModal,
+    keepPlanFieldFocus,
+    pressesFocusedControl,
+    revertDraftOnUndo,
+    takesPlanHistoryKeys,
+    trackFocusOrigin,
+} from "./plan-keys";
+import { PlanNumberInput, PlanTextInput } from "./PlanInputs";
 import { ensureUniqueOpeningIds, nextOpeningId } from "./opening-ids";
-import FurnitureEditor from "./FurnitureEditor";
+import FurnitureEditor, { type FurnitureEditorHandle } from "./FurnitureEditor";
 import MeasureTool from "./MeasureTool";
 import {
     furnitureBelongsToRoom,
@@ -90,9 +119,19 @@ import {
 } from "./furniture";
 import ResultPanel, { type ResultItem, type ResultRoom } from "./ResultPanel";
 import ApartmentBriefDialog, { describeApartmentBrief } from "./ApartmentBriefDialog";
-import ApartmentFurnishPanel from "./ApartmentFurnishPanel";
 import AutoLayoutPanel, { type AutoLayoutVariantSummary } from "./AutoLayoutPanel";
-import { furnishApartment, type ApartmentRoom, type RoomOutcome } from "./furnish-apartment";
+import {
+    furnishApartment,
+    hasShortfall,
+    type ApartmentRoom,
+    type ApartmentVariant,
+    type PieceCount,
+    type RoomLayouts,
+    type RoomOutcome,
+} from "./furnish-apartment";
+import FurnishVariantsBar from "./FurnishVariantsBar";
+import ShortfallDialog from "./ShortfallDialog";
+import { takePendingBrief } from "@/shared/lib/furniture-planner/pending-brief";
 import {
     WORKING_CORE_OBSERVATION_ID,
     createPlannerObservationRequests,
@@ -123,6 +162,7 @@ import type {
     SolverWorkerResponse,
 } from "@/shared/lib/furniture-planner/solver.worker";
 import Dialog from "@/shared/components/Dialog";
+import { BRAND_NAME, BrandLogo } from "@/shared/components/BrandLogo";
 import {
     MAX_TYPED_WALL_DIGITS,
     moveWallEnd,
@@ -149,18 +189,123 @@ import {
     getWindowSillHeight,
 } from "@/shared/lib/furniture-planner/opening-heights";
 import { HeightInput, OpeningHeightFields } from "./OpeningHeightFields";
+import {
+    alignWallEnd,
+    magnetsFor,
+    readSnapPreference,
+    snapOpeningOffset,
+    snapRadiatorUnderWindow,
+    writeSnapPreference,
+    type OpeningSnapGuide,
+} from "./snapping";
+import {
+    EMPTY_PLAN_SELECTION,
+    boundsOfBoxes,
+    collectMarqueeSelection,
+    cuttablePart,
+    marqueeFromPoints,
+    mergePlanSelections,
+    planSelectionSize,
+    russianCount,
+    structurePart,
+    type MarqueeRect,
+    type PlanSelection,
+} from "./marquee";
+import {
+    chainPieceEdit,
+    contourSideResize,
+    dimensionEditLabel,
+    dimensionEditorPlacement,
+    dimensionMeasureNames,
+    dimensionWallSide,
+    freeRunEnd,
+    offsetShiftOnSegment,
+    parseDimensionInput,
+    resizedRunPoint,
+    shownDimensionValue,
+    type ChainStop,
+    type DimensionEditRequest,
+    type DimensionMeasure,
+} from "./dimension-edit";
+import {
+    TutorialButton,
+    TutorialDialog,
+    dismissTutorialHint,
+    isTutorialTopicId,
+    shouldOfferTutorialHint,
+    tutorialStepShowing,
+    tutorialTitle,
+    tutorialTopicForStep,
+} from "./tutorials";
 
 type Tool = "select" | "wall" | "door" | "window" | "radiator";
 type ToolGroup = "walls" | "openings" | "rooms" | "furniture" | "result";
 
-/** The drawing is worked through in these steps, each its own layer of the plan. */
-const DRAW_STEPS: { group: ToolGroup; label: string; controls?: string }[] = [
-    { group: "walls", label: "Стены", controls: "draw-room-walls-tools" },
-    { group: "openings", label: "Двери и окна", controls: "draw-room-opening-tools" },
-    { group: "rooms", label: "Помещения" },
-    { group: "furniture", label: "Мебель" },
-    { group: "result", label: "Итог" },
+/**
+ * The drawing is worked through in these steps, each its own layer of the
+ * plan. Furniture has no numbered tab: the StilFanya logo between «Помещения»
+ * and «Итог» furnishes the plan from the test, and «Мебель вручную» opens the
+ * catalogue, so the visible numbers run 1–4 without a gap.
+ */
+const DRAW_STEPS: { group: ToolGroup; label: string; number: number; controls?: string }[] = [
+    { group: "walls", label: "Стены", number: 1, controls: "draw-room-walls-tools" },
+    {
+        group: "openings",
+        label: "Двери и окна",
+        number: 2,
+        controls: "draw-room-opening-tools",
+    },
+    { group: "rooms", label: "Помещения", number: 3 },
+    { group: "result", label: "Итог", number: 4 },
 ];
+
+/** The furnishing variants on show, before any of them is saved to the plan. */
+interface FurnishSession {
+    /** The plan they were made for: any other plan closes them. */
+    planKey: string;
+    brief?: ApartmentBrief;
+    variants: ApartmentVariant[];
+    active: number;
+    rooms: RoomOutcome[];
+    notes: string[];
+    /** Per room, every plan shown so far: «Сгенерировать ещё» looks past them. */
+    layouts: Map<string, RoomLayouts>;
+    /** What the person chose to give up in «Не всё поместилось». */
+    leaveOut: Map<string, PieceCount[]>;
+    /** «Nothing new», or another line about the last request. */
+    message: string;
+}
+
+/**
+ * What each room got in the variant on show. Variants can give up different
+ * pieces, so «Не всё поместилось» follows the tab, not variant 1.
+ */
+const shownRooms = (session: FurnishSession | null): RoomOutcome[] =>
+    session ? session.variants[session.active]?.rooms ?? session.rooms : [];
+
+/**
+ * What makes two plans the same plan for the furnishing variants: the brief
+ * and room names do not count, a room's kind does (it decides the furniture).
+ */
+const furnishPlanKey = (scene: Scene) =>
+    JSON.stringify([
+        scene.furniture ?? [],
+        scene.segments,
+        scene.doors,
+        scene.windows,
+        scene.radiators ?? [],
+        (scene.regions?.items ?? [])
+            .filter((item) => item.kind)
+            .map((item) => `${item.signature}:${item.kind}`)
+            .sort(),
+    ]);
+
+/**
+ * A new drawing in place of the old one keeps the family's answers: they are
+ * about the people, not the walls.
+ */
+const keepBrief = (next: Scene, current: Scene): Scene =>
+    current.brief ? { ...next, brief: current.brief } : next;
 type KeyboardTool = Exclude<Tool, "select" | "radiator">;
 type Point = { x: number; y: number };
 
@@ -176,12 +321,6 @@ interface Scene {
     regions?: Room["regions"];
     /** The family's answers for «Обставить квартиру»; missing in older drafts. */
     brief?: ApartmentBrief;
-}
-
-interface History {
-    past: Scene[];
-    present: Scene;
-    future: Scene[];
 }
 
 interface RoomPreview {
@@ -219,6 +358,10 @@ type OpeningPreview = {
     width: number;
     valid: boolean;
     message?: string;
+    /** The radiator a window being placed will bring, in world coordinates. */
+    radiatorBody?: { x: number; y: number; width: number; height: number };
+    /** The magnet that caught the opening, drawn as a guide across its wall. */
+    guide?: OpeningSnapGuide;
 };
 type RenderedOpening =
     | {
@@ -280,6 +423,22 @@ interface SegmentWallDrag {
 
 type WallDrag = ContourWallDrag | SegmentWallDrag;
 
+/**
+ * What Ctrl+C keeps: furniture as it stood, and radiators with the room
+ * they hang in. Walls and openings are not copied.
+ */
+/** A door or window with the wall it stands in and the room that owns it. */
+interface OpeningData extends SelectedOpening {
+    item: DoorOpening | WindowOpening;
+    segment: RoomBoundarySegment;
+    owner: RoomPreview;
+}
+
+interface PlanClipboard {
+    furniture: DrawFurniture[];
+    radiators: { radiator: RadiatorObstacle; origin: Point }[];
+}
+
 // These dimensions establish the initial camera scale only. The drawing field
 // itself is intentionally edge-free: every visible grid point must accept a
 // wall. Keeping a finite artboard here while clamping pointer coordinates made
@@ -304,7 +463,6 @@ const resolveTypedWallAim = (
         ? resolveTypedWall({ ...wall, start, direction, innerLength })
         : null;
 };
-const MAX_HISTORY = 40;
 const DOOR_WIDTH_MM = 900;
 const WINDOW_WIDTH_MM = 1200;
 const WINDOW_MIN_WIDTH_MM = 400;
@@ -360,11 +518,7 @@ type SolverPayload = SolverWorkerRequest extends infer Request
         : never
     : never;
 
-const RADIATOR_DEFAULT_WIDTH_MM = 850;
-const RADIATOR_DEFAULT_DEPTH_MM = 80;
 const RADIATOR_DEPTH_RANGE_MM = { minimum: 20, maximum: 300 };
-/** Free air in front of a radiator; furniture must not stand in it. */
-const RADIATOR_CLEARANCE_MM = 300;
 
 const EMPTY_SCENE: Scene = {
     segments: [],
@@ -445,6 +599,22 @@ const DOOR_CATALOG: Array<{
         maximum: 2800,
     },
 ];
+/**
+ * The wall card's choice. «Не знаю» stores nothing, so the wall keeps the
+ * default for its place (outer walls bear, partitions do not) until someone
+ * checks the material.
+ */
+const WALL_TYPE_OPTIONS: Array<{
+    key: string;
+    label: string;
+    value: boolean | undefined;
+    swatch: "bearing" | "non-bearing" | "unknown";
+}> = [
+    { key: "bearing", label: "Несущая", value: true, swatch: "bearing" },
+    { key: "non-bearing", label: "Ненесущая (перегородка)", value: false, swatch: "non-bearing" },
+    { key: "unknown", label: "Не знаю", value: undefined, swatch: "unknown" },
+];
+
 const DEFAULT_VIEW_BOX: CanvasViewBox = {
     x: 0,
     y: 0,
@@ -818,12 +988,17 @@ const normalizeNextPoint = (point: Point, previous?: Point, snapMm = LEGACY_SNAP
         : { x: previous.x, y: next.y };
 };
 
-/** Keeps the live wall orthogonal while allowing its free end to land on a graph wall. */
+/**
+ * Keeps the live wall orthogonal while allowing its free end to land on a
+ * graph wall. `pull` is how far that magnet reaches; «Привязки» off sets it
+ * to 0, and only an end exactly on another wall still joins it.
+ */
 const resolveDragEnd = (
     segments: DrawWallSegment[],
     start: Point,
     point: Point,
     snapMm = LEGACY_SNAP_MM,
+    pull = 260,
 ): Point => {
     const candidate = normalizeNextPoint(point, start, snapMm);
     const horizontal = candidate.y === start.y;
@@ -835,7 +1010,7 @@ const resolveDragEnd = (
             distance: Math.hypot(candidate.x - target.x, candidate.y - target.y),
         }))
         .sort((first, second) => first.distance - second.distance)[0];
-    if (endpoint && endpoint.distance <= 260) return { ...endpoint.target };
+    if (endpoint && endpoint.distance <= pull) return { ...endpoint.target };
 
     const wall = segments
         .map((segment) => {
@@ -859,7 +1034,37 @@ const resolveDragEnd = (
             Boolean(target?.inside),
         )
         .sort((first, second) => first.distance - second.distance)[0];
-    return wall && wall.distance <= 260 ? wall.target : candidate;
+    return wall && wall.distance <= pull ? wall.target : candidate;
+};
+
+/**
+ * Where the free end of a wall being drawn lands, as the live preview and
+ * the commit both see it. With «Привязки» on it joins a wall within reach,
+ * or else lines up with a corner across the room, which `guide` then shows.
+ */
+const aimWallEnd = (
+    segments: DrawWallSegment[],
+    start: Point,
+    point: Point,
+    snapMm: number,
+    magnets: boolean,
+    alignRadius: number,
+): { point: Point; guide: { from: Point; to: Point } | null } => {
+    const aim = resolveDragEnd(segments, start, point, snapMm, magnets ? 260 : 0);
+    if (!magnets) return { point: aim, guide: null };
+    const plain = normalizeNextPoint(point, start, snapMm);
+    // Already caught by a wall: that join wins over a mere alignment.
+    if (aim.x !== plain.x || aim.y !== plain.y) return { point: aim, guide: null };
+    const horizontal = aim.y === start.y;
+    const axis = horizontal ? "x" : "y";
+    const corners = segments
+        .flatMap((segment) => [segment.start, segment.end])
+        .filter((corner) => !samePoint(corner, start));
+    const aligned = alignWallEnd(aim[axis], corners, axis, alignRadius);
+    if (!aligned) return { point: aim, guide: null };
+    const end = { ...aim, [axis]: aligned.value };
+    if (samePoint(end, start)) return { point: aim, guide: null };
+    return { point: end, guide: { from: aligned.corner, to: end } };
 };
 
 const graphPointOnWall = (point: Point, wall: DrawWallSegment) =>
@@ -867,6 +1072,29 @@ const graphPointOnWall = (point: Point, wall: DrawWallSegment) =>
     point.x <= Math.max(wall.start.x, wall.end.x) &&
     point.y >= Math.min(wall.start.y, wall.end.y) &&
     point.y <= Math.max(wall.start.y, wall.end.y);
+
+/**
+ * The contour edge that carries any of these drawing segments, or null. An
+ * outer wall is selected by its edge number, which a restored plan may give
+ * to another wall: its contour can start from another corner, and a
+ * thickness change moves every centre line. The segments themselves keep
+ * their ids, so the selection follows them.
+ */
+const contourEdgeCarrying = (
+    contour: Point[],
+    segments: DrawWallSegment[],
+    ids: ReadonlySet<string>,
+): number | null => {
+    const carried = segments.filter((segment) => ids.has(segment.id));
+    const index = contour.findIndex((start, edgeIndex) => {
+        const edge = { id: "edge", start, end: contour[(edgeIndex + 1) % contour.length] };
+        return carried.some(
+            (segment) =>
+                graphPointOnWall(segment.start, edge) && graphPointOnWall(segment.end, edge),
+        );
+    });
+    return index === -1 ? null : index;
+};
 
 const getSingleRoomPreview = (scene: Scene): RoomPreview | null => {
     const wallThickness = getSceneWallThickness(scene);
@@ -1068,6 +1296,144 @@ const SlidingDoorSymbol = ({
     );
 };
 
+/**
+ * Leaves and swing arcs of a hinged door. Placed doors and the placement
+ * ghost both draw through here, so the two cannot disagree. A double door
+ * ignores its hinge: a half leaf hangs on each jamb and the two arcs meet in
+ * the middle, as on the exported plan.
+ */
+const DoorSwingSymbol = ({
+    start,
+    end,
+    normal,
+    depth,
+    doorKind,
+    hinge,
+    leafClassName,
+    arcClassName,
+    hingeClassName,
+    hingeRadius = 0,
+}: {
+    start: Point;
+    end: Point;
+    /** Unit vector to the side the leaves open to. */
+    normal: Point;
+    /** How far a single leaf reaches; each half of a double door takes half. */
+    depth: number;
+    doorKind: DoorKind;
+    hinge?: DoorOpening["hinge"];
+    leafClassName?: string;
+    arcClassName?: string;
+    /** Set for the ghost: a dot marks every hinge before the door is placed. */
+    hingeClassName?: string;
+    hingeRadius?: number;
+}) => {
+    if (!Math.hypot(end.x - start.x, end.y - start.y)) return null;
+    const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+    const leaves =
+        doorKind === "swing-double"
+            ? [
+                  { pivot: start, free: middle, reach: depth / 2 },
+                  { pivot: end, free: middle, reach: depth / 2 },
+              ]
+            : [
+                  hinge === "end"
+                      ? { pivot: end, free: start, reach: depth }
+                      : { pivot: start, free: end, reach: depth },
+              ];
+    // Walls run along an axis, so each arc is a quarter ellipse centred on
+    // its hinge: one radius along the opening, the other along the leaf. An
+    // older draft's deeper clearance therefore still ends on the jamb.
+    const rotation = (Math.atan2(end.y - start.y, end.x - start.x) * 180) / Math.PI;
+    return (
+        <>
+            {leaves.map(({ pivot, free, reach }, index) => {
+                const tip = { x: pivot.x + normal.x * reach, y: pivot.y + normal.y * reach };
+                const along = Math.hypot(free.x - pivot.x, free.y - pivot.y);
+                const sweep =
+                    (tip.x - pivot.x) * (free.y - pivot.y) -
+                        (tip.y - pivot.y) * (free.x - pivot.x) >
+                    0
+                        ? 1
+                        : 0;
+                return (
+                    <React.Fragment key={index}>
+                        {hingeClassName && (
+                            <circle
+                                className={hingeClassName}
+                                cx={pivot.x}
+                                cy={pivot.y}
+                                r={hingeRadius}
+                            />
+                        )}
+                        <line
+                            className={leafClassName}
+                            x1={pivot.x}
+                            y1={pivot.y}
+                            x2={tip.x}
+                            y2={tip.y}
+                        />
+                        <path
+                            className={arcClassName}
+                            d={`M ${tip.x} ${tip.y} A ${along} ${reach} ${rotation} 0 ${sweep} ${free.x} ${free.y}`}
+                        />
+                    </React.Fragment>
+                );
+            })}
+        </>
+    );
+};
+
+/**
+ * A window in plan: the frame across the whole cut, the glazing in its
+ * middle, and the blue band on the outer face, so the window reads from the
+ * street side as on a measured drawing. Placed windows and the placement
+ * ghost share it. `inward` points into the room from `start`–`end`, which
+ * lie on the room's face of the wall.
+ */
+const WindowSymbol = ({
+    start,
+    end,
+    inward,
+    thickness,
+    bandClassName,
+    frameClassName,
+}: {
+    start: Point;
+    end: Point;
+    inward: Point;
+    thickness: number;
+    bandClassName?: string;
+    frameClassName?: string;
+}) => {
+    const out = (point: Point, share: number) => ({
+        x: point.x - inward.x * thickness * share,
+        y: point.y - inward.y * thickness * share,
+    });
+    const [outerStart, outerEnd] = [out(start, 1), out(end, 1)];
+    const [glassStart, glassEnd] = [out(start, 0.5), out(end, 0.5)];
+    return (
+        <>
+            <line
+                className={bandClassName}
+                x1={outerStart.x}
+                y1={outerStart.y}
+                x2={outerEnd.x}
+                y2={outerEnd.y}
+            />
+            <path
+                className={frameClassName}
+                d={[
+                    `M ${start.x} ${start.y} L ${end.x} ${end.y}`,
+                    `M ${glassStart.x} ${glassStart.y} L ${glassEnd.x} ${glassEnd.y}`,
+                    `M ${start.x} ${start.y} L ${outerStart.x} ${outerStart.y}`,
+                    `M ${end.x} ${end.y} L ${outerEnd.x} ${outerEnd.y}`,
+                ].join(" ")}
+            />
+        </>
+    );
+};
+
 const regionPrefix = (preview: RoomPreview) => `building:${preview.wallIds?.[0]}:`;
 
 const getRoomPreviews = (scene: Scene): RoomPreview[] => {
@@ -1141,10 +1507,41 @@ const getRoomPreviews = (scene: Scene): RoomPreview[] => {
         });
 };
 const getRoomPreview = (scene: Scene) => getRoomPreviews(scene)[0] ?? null;
+
+/** A door or window with its wall and room, or null when the plan lacks it. */
+const getOpeningData = (
+    scene: Scene,
+    previews: RoomPreview[],
+    opening: SelectedOpening | null,
+): OpeningData | null => {
+    if (!opening) return null;
+    const item =
+        opening.kind === "door"
+            ? scene.doors.find((door) => door.id === opening.id)
+            : scene.windows.find((window) => window.id === opening.id);
+    if (!item) return null;
+    const owner = openingOwner(previews, item);
+    const segment = owner ? getRoomSegment(owner.room, item) : null;
+    return segment && owner ? { ...opening, item, segment, owner } : null;
+};
 const openingOwner = (previews: RoomPreview[], item: DoorOpening | WindowOpening) =>
     item.drawingHostId
         ? previews.find((preview) => preview.wallIds?.includes(item.drawingHostId!))
         : previews[0];
+/**
+ * Which building of the scene a door, window or radiator stands in, filed as
+ * `getRoomPreviews` files it: the closed room that has its host wall, or the
+ * main room for an item saved before hosts were kept. A host whose building
+ * is not closed stands for itself. Scene-wide radiator rules compare
+ * buildings, not host ids: a building joined to an earlier one keeps
+ * radiators and windows that name different walls of it.
+ */
+const drawingBuildingOf =
+    (previews: readonly RoomPreview[]): DrawingBuildingOf =>
+    (hostId) =>
+        hostId
+            ? previews.find((preview) => preview.wallIds?.includes(hostId))?.wallIds?.[0] ?? hostId
+            : previews[0]?.wallIds?.[0];
 const scopedOpeningScene = (scene: Scene, preview: RoomPreview): Scene => ({
     ...scene,
     doors: preview.room.doors,
@@ -1293,6 +1690,79 @@ const wouldOrphanPartitionDoor = (scene: Scene, nextSegments: DrawWallSegment[])
     return partitionDoorIds.some((id) => !nextPartitionIds.has(id));
 };
 
+/** The doors and windows cut into any of these walls: they go when the walls go. */
+const openingsOnWalls = <
+    Entry extends {
+        segment: RoomBoundarySegment;
+        origin: Point;
+        item: { offset: number; width: number };
+    },
+>(
+    openings: readonly Entry[],
+    walls: readonly DrawWallSegment[],
+    thickness: number,
+) =>
+    openings.filter(({ segment, origin, item }) => {
+        const along = item.offset + item.width / 2;
+        const centre = {
+            x:
+                origin.x +
+                segment.start.x +
+                ((segment.end.x - segment.start.x) / segment.length) * along,
+            y:
+                origin.y +
+                segment.start.y +
+                ((segment.end.y - segment.start.y) / segment.length) * along,
+        };
+        return walls.some((wall) => {
+            const horizontal = wall.start.y === wall.end.y;
+            const axis = horizontal ? "x" : "y";
+            const cross = horizontal ? "y" : "x";
+            return (
+                Math.abs(centre[cross] - wall.start[cross]) <= thickness &&
+                centre[axis] >= Math.min(wall.start[axis], wall.end[axis]) &&
+                centre[axis] <= Math.max(wall.start[axis], wall.end[axis])
+            );
+        });
+    });
+
+/**
+ * The radiators that leave with removed walls and windows: one under a
+ * removed window goes with it, as when the window is deleted alone, and one
+ * hung on a removed wall goes like the openings cut into that wall. Left
+ * behind, either waited unseen in the scene and came back without its
+ * window once a matching room was closed again.
+ */
+const radiatorsLeavingWith = (
+    scene: Scene,
+    previews: readonly RoomPreview[],
+    removedWindows: readonly WindowOpening[],
+    removedWalls: readonly DrawWallSegment[],
+    thickness: number,
+): Set<string> => {
+    const buildingOf = drawingBuildingOf(previews);
+    const onRemovedWalls = openingsOnWalls(
+        previews.flatMap((owner) =>
+            (owner.room.radiators ?? []).flatMap((item) => {
+                const segment = getRoomSegment(owner.room, item);
+                return segment ? [{ segment, origin: owner.origin, item }] : [];
+            }),
+        ),
+        removedWalls,
+        thickness,
+    );
+    return new Set([
+        ...(scene.radiators ?? [])
+            .filter((radiator) =>
+                removedWindows.some((window) =>
+                    isRadiatorUnderWindow(radiator, window, buildingOf),
+                ),
+            )
+            .map((radiator) => radiator.id),
+        ...onRemovedWalls.map((entry) => entry.item.id),
+    ]);
+};
+
 /** Graph segments that lie on one closed-contour edge, between its corners. */
 const getContourEdgeSegmentIds = (
     segments: DrawWallSegment[],
@@ -1427,14 +1897,27 @@ const resolveOpeningWidthEdit = (
     return { valid: true, width };
 };
 
+/**
+ * An opening stands on this boundary segment. A rectangular room's starter
+ * door and window name only their wall («bottom»), which is that room's
+ * segment `rect-bottom`, as `getRoomSegment` reads it; drawn ones carry the
+ * segment's id. Without this, neither the overlap check nor the «Привязки»
+ * neighbour magnet saw the starter openings.
+ */
+const openingOnSegment = (
+    item: { wall: string; segmentId?: string; partitionId?: string },
+    segmentId: string,
+) => {
+    const host = item.partitionId ?? item.segmentId;
+    return host ? host === segmentId : segmentId === `rect-${item.wall}`;
+};
+
 const getOpeningCandidates = (scene: Scene, segmentId: string, ignoreId?: string) => [
     ...scene.doors
-        .filter(
-            (door) => (door.partitionId ?? door.segmentId) === segmentId && door.id !== ignoreId,
-        )
+        .filter((door) => openingOnSegment(door, segmentId) && door.id !== ignoreId)
         .map((door) => ({ id: door.id, offset: door.offset, width: door.width })),
     ...scene.windows
-        .filter((window) => window.segmentId === segmentId && window.id !== ignoreId)
+        .filter((window) => openingOnSegment(window, segmentId) && window.id !== ignoreId)
         .map((window) => ({ id: window.id, offset: window.offset, width: window.width })),
 ];
 
@@ -1470,6 +1953,51 @@ const resolveOpeningOffset = (
         return { offset, valid: false, message: "Оставьте не менее 50 мм до другого проёма." };
     }
     return { offset, valid: true };
+};
+
+/**
+ * An opening's place on its wall under «Привязки»: centred on the wall, a
+ * clearance from a neighbour or from a wall end when one is within
+ * `radius`, else on the drawing's grid. Off, it follows a plain 10 mm grid.
+ */
+const resolveSnappedOpeningOffset = (
+    scene: Scene,
+    segment: RoomBoundarySegment,
+    centreOffset: number,
+    width: number,
+    ignoreId: string | undefined,
+    magnets: boolean,
+    radius: number,
+): { offset: number; valid: boolean; message?: string; guide?: OpeningSnapGuide } => {
+    if (magnets) {
+        const snapped = snapOpeningOffset({
+            offset: centreOffset - width / 2,
+            width,
+            length: segment.length,
+            neighbours: getOpeningCandidates(scene, segment.id, ignoreId),
+            clearance: OPENING_END_CLEARANCE_MM,
+            radius,
+        });
+        if (snapped) {
+            const resolved = resolveOpeningOffset(
+                scene,
+                segment,
+                snapped.offset + width / 2,
+                width,
+                ignoreId,
+                1,
+            );
+            if (resolved.valid) return { ...resolved, guide: snapped.guide };
+        }
+    }
+    return resolveOpeningOffset(
+        scene,
+        segment,
+        centreOffset,
+        width,
+        ignoreId,
+        magnets ? getSceneSnapMm(scene) : DRAW_ROOM_CONSTRUCTION_SNAP_MM,
+    );
 };
 
 const createDoorOpening = (
@@ -2816,6 +3344,11 @@ interface ArchitecturalDimension {
     vertical: boolean;
     labelWidth: number;
     labelHeight: number;
+    /**
+     * A piece of a door and window chain: the opening jambs at its two ends
+     * (null for the wall face), so a typed value knows which opening to move.
+     */
+    chain?: { source: string; low: ChainStop | null; high: ChainStop | null };
 }
 
 type PositionedDimension = Pick<
@@ -3661,6 +4194,8 @@ const getRoomRegionInnerDimensions = (
 interface DimensionCut {
     start: Point;
     end: Point;
+    /** The door or window that makes the cut; a cursor point has none. */
+    owner?: { kind: OpeningKind; id: string };
 }
 
 /**
@@ -3684,18 +4219,32 @@ const splitDimensionsAtCuts = (
         const from = Math.min(along(dimension.extensionStart), along(dimension.extensionEnd));
         const to = Math.max(along(dimension.extensionStart), along(dimension.extensionEnd));
         const faceAcross = across(dimension.extensionStart);
-        const stops = cuts
-            .filter(
-                (cut) =>
-                    across(cut.start) === across(cut.end) &&
-                    Math.abs(across(cut.start) - faceAcross) <= thickness + 1,
-            )
+        const onWall = cuts.filter(
+            (cut) =>
+                across(cut.start) === across(cut.end) &&
+                Math.abs(across(cut.start) - faceAcross) <= thickness + 1,
+        );
+        const stops = onWall
             .flatMap((cut) => [along(cut.start), along(cut.end)])
             .filter((value) => value > from + 1 && value < to - 1);
         if (!stops.length) return [dimension];
         const points = Array.from(new Set([from, ...stops, to].map(Math.round))).sort(
             (a, b) => a - b,
         );
+        // Which jamb of which opening each stop is, in chain order.
+        const jambs = new Map<number, ChainStop>();
+        onWall.forEach((cut) => {
+            if (!cut.owner) return;
+            const low = Math.round(Math.min(along(cut.start), along(cut.end)));
+            const high = Math.round(Math.max(along(cut.start), along(cut.end)));
+            if (low === high) return;
+            if (!jambs.has(low)) jambs.set(low, { ...cut.owner, jamb: "low" });
+            if (!jambs.has(high)) jambs.set(high, { ...cut.owner, jamb: "high" });
+        });
+        const stopAt = (value: number) =>
+            value === points[0] || value === points[points.length - 1]
+                ? null
+                : jambs.get(value) ?? null;
         const forward = along(dimension.extensionEnd) >= along(dimension.extensionStart);
         const at = (point: Point, value: number): Point =>
             vertical ? { x: point.x, y: value } : { x: value, y: point.y };
@@ -3724,6 +4273,11 @@ const splitDimensionsAtCuts = (
                     label: at(dimension.label, (a + b) / 2),
                     labelValue: length >= labelWidth ? value : "",
                     labelWidth,
+                    chain: {
+                        source: dimension.id,
+                        low: stopAt(pieceStart),
+                        high: stopAt(pieceEnd),
+                    },
                 },
             ];
         });
@@ -4180,6 +4734,23 @@ const DrawRoom: React.FC = () => {
     const [templateOpen, setTemplateOpen] = useState(false);
     const [roomDesignNoticeOpen, setRoomDesignNoticeOpen] = useState(false);
     const [narrowDoorNoticeOpen, setNarrowDoorNoticeOpen] = useState(false);
+    // The lesson a «?» or a «Как …?» link asked for, e.g. "wall-material"
+    // from the wall card's «Как определить?». The tutorial dialog opens on it
+    // (at `tutorialStep`, for a link straight to one answer) and sets it back
+    // to null when closed; it is also exposed on <main> as
+    // data-draw-room-tutorial-topic. Nothing opens it but a press: a modal
+    // that opened by itself would bury the plan on a first visit.
+    const [tutorialTopic, setTutorialTopic] = useState<string | null>(null);
+    const [tutorialStep, setTutorialStep] = useState(0);
+    // «Впервые здесь?» in the status line: read after mount, from this browser.
+    const [tutorialHintShown, setTutorialHintShown] = useState(false);
+    useEffect(() => setTutorialHintShown(shouldOfferTutorialHint()), []);
+    const requestTutorial = useCallback((topic: string, step = 0) => {
+        setTutorialStep(step);
+        setTutorialTopic(topic);
+        // Whoever found a «?» needs no pointer to it any more.
+        setTutorialHintShown(false);
+    }, []);
     const [templateError, setTemplateError] = useState("");
     const [newerPlannerRoom, setNewerPlannerRoom] = useState<Room | null>(null);
     const [selectedDoorKind, setSelectedDoorKind] = useState<DoorKind>("room");
@@ -4195,7 +4766,14 @@ const DrawRoom: React.FC = () => {
         endX: "5000",
         endY: "1000",
     });
-    const [history, setHistory] = useState<History>({ past: [], present: EMPTY_SCENE, future: [] });
+    const [history, setHistory] = useState<History<Scene>>(() => createHistory(EMPTY_SCENE));
+    // Bumped by undo and redo: plan fields drop what is being typed and show
+    // the restored value.
+    const [historyRevision, setHistoryRevision] = useState(0);
+    const furnitureHandRef = useRef<FurnitureEditorHandle | null>(null);
+    const radiatorCardRef = useRef<HTMLElement | null>(null);
+    // The «Вариант N» of «Авторасстановка» last applied; undo and redo let go of it.
+    const [autoLayoutApplied, setAutoLayoutApplied] = useState<number | null>(null);
     const [editorSessionReady, setEditorSessionReady] = useState(false);
     const wallDrawingRef = useRef(false);
     const wallDrawingAnchorRef = useRef<{
@@ -4265,12 +4843,69 @@ const DrawRoom: React.FC = () => {
         if (tool !== "select" || activeToolGroup !== "walls") setMeasuring(false);
     }, [tool, activeToolGroup]);
     const [spacePan, setSpacePan] = useState(false);
+    // Only a Space that started the pan may end it, with its notice.
+    const spacePanKeyRef = useRef(false);
     const [resetConfirmationOpen, setResetConfirmationOpen] = useState(false);
     const viewBoxRef = useRef(DEFAULT_VIEW_BOX);
     const wheelZoomFrameRef = useRef<number | null>(null);
     const zoomStatusRef = useRef<HTMLSpanElement | null>(null);
     const wheelZoomSettleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingWheelZoomRef = useRef<PendingWheelZoom[]>([]);
+    // «Привязки»: walls, openings, radiators and furniture stick to what is
+    // near. A per-browser preference, never part of the plan or its history;
+    // read after mount so the server's first paint and the browser's agree.
+    const [snapEnabled, setSnapEnabled] = useState(true);
+    const snapEnabledRef = useRef(true);
+    useEffect(() => {
+        const stored = readSnapPreference();
+        snapEnabledRef.current = stored;
+        setSnapEnabled(stored);
+    }, []);
+    const changeSnapEnabled = useCallback((enabled: boolean) => {
+        snapEnabledRef.current = enabled;
+        setSnapEnabled(enabled);
+        writeSnapPreference(enabled);
+    }, []);
+    // Whether the gesture under way snaps: the preference, flipped while Alt
+    // is held. Pointer handlers keep it current for the callbacks they call.
+    const magnetsRef = useRef(true);
+    const [altHeld, setAltHeld] = useState(false);
+    const followAlt = useCallback((altKey: boolean) => {
+        magnetsRef.current = magnetsFor(snapEnabledRef.current, altKey);
+        setAltHeld((held) => (held === altKey ? held : altKey));
+    }, []);
+    const magnetsNow = magnetsFor(snapEnabled, altHeld);
+    // «Размеры до стен» for every piece, from the «Вид» menu.
+    const [showAllFurnitureDistances, setShowAllFurnitureDistances] = useState(false);
+    // A frame (marquee) selection: what it took, and the frame being dragged.
+    const [groupSelection, setGroupSelection] = useState<PlanSelection | null>(null);
+    const groupSelectionRef = useRef<PlanSelection | null>(null);
+    useEffect(() => {
+        groupSelectionRef.current = groupSelection;
+    }, [groupSelection]);
+    const marqueeRef = useRef<{
+        pointerId: number;
+        start: Point;
+        client: { x: number; y: number };
+        additive: boolean;
+        moved: boolean;
+    } | null>(null);
+    const [marqueeRect, setMarqueeRect] = useState<MarqueeRect | null>(null);
+    // Copied furniture and radiators; walls and openings are not copied.
+    const clipboardRef = useRef<PlanClipboard | null>(null);
+    // How many objects the clipboard holds, for the «Вставить» button.
+    const [clipboardSize, setClipboardSize] = useState(0);
+    const [pasteGhost, setPasteGhost] = useState<{
+        clipboard: PlanClipboard;
+        at: Point | null;
+    } | null>(null);
+    // The one inline field a clicked dimension opens.
+    const [dimensionEdit, setDimensionEdit] = useState<DimensionEditRequest | null>(null);
+    const [dimensionEditError, setDimensionEditError] = useState("");
+    // A wall's free end lined up with a corner across the room.
+    const [wallAlignGuide, setWallAlignGuide] = useState<{ from: Point; to: Point } | null>(null);
+    // What a frame, a paste or a typed size did, shown on the furniture step too.
+    const [planNotice, setPlanNotice] = useState<string | null>(null);
 
     const scene = history.present;
     const sceneSnapMm = getSceneSnapMm(scene);
@@ -4350,17 +4985,10 @@ const DrawRoom: React.FC = () => {
         [preview],
     );
     const hasBoundary = boundarySegments.length > 0;
-    const selectedOpeningData = useMemo(() => {
-        if (!selectedOpening) return null;
-        const item =
-            selectedOpening.kind === "door"
-                ? scene.doors.find((door) => door.id === selectedOpening.id)
-                : scene.windows.find((window) => window.id === selectedOpening.id);
-        if (!item) return null;
-        const owner = openingOwner(previews, item);
-        const segment = owner ? getRoomSegment(owner.room, item) : null;
-        return segment && owner ? { ...selectedOpening, item, segment, owner } : null;
-    }, [previews, scene.doors, scene.windows, selectedOpening]);
+    const selectedOpeningData = useMemo(
+        () => getOpeningData(scene, previews, selectedOpening),
+        [previews, scene, selectedOpening],
+    );
     const selectedOpeningError = useMemo(
         () =>
             selectedOpeningData?.kind === "door"
@@ -4387,6 +5015,8 @@ const DrawRoom: React.FC = () => {
         millimetersPerPixel,
         MAX_ANNOTATION_MM_PER_PIXEL,
     );
+    // An opening's magnets reach about 12 screen pixels, never less than 60 mm.
+    const openingMagnetRadius = Math.max(60, millimetersPerPixel * 12);
     const gridPresentation = useMemo(
         () => getDrawRoomGridPresentation(millimetersPerPixel, gridPresentationLevel),
         [gridPresentationLevel, millimetersPerPixel],
@@ -4397,11 +5027,14 @@ const DrawRoom: React.FC = () => {
         if (!target) return null;
         const owner = target.owner;
         const width = getOpeningWidth(tool, undefined, selectedDoorKind, sceneSnapMm);
-        const resolved = resolveOpeningOffset(
+        const resolved = resolveSnappedOpeningOffset(
             scopedOpeningScene(scene, owner),
             target.segment,
             target.offset,
             width,
+            undefined,
+            magnetsNow,
+            openingMagnetRadius,
         );
         const partition = owner.room.partitions?.some(
             (candidate) => candidate.id === target.segment.id,
@@ -4420,9 +5053,39 @@ const DrawRoom: React.FC = () => {
                   )
                 : null;
         const materialError = candidate ? getDoorCandidateError(owner.room, candidate) : null;
+        // A window arrives with its radiator; the ghost shows where that goes.
+        const plannedRadiator =
+            tool === "window" && resolved.valid && !partition
+                ? planRadiatorUnderWindow(
+                      {
+                          id: "window-preview",
+                          wall: target.segment.wall,
+                          segmentId: target.segment.id,
+                          offset: resolved.offset,
+                          width,
+                      },
+                      owner.room,
+                      scene.radiators,
+                      sceneSnapMm,
+                  )
+                : null;
+        const radiatorRect =
+            plannedRadiator && "radiator" in plannedRadiator
+                ? getRadiatorBody(plannedRadiator.radiator, owner.room)
+                : null;
         return {
             origin: owner.origin,
             kind: tool,
+            ...(radiatorRect
+                ? {
+                      radiatorBody: {
+                          x: radiatorRect.x + owner.origin.x,
+                          y: radiatorRect.y + owner.origin.y,
+                          width: radiatorRect.width,
+                          height: radiatorRect.depth,
+                      },
+                  }
+                : {}),
             ...(tool === "door"
                 ? {
                       doorKind: selectedDoorKind,
@@ -4439,6 +5102,8 @@ const DrawRoom: React.FC = () => {
         };
     }, [
         cursorPoint,
+        magnetsNow,
+        openingMagnetRadius,
         previews,
         preview,
         scene,
@@ -4456,6 +5121,47 @@ const DrawRoom: React.FC = () => {
     // Material thickness is scene-owned: new constructive drawings use 10 cm,
     // while restored pre-constructive drafts keep their original 5 cm faces.
     const renderedWallThickness = getSceneWallThickness(scene);
+    // Walls that do not bear load are laid over the hatched material in the
+    // partition style, so the canvas tells the two apart as the exported
+    // plan's legend does. Outer sides carry an explicit mark; a partition
+    // counts as non-bearing unless marked. A corner stays hatched: it
+    // belongs to both sides.
+    const nonBearingWallPieces = useMemo(
+        () =>
+            previews.flatMap((owner) => {
+                const at = (point: Point) =>
+                    `${point.x + owner.origin.x},${point.y + owner.origin.y}`;
+                const sides = getRoomBoundarySegments(owner.room)
+                    .filter((side) => owner.room.nonBearingWalls?.includes(side.id))
+                    .map((side) => {
+                        const out = (point: Point) => ({
+                            x: point.x - side.inwardNormal.x * renderedWallThickness,
+                            y: point.y - side.inwardNormal.y * renderedWallThickness,
+                        });
+                        return {
+                            id: `${owner.wallIds?.[0]}:${side.id}`,
+                            points: [side.start, side.end, out(side.end), out(side.start)]
+                                .map(at)
+                                .join(" "),
+                        };
+                    });
+                const partitions = getPartitionMaterial(owner.room)
+                    .filter((piece) => !piece.loadBearing)
+                    .map(({ rect }) => ({
+                        id: `${owner.wallIds?.[0]}:${rect.x},${rect.y},${rect.width},${rect.depth}`,
+                        points: [
+                            { x: rect.x, y: rect.y },
+                            { x: rect.x + rect.width, y: rect.y },
+                            { x: rect.x + rect.width, y: rect.y + rect.depth },
+                            { x: rect.x, y: rect.y + rect.depth },
+                        ]
+                            .map(at)
+                            .join(" "),
+                    }));
+                return [...sides, ...partitions];
+            }),
+        [previews, renderedWallThickness],
+    );
     const contourWallEditHitRadius = Math.max(
         millimetersPerPixel * 22,
         renderedWallThickness * 0.8,
@@ -4574,7 +5280,9 @@ const DrawRoom: React.FC = () => {
     // On a closed plan a free wall is a partition with its own thickness. Before
     // the contour closes every wall may end up on it, so they share one.
     const selectedWallIsPartition = Boolean(preview && selectedSegmentWall);
-    const selectedWallBears = selectedWallSegments[0]?.loadBearing ?? !selectedWallIsPartition;
+    // The stored mark: true, false, or undefined for «Не знаю».
+    const selectedWallLoadBearing = selectedWallSegments[0]?.loadBearing;
+    const selectedWallBears = selectedWallLoadBearing ?? !selectedWallIsPartition;
     const selectedWallThickness = selectedWallIsPartition
         ? selectedWallSegments[0]?.thickness ?? getSceneWallThickness(scene)
         : getSceneWallThickness(scene);
@@ -4836,6 +5544,15 @@ const DrawRoom: React.FC = () => {
         }
         return entries;
     }, [openingDragPreview, openingDragSelection, preview, previews, scene.doors, scene.windows]);
+    const draggedWindowRadiator = useMemo(() => {
+        if (!openingDragPreview || openingDragSelection?.kind !== "window") return null;
+        const before = scene.windows.find((window) => window.id === openingDragSelection.id);
+        if (!before) return null;
+        const after = { ...before, offset: openingDragPreview.offset };
+        const buildingOf = drawingBuildingOf(previews);
+        return (radiator: RadiatorObstacle) =>
+            followWindowRadiators([radiator], before, after, buildingOf)[0];
+    }, [openingDragPreview, openingDragSelection, previews, scene.windows]);
     // Every door and window splits the values of its wall into a chain, so
     // the drawing always says where each opening sits. The opening being
     // placed or dragged takes part too: its chain follows the cursor. So does
@@ -4844,9 +5561,15 @@ const DrawRoom: React.FC = () => {
     const wallHoverCut =
         tool === "wall" && hoverPoint && !wallDrawingAnchorPoint ? hoverPoint : null;
     const openingChainDimensions = useMemo(() => {
-        const cuts: DimensionCut[] = renderedOpenings.map((opening) =>
-            openingLine(opening.segment, opening.origin, opening.item.offset, opening.item.width),
-        );
+        const cuts: DimensionCut[] = renderedOpenings.map((opening) => ({
+            ...openingLine(
+                opening.segment,
+                opening.origin,
+                opening.item.offset,
+                opening.item.width,
+            ),
+            owner: { kind: opening.kind, id: opening.item.id },
+        }));
         if (openingPreview) {
             cuts.push(
                 openingLine(
@@ -5053,7 +5776,13 @@ const DrawRoom: React.FC = () => {
         viewBoxRef.current = viewBox;
     }, [viewBox]);
 
-    const commitScene = useCallback((next: Scene) => {
+    /**
+     * Makes `next` the plan, as one undo step. `source` names the control
+     * that sent it ("opening:door-1:width"): a run of commits from one
+     * source in quick succession — typing, a held spinner arrow, arrow-key
+     * nudges — stays one step. A commit that changes nothing is no step.
+     */
+    const commitScene = useCallback((next: Scene, source?: string) => {
         const current = bindLegacyOpenings(sceneForInteractionRef.current);
         next = {
             ...next,
@@ -5071,11 +5800,22 @@ const DrawRoom: React.FC = () => {
             })),
         };
         sceneForInteractionRef.current = cloneScene(next);
-        setHistory((current) => ({
-            past: [...current.past, cloneScene(current.present)].slice(-MAX_HISTORY),
-            present: cloneScene(next),
-            future: [],
-        }));
+        const committed = cloneScene(next);
+        const at = Date.now();
+        setHistory((current) => commitHistory(current, committed, { source, at }));
+    }, []);
+
+    /**
+     * Every path that gives a door its width calls this. A doorway that turns
+     * 700 mm or narrower warns, once, that sofas, beds and wardrobes only pass
+     * dismantled. `previousWidth` is null for a door that did not exist yet.
+     */
+    const warnIfNarrowDoor = useCallback((previousWidth: number | null, nextWidth: number) => {
+        if (
+            nextWidth <= NARROW_DOOR_OPENING_MM &&
+            (previousWidth === null || previousWidth > NARROW_DOOR_OPENING_MM)
+        )
+            setNarrowDoorNoticeOpen(true);
     }, []);
 
     const pointFromEvent = useCallback(
@@ -5098,6 +5838,29 @@ const DrawRoom: React.FC = () => {
                 : raw;
         },
         [sceneSnapMm],
+    );
+
+    /** The free end of a wall being drawn, with the gesture's magnets. */
+    const aimWall = useCallback(
+        (segments: DrawWallSegment[], start: Point, point: Point, snapMm: number) =>
+            aimWallEnd(
+                segments,
+                start,
+                point,
+                snapMm,
+                magnetsRef.current,
+                Math.max(60, millimetersPerPixel * 10),
+            ),
+        [millimetersPerPixel],
+    );
+
+    /** How far a wall's start reaches for an existing wall; 0 with «Привязки» off. */
+    const wallStartMagnet = useCallback(
+        (snapshot: Scene) =>
+            magnetsRef.current
+                ? getWallMagnetRadius(snapshot, sceneSnapMm, millimetersPerPixel)
+                : 0,
+        [millimetersPerPixel, sceneSnapMm],
     );
 
     const selectTool = useCallback(
@@ -5150,8 +5913,14 @@ const DrawRoom: React.FC = () => {
                             ? "Нажмите на внешнюю стену — добавим окно шириной 1 200 мм."
                             : "Окно выбрано. Сначала завершите внешний контур, затем нажмите на стену."
                         : preview
-                          ? "Тяните стену за середину, чтобы сдвинуть её целиком; за конец — чтобы оставить второй стык на месте."
-                          : "Перемещайте поле ЛКМ. Для рисования выберите «Стена».",
+                          ? byPointer(
+                                "Щёлкните по стене, чтобы её двигать, или по размеру, чтобы ввести его. Рамкой выделите несколько объектов; поле двигайте с зажатым пробелом или колёсиком мыши.",
+                                "Коснитесь стены, чтобы её двигать, или размера, чтобы ввести его. Поле двигайте пальцем.",
+                            )
+                          : byPointer(
+                                "Рамкой выделите объекты. Поле двигайте с зажатым пробелом или колёсиком мыши. Для рисования выберите «Стена».",
+                                "Двигайте поле пальцем, двумя пальцами — масштаб. Для рисования выберите «Стена».",
+                            ),
             );
         },
         [preview, selectedDoorKind, rememberWallChainStep],
@@ -5312,6 +6081,7 @@ const DrawRoom: React.FC = () => {
 
     const handleBoardPointerMove = useCallback(
         (event: React.PointerEvent<SVGSVGElement>) => {
+            followAlt(event.altKey);
             const contourDrag = contourWallDragRef.current;
             if (contourDrag) {
                 const point = pointFromEvent(event, false);
@@ -5399,7 +6169,8 @@ const DrawRoom: React.FC = () => {
                     setSelectedSegmentWallId(retained?.id ?? null);
                 }
                 sceneForInteractionRef.current = cloneScene(reanchored.scene);
-                setHistory((current) => ({ ...current, present: cloneScene(reanchored.scene) }));
+                const moving = cloneScene(reanchored.scene);
+                setHistory((current) => previewHistory(current, moving));
                 if (contourDrag.kind === "contour" && after) {
                     const selectedEdgeIndex = findMovedDrawWallContourEdge(
                         contourDrag.startScene.segments,
@@ -5444,21 +6215,49 @@ const DrawRoom: React.FC = () => {
                 const delta =
                     (point.x - dragged.startPoint.x) * direction.x +
                     (point.y - dragged.startPoint.y) * direction.y;
-                let resolved = resolveOpeningOffset(
-                    scopedOpeningScene(sceneForInteractionRef.current, owner),
-                    segment,
-                    dragged.startOffset + delta + current.width / 2,
-                    current.width,
-                    current.id,
-                    dragged.allowedOffsets ? 10 : getSceneSnapMm(sceneForInteractionRef.current),
-                );
+                const scoped = scopedOpeningScene(sceneForInteractionRef.current, owner);
+                let resolved: ReturnType<typeof resolveSnappedOpeningOffset> =
+                    dragged.allowedOffsets
+                        ? resolveOpeningOffset(
+                              scoped,
+                              segment,
+                              dragged.startOffset + delta + current.width / 2,
+                              current.width,
+                              current.id,
+                              10,
+                          )
+                        : resolveSnappedOpeningOffset(
+                              scoped,
+                              segment,
+                              dragged.startOffset + delta + current.width / 2,
+                              current.width,
+                              current.id,
+                              magnetsRef.current,
+                              openingMagnetRadius,
+                          );
                 if (dragged.allowedOffsets?.length) {
+                    // A sliding door keeps to the stretch its leaf may run in;
+                    // a magnet only counts where that stretch allows it.
+                    const magnet = magnetsRef.current
+                        ? resolveSnappedOpeningOffset(
+                              scoped,
+                              segment,
+                              dragged.startOffset + delta + current.width / 2,
+                              current.width,
+                              current.id,
+                              true,
+                              openingMagnetRadius,
+                          )
+                        : null;
                     const offset = dragged.allowedOffsets.reduce((best, candidate) =>
                         Math.abs(candidate - resolved.offset) < Math.abs(best - resolved.offset)
                             ? candidate
                             : best,
                     );
-                    resolved = { offset, valid: true };
+                    resolved =
+                        magnet?.guide && dragged.allowedOffsets.includes(magnet.offset)
+                            ? { offset: magnet.offset, valid: true, guide: magnet.guide }
+                            : { offset, valid: true };
                 }
                 const materialError =
                     dragged.kind === "door" && resolved.valid
@@ -5477,6 +6276,20 @@ const DrawRoom: React.FC = () => {
                     ...(materialError ? { message: materialError } : {}),
                 });
                 setCursorPoint(point);
+                return;
+            }
+            const marquee = marqueeRef.current;
+            if (marquee) {
+                // A short wander is still a click on empty canvas.
+                if (
+                    !marquee.moved &&
+                    Math.hypot(event.clientX - marquee.client.x, event.clientY - marquee.client.y) <
+                        WALL_CLICK_SLOP_PX
+                )
+                    return;
+                marquee.moved = true;
+                const point = pointFromEvent(event, false);
+                if (point) setMarqueeRect(marqueeFromPoints(marquee.start, point));
                 return;
             }
             if (panningRef.current && panStartRef.current) {
@@ -5515,7 +6328,7 @@ const DrawRoom: React.FC = () => {
                 const activeScene = sceneForInteractionRef.current;
                 const activeDrawing = wallDrawingAnchorRef.current;
                 if (wallDrawingRef.current && activeDrawing) {
-                    const aim = resolveDragEnd(
+                    const { point: aim, guide } = aimWall(
                         activeScene.segments,
                         activeDrawing.start,
                         point,
@@ -5526,15 +6339,26 @@ const DrawRoom: React.FC = () => {
                     if (wallChainRef.current) {
                         setWallChainPointer({ x: event.clientX, y: event.clientY });
                     }
+                    setWallAlignGuide(guide);
                     setHoverPoint(aim);
                     return;
                 }
+                setWallAlignGuide(null);
                 setHoverPoint(point);
             } else {
                 setHoverPoint(null);
             }
         },
-        [fitViewBox, pointFromEvent, preview, previews, tool],
+        [
+            aimWall,
+            fitViewBox,
+            followAlt,
+            openingMagnetRadius,
+            pointFromEvent,
+            preview,
+            previews,
+            tool,
+        ],
     );
 
     const startPan = useCallback((event: React.PointerEvent<SVGSVGElement>) => {
@@ -5612,7 +6436,7 @@ const DrawRoom: React.FC = () => {
             const endAttachment = getWallAnchorFeedback(
                 snapshot.segments,
                 end,
-                getWallMagnetRadius(snapshot, sceneSnapMm, millimetersPerPixel),
+                wallStartMagnet(snapshot),
                 sceneSnapMm,
             ).attachment;
             const completedRoom = deriveDrawWallGraphRoom(
@@ -5633,6 +6457,7 @@ const DrawRoom: React.FC = () => {
                 );
                 return null;
             }
+            setWallAlignGuide(null);
             const known = new Set(snapshot.segments.map((segment) => segment.id));
             const partitionThickness = getSceneWallThickness(snapshot);
             commitScene({
@@ -5663,7 +6488,7 @@ const DrawRoom: React.FC = () => {
                 segments: added.segments,
             };
         },
-        [commitScene, millimetersPerPixel, preview, sceneSnapMm],
+        [commitScene, preview, sceneSnapMm, wallStartMagnet],
     );
 
     const commitWallSegmentFromDrag = useCallback(
@@ -5693,12 +6518,13 @@ const DrawRoom: React.FC = () => {
                 return;
             }
 
-            const end = resolveDragEnd(
+            const end = aimWall(
                 sceneForInteractionRef.current.segments,
                 anchor.start,
                 point,
                 getSceneSnapMm(sceneForInteractionRef.current),
-            );
+            ).point;
+            setWallAlignGuide(null);
             setCursorPoint(end);
             // Do not leave a construction crosshair or a dotted tail at the
             // finished endpoint. The idle affordance returns on the next real
@@ -5713,7 +6539,7 @@ const DrawRoom: React.FC = () => {
                 }
             }
         },
-        [placeWall, pointFromEvent],
+        [aimWall, placeWall, pointFromEvent],
     );
 
     const beginWallDrawing = useCallback(
@@ -5722,7 +6548,7 @@ const DrawRoom: React.FC = () => {
             const anchor = getWallAnchorFeedback(
                 snapshot.segments,
                 point,
-                getWallMagnetRadius(snapshot, sceneSnapMm, millimetersPerPixel),
+                wallStartMagnet(snapshot),
                 sceneSnapMm,
             );
             wallDrawingRef.current = true;
@@ -5750,7 +6576,7 @@ const DrawRoom: React.FC = () => {
                 // ignore pointer capture failures on older browsers
             }
         },
-        [millimetersPerPixel, sceneSnapMm],
+        [sceneSnapMm, wallStartMagnet],
     );
 
     const endWallChain = useCallback(
@@ -5763,6 +6589,7 @@ const DrawRoom: React.FC = () => {
             setWallChainPointer(null);
             setTypedWallLength("");
             setWallDrawingAnchorPoint(null);
+            setWallAlignGuide(null);
             setWallDrawingAnchorAttachment(null);
             setHoverPoint(null);
             setNotice(message);
@@ -5806,19 +6633,15 @@ const DrawRoom: React.FC = () => {
             setWallDrawingAnchorAttachment("endpoint");
             const raw = wallRawPointRef.current;
             const aim = raw
-                ? resolveDragEnd(
-                      placed.segments,
-                      end,
-                      raw,
-                      getSceneSnapMm(sceneForInteractionRef.current),
-                  )
+                ? aimWall(placed.segments, end, raw, getSceneSnapMm(sceneForInteractionRef.current))
+                      .point
                 : end;
             const aimed = aim.x !== end.x || aim.y !== end.y;
             wallAimRef.current = aimed ? aim : null;
             setHoverPoint(aim);
             setNotice("Стена добавлена. Следующая точка или длина в мм; Enter — закончить.");
         },
-        [preview, rememberWallChainStep],
+        [aimWall, preview, rememberWallChainStep],
     );
 
     useEffect(() => {
@@ -5839,16 +6662,16 @@ const DrawRoom: React.FC = () => {
             const anchor = wallDrawingAnchorRef.current;
             if (!anchor || wallChainIsStale()) return;
             const snapshot = sceneForInteractionRef.current;
-            const end = resolveDragEnd(
+            const end = aimWall(
                 snapshot.segments,
                 anchor.start,
                 point,
                 getSceneSnapMm(snapshot),
-            );
+            ).point;
             const placed = placeWall(anchor, end, { snapMm: 1 });
             if (placed) continueWallChain(placed, anchor.start, end, false);
         },
-        [continueWallChain, placeWall, wallChainIsStale],
+        [aimWall, continueWallChain, placeWall, wallChainIsStale],
     );
 
     const commitTypedWall = useCallback(
@@ -5919,11 +6742,15 @@ const DrawRoom: React.FC = () => {
                 return;
             }
             const width = getOpeningWidth(kind, undefined, selectedDoorKind, sceneSnapMm);
-            const resolved = resolveOpeningOffset(
+            // The same magnets as the ghost that followed the cursor here.
+            const resolved = resolveSnappedOpeningOffset(
                 scopedOpeningScene(scene, owner),
                 target.segment,
                 target.offset,
                 width,
+                undefined,
+                magnetsRef.current,
+                openingMagnetRadius,
             );
             if (!resolved.valid) {
                 setNotice(resolved.message ?? "Этот проём нельзя поставить в выбранное место.");
@@ -5952,6 +6779,7 @@ const DrawRoom: React.FC = () => {
                     ...scene,
                     doors: [...scene.doors, candidate],
                 });
+                warnIfNarrowDoor(null, candidate.width);
                 setSelectedOpening({ kind, id });
                 // Placement is complete: returning to selection keeps the new
                 // object's inspector in view instead of leaving a second ghost
@@ -5964,28 +6792,42 @@ const DrawRoom: React.FC = () => {
                 );
             } else {
                 const id = nextOpeningId("window", scene.windows);
+                const window: WindowOpening = {
+                    id,
+                    wall: target.segment.wall,
+                    segmentId: target.segment.id,
+                    offset,
+                    width,
+                    windowKind: "standard",
+                    drawingHostId: owner.wallIds?.[0],
+                };
+                // The radiator comes in the same step, so one undo takes both
+                // back. Where it would break a room rule the window comes alone.
+                const planned = planRadiatorUnderWindow(
+                    window,
+                    owner.room,
+                    scene.radiators,
+                    sceneSnapMm,
+                );
+                const radiator = "radiator" in planned ? planned.radiator : null;
                 commitScene({
                     ...scene,
-                    windows: [
-                        ...scene.windows,
-                        {
-                            id,
-                            wall: target.segment.wall,
-                            segmentId: target.segment.id,
-                            offset,
-                            width,
-                            windowKind: "standard",
-                            drawingHostId: owner.wallIds?.[0],
-                        },
-                    ],
+                    windows: [...scene.windows, window],
+                    ...(radiator ? { radiators: [...(scene.radiators ?? []), radiator] } : {}),
                 });
                 setSelectedOpening({ kind, id });
+                setSelectedRadiatorId(null);
                 setTool("select");
-                setNotice("Окно добавлено. Его ширину и отступ можно уточнить в карточке.");
+                setNotice(
+                    radiator
+                        ? `Окно добавлено вместе с радиатором ${radiator.width} × ${radiator.depth} мм под ним. Размеры уточните в карточках.`
+                        : "Окно добавлено. Его ширину и отступ можно уточнить в карточке.",
+                );
             }
         },
         [
             commitScene,
+            openingMagnetRadius,
             previews,
             preview,
             scene,
@@ -5993,6 +6835,7 @@ const DrawRoom: React.FC = () => {
             selectedDoorKind,
             slidingMount,
             slidingDirection,
+            warnIfNarrowDoor,
         ],
     );
 
@@ -6017,45 +6860,74 @@ const DrawRoom: React.FC = () => {
                 setNotice("Радиатор ставится у внешней стены.");
                 return;
             }
-            const width = Math.min(RADIATOR_DEFAULT_WIDTH_MM, target.segment.length);
-            const offset = clamp(
-                snapDrawRoomCoordinate(target.offset - width / 2, sceneSnapMm),
-                0,
-                target.segment.length - width,
-            );
-            const id = `radiator-${
-                Math.max(
-                    0,
-                    ...(scene.radiators ?? []).map(
-                        (radiator) => Number(radiator.id.split("-")[1]) || 0,
+            // «Привязки»: dropped near a window, a radiator goes under it as the
+            // window would get one, narrower under a narrow window. A window too
+            // narrow for any radiator leaves it where it was dropped.
+            const caughtWindow = magnetsRef.current
+                ? snapRadiatorUnderWindow(
+                      target.offset,
+                      owner.room.windows.filter(
+                          (window) => getRoomSegment(owner.room, window)?.id === target.segment.id,
+                      ),
+                      Math.max(250, millimetersPerPixel * 16),
+                  )
+                : null;
+            const underWindow =
+                caughtWindow &&
+                getRadiatorSpanUnderWindow(caughtWindow, RADIATOR_DEFAULT_WIDTH_MM, sceneSnapMm)
+                    ? planRadiatorUnderWindow(
+                          caughtWindow,
+                          owner.room,
+                          scene.radiators,
+                          sceneSnapMm,
+                      )
+                    : null;
+            let radiator: RadiatorObstacle;
+            if (underWindow) {
+                if ("problem" in underWindow) {
+                    setNotice(`Радиатор не помещается здесь: ${underWindow.problem}`);
+                    return;
+                }
+                radiator = underWindow.radiator;
+            } else {
+                const width = Math.min(RADIATOR_DEFAULT_WIDTH_MM, target.segment.length);
+                radiator = {
+                    id: nextRadiatorId(scene.radiators),
+                    drawingHostId: owner.wallIds?.[0],
+                    wall: target.segment.wall,
+                    segmentId: target.segment.id,
+                    offset: clamp(
+                        snapDrawRoomCoordinate(
+                            target.offset - width / 2,
+                            magnetsRef.current ? sceneSnapMm : DRAW_ROOM_CONSTRUCTION_SNAP_MM,
+                        ),
+                        0,
+                        target.segment.length - width,
                     ),
-                ) + 1
-            }`;
-            const radiator: RadiatorObstacle = {
-                id,
-                drawingHostId: owner.wallIds?.[0],
-                wall: target.segment.wall,
-                segmentId: target.segment.id,
-                offset,
-                width,
-                depth: RADIATOR_DEFAULT_DEPTH_MM,
-                clearanceDepth: RADIATOR_CLEARANCE_MM,
-            };
-            const problem = validateRoomGeometry({
-                ...owner.room,
-                radiators: [...(owner.room.radiators ?? []), radiator],
-            });
-            if (problem) {
-                setNotice(`Радиатор не помещается здесь: ${problem}`);
-                return;
+                    width,
+                    depth: RADIATOR_DEFAULT_DEPTH_MM,
+                    clearanceDepth: RADIATOR_CLEARANCE_MM,
+                };
+                const problem = validateRoomGeometry({
+                    ...owner.room,
+                    radiators: [...(owner.room.radiators ?? []), radiator],
+                });
+                if (problem) {
+                    setNotice(`Радиатор не помещается здесь: ${problem}`);
+                    return;
+                }
             }
             commitScene({ ...scene, radiators: [...(scene.radiators ?? []), radiator] });
             setSelectedOpening(null);
-            setSelectedRadiatorId(id);
+            setSelectedRadiatorId(radiator.id);
             setTool("select");
-            setNotice("Радиатор добавлен. Ширину и отступ можно уточнить в карточке.");
+            setNotice(
+                underWindow
+                    ? `Радиатор ${radiator.width} × ${radiator.depth} мм добавлен по центру под окном. Ширину и отступ можно уточнить в карточке.`
+                    : "Радиатор добавлен. Ширину и отступ можно уточнить в карточке.",
+            );
         },
-        [commitScene, preview, previews, scene, sceneSnapMm],
+        [commitScene, millimetersPerPixel, preview, previews, scene, sceneSnapMm],
     );
 
     const selectedRadiatorData = useMemo(() => {
@@ -6068,23 +6940,62 @@ const DrawRoom: React.FC = () => {
         return null;
     }, [previews, selectedRadiatorId]);
 
+    /** The radiator standing under the selected window, as the room shows it. */
+    const selectedWindowRadiator = useMemo(() => {
+        if (selectedOpeningData?.kind !== "window") return null;
+        const window = selectedOpeningData.item as WindowOpening;
+        return (
+            (selectedOpeningData.owner.room.radiators ?? []).find((radiator) =>
+                isRadiatorUnderWindow(radiator, window),
+            ) ?? null
+        );
+    }, [selectedOpeningData]);
+
+    const addRadiatorUnderSelectedWindow = useCallback(() => {
+        if (selectedOpeningData?.kind !== "window") return;
+        const planned = planRadiatorUnderWindow(
+            selectedOpeningData.item as WindowOpening,
+            selectedOpeningData.owner.room,
+            scene.radiators,
+            sceneSnapMm,
+        );
+        if ("problem" in planned) {
+            setNotice(`Радиатор под этим окном не помещается: ${planned.problem}`);
+            return;
+        }
+        commitScene({ ...scene, radiators: [...(scene.radiators ?? []), planned.radiator] });
+        setNotice(
+            `Под окном добавлен радиатор ${planned.radiator.width} × ${planned.radiator.depth} мм. Его размеры можно изменить.`,
+        );
+    }, [commitScene, scene, sceneSnapMm, selectedOpeningData]);
+
     const updateSelectedWall = useCallback(
         (patch: { loadBearing?: boolean; thickness?: number }) => {
             const ids = new Set(selectedWallSegments.map((segment) => segment.id));
             const { thickness, ...flags } = patch;
-            const marked = scene.segments.map((segment) =>
-                ids.has(segment.id)
-                    ? {
-                          ...segment,
-                          ...flags,
-                          ...(thickness !== undefined && selectedWallIsPartition
-                              ? { thickness }
-                              : {}),
-                      }
-                    : segment,
-            );
+            const marked = scene.segments.map((segment) => {
+                if (!ids.has(segment.id)) return segment;
+                const next: DrawWallSegment = {
+                    ...segment,
+                    ...flags,
+                    ...(thickness !== undefined && selectedWallIsPartition ? { thickness } : {}),
+                };
+                // «Не знаю» clears the mark, and the wall takes its place's
+                // default again: outer walls bear, partitions do not.
+                if ("loadBearing" in flags && flags.loadBearing === undefined)
+                    delete next.loadBearing;
+                return next;
+            });
             if (thickness === undefined || selectedWallIsPartition) {
-                commitScene({ ...scene, segments: marked });
+                // Arrowing through the wall type radios is one step.
+                const source =
+                    thickness === undefined
+                        ? `wall:${selectedWallSegments
+                              .map((segment) => segment.id)
+                              .sort()
+                              .join(",")}:type`
+                        : undefined;
+                commitScene({ ...scene, segments: marked }, source);
                 return;
             }
             const current = getSceneWallThickness(scene);
@@ -6107,16 +7018,17 @@ const DrawRoom: React.FC = () => {
         [commitScene, preview, scene, selectedWallIsPartition, selectedWallSegments],
     );
 
+    /** Applies a radiator card edit; false when refused. Typing in one field is one step. */
     const updateSelectedRadiator = useCallback(
-        (patch: Partial<Pick<RadiatorObstacle, "width" | "offset" | "depth">>) => {
-            if (!selectedRadiatorData) return;
+        (patch: Partial<Pick<RadiatorObstacle, "width" | "offset" | "depth">>): boolean => {
+            if (!selectedRadiatorData) return false;
             const { owner, radiator } = selectedRadiatorData;
             if (
                 ![patch.width, patch.offset, patch.depth].every(
                     (value) => value === undefined || Number.isFinite(value),
                 )
             )
-                return;
+                return false;
             const next = { ...radiator, ...patch };
             const problem = validateRoomGeometry({
                 ...owner.room,
@@ -6126,14 +7038,18 @@ const DrawRoom: React.FC = () => {
             });
             if (problem) {
                 setNotice(`Радиатор так не помещается: ${problem}`);
-                return;
+                return false;
             }
-            commitScene({
-                ...scene,
-                radiators: (scene.radiators ?? []).map((item) =>
-                    item.id === radiator.id ? next : item,
-                ),
-            });
+            commitScene(
+                {
+                    ...scene,
+                    radiators: (scene.radiators ?? []).map((item) =>
+                        item.id === radiator.id ? next : item,
+                    ),
+                },
+                `radiator:${radiator.id}:${Object.keys(patch).sort().join(",")}`,
+            );
+            return true;
         },
         [commitScene, scene, selectedRadiatorData],
     );
@@ -6225,10 +7141,23 @@ const DrawRoom: React.FC = () => {
         [addOpening, commitScene, keyboardEntry, keyboardTool, preview, scene, sceneSnapMm],
     );
 
-    const updateSelectedOpening = useCallback(
-        (patch: Partial<DoorOpening & WindowOpening>) => {
-            if (!selectedOpeningData) return;
-            const { kind, item, segment, owner } = selectedOpeningData;
+    /**
+     * Applies a card edit to the selected door or window; false when refused.
+     * `field` names the card field typing into it, so a run of keystrokes
+     * or spinner steps in that field is one undo step.
+     */
+    const updateOpening = useCallback(
+        (
+            data: OpeningData | null,
+            patch: Partial<DoorOpening & WindowOpening>,
+            field?: string,
+            // A value typed over a dimension is taken to the millimetre.
+            exact = false,
+        ): string | null => {
+            if (!data) return "Этого проёма уже нет на плане.";
+            const snapMm = exact ? 1 : sceneSnapMm;
+            const { kind, item, segment, owner } = data;
+            const source = field ? `opening:${item.id}:${field}` : undefined;
             const currentDoorKind =
                 kind === "door"
                     ? patch.doorKind ?? (item as DoorOpening).doorKind ?? "room"
@@ -6239,11 +7168,10 @@ const DrawRoom: React.FC = () => {
                     kind,
                     patch.width,
                     currentDoorKind,
-                    sceneSnapMm,
+                    snapMm,
                 );
                 if (!requestedWidth.valid) {
-                    setNotice(requestedWidth.message);
-                    return;
+                    return requestedWidth.message;
                 }
                 nextWidth = requestedWidth.width;
             } else {
@@ -6257,14 +7185,20 @@ const DrawRoom: React.FC = () => {
                 (patch.offset ?? item.offset) + nextWidth / 2,
                 nextWidth,
                 item.id,
+                exact ? 1 : undefined,
             );
             if (!nextOffset.valid) {
-                setNotice(nextOffset.message ?? "Не удалось изменить проём.");
-                return;
+                return nextOffset.message ?? "Не удалось изменить проём.";
             }
             if (kind === "door") {
+                const door = item as DoorOpening;
+                // A double door hangs on both jambs, so a hinge side means
+                // nothing to it: it keeps the value a new door gets, and a
+                // leaf that becomes single again starts from the left.
+                const hinge: DoorOpening["hinge"] =
+                    currentDoorKind === "swing-double" ? "start" : patch.hinge ?? door.hinge;
                 const candidate: DoorOpening = {
-                    ...(item as DoorOpening),
+                    ...door,
                     ...patch,
                     doorKind: currentDoorKind,
                     width: nextWidth,
@@ -6273,43 +7207,85 @@ const DrawRoom: React.FC = () => {
                         ? { clearanceDepth: nextWidth }
                         : {}),
                     ...(isHingedDoor({ doorKind: currentDoorKind })
-                        ? {}
+                        ? {
+                              hinge: hinge ?? "start",
+                              swingDirection:
+                                  patch.swingDirection ?? door.swingDirection ?? "inward",
+                          }
                         : { hinge: undefined, swingDirection: undefined }),
                 };
                 const materialError = preview
                     ? getDoorCandidateError(owner.room, candidate)
                     : "Не удалось найти комнату для проверки двери.";
                 if (materialError) {
-                    setNotice(materialError);
-                    return;
+                    return materialError;
                 }
-                commitScene({
-                    ...scene,
-                    doors: scene.doors.map((door) => (door.id === item.id ? candidate : door)),
-                });
-                if (nextWidth <= NARROW_DOOR_OPENING_MM && item.width > NARROW_DOOR_OPENING_MM)
-                    setNarrowDoorNoticeOpen(true);
+                commitScene(
+                    {
+                        ...scene,
+                        doors: scene.doors.map((other) =>
+                            other.id === item.id ? candidate : other,
+                        ),
+                    },
+                    source,
+                );
+                warnIfNarrowDoor(item.width, nextWidth);
             } else {
-                commitScene({
-                    ...scene,
-                    windows: scene.windows.map((window) =>
-                        window.id === item.id
-                            ? { ...window, ...patch, width: nextWidth, offset: nextOffset.offset }
-                            : window,
-                    ),
-                });
+                const window = item as WindowOpening;
+                const next: WindowOpening = {
+                    ...window,
+                    ...patch,
+                    width: nextWidth,
+                    offset: nextOffset.offset,
+                };
+                commitScene(
+                    {
+                        ...scene,
+                        windows: scene.windows.map((other) =>
+                            other.id === item.id ? next : other,
+                        ),
+                        // The radiator under the window keeps to it.
+                        ...(scene.radiators
+                            ? {
+                                  radiators: followWindowRadiators(
+                                      scene.radiators,
+                                      window,
+                                      next,
+                                      drawingBuildingOf(previews),
+                                  ),
+                              }
+                            : {}),
+                    },
+                    source,
+                );
             }
+            return null;
         },
-        [commitScene, preview, scene, sceneSnapMm, selectedOpeningData],
+        [commitScene, preview, previews, scene, sceneSnapMm, warnIfNarrowDoor],
+    );
+
+    /**
+     * Applies a card edit to the selected door or window; false when refused.
+     * `field` names the card field typing into it, so a run of keystrokes
+     * or spinner steps in that field is one undo step.
+     */
+    const updateSelectedOpening = useCallback(
+        (patch: Partial<DoorOpening & WindowOpening>, field?: string): boolean => {
+            if (!selectedOpeningData) return false;
+            const refusal = updateOpening(selectedOpeningData, patch, field);
+            if (refusal) setNotice(refusal);
+            return !refusal;
+        },
+        [selectedOpeningData, updateOpening],
     );
 
     const updateRegion = useCallback(
-        (signature: string, patch: { name?: string; kind?: RoomKind }) => {
-            if (!preview) return;
+        (signature: string, patch: { name?: string; kind?: RoomKind }): boolean => {
+            if (!preview) return false;
             const name = patch.name?.trim().replace(/\s+/g, " ");
             if (patch.name !== undefined && !name) {
                 setNotice("Название помещения не может быть пустым.");
-                return;
+                return false;
             }
             const items = renderedRoomRegions.map((region) => {
                 if (region.signature !== signature) return toRoomRegionMetadata(region);
@@ -6322,7 +7298,11 @@ const DrawRoom: React.FC = () => {
                         : region.name);
                 return toRoomRegionMetadata({ signature, name: nextName, kind });
             });
-            commitScene({ ...scene, regions: { version: 1, items } });
+            // A typed name is one step, not one per letter.
+            commitScene(
+                { ...scene, regions: { version: 1, items } },
+                `region:${signature}:${patch.kind ? "kind" : "name"}`,
+            );
             if (patch.kind && !isRoomDesignAvailable(patch.kind)) setRoomDesignNoticeOpen(true);
             const updated = items.find((item) => item.signature === signature);
             if (updated)
@@ -6333,12 +7313,23 @@ const DrawRoom: React.FC = () => {
                             : `«${updated.name}» — ${roomKindLabel(patch.kind).toLowerCase()}.`
                         : `Название помещения сохранено: «${updated.name}».`,
                 );
+            return true;
         },
         [commitScene, preview, renderedRoomRegions, scene],
     );
 
     const deleteSelectedOpening = useCallback(() => {
         if (!selectedOpening) return;
+        // The radiator a window brought leaves with it, in the same step.
+        const window =
+            selectedOpening.kind === "window"
+                ? scene.windows.find((item) => item.id === selectedOpening.id)
+                : undefined;
+        const radiators = scene.radiators ?? [];
+        const buildingOf = drawingBuildingOf(previews);
+        const keptRadiators = window
+            ? radiators.filter((radiator) => !isRadiatorUnderWindow(radiator, window, buildingOf))
+            : radiators;
         commitScene({
             ...scene,
             doors:
@@ -6347,12 +7338,17 @@ const DrawRoom: React.FC = () => {
                     : scene.doors,
             windows:
                 selectedOpening.kind === "window"
-                    ? scene.windows.filter((window) => window.id !== selectedOpening.id)
+                    ? scene.windows.filter((item) => item.id !== selectedOpening.id)
                     : scene.windows,
+            ...(scene.radiators ? { radiators: keptRadiators } : {}),
         });
         setSelectedOpening(null);
-        setNotice("Проём удалён. Размеры комнаты не изменились.");
-    }, [commitScene, scene, selectedOpening]);
+        setNotice(
+            keptRadiators.length < radiators.length
+                ? "Окно удалено вместе с радиатором под ним. Отменить: Ctrl/⌘+Z."
+                : "Проём удалён. Размеры комнаты не изменились.",
+        );
+    }, [commitScene, previews, scene, selectedOpening]);
 
     const deleteSelectedWall = useCallback(() => {
         const removedIds = new Set(
@@ -6371,32 +7367,11 @@ const DrawRoom: React.FC = () => {
         const segments = scene.segments.filter((segment) => !removedIds.has(segment.id));
         // An opening cannot outlive the wall it was cut into. Openings on
         // other walls stay in the scene and reappear once the room is closed.
-        const thickness = getSceneWallThickness(scene);
-        const isOnRemovedWall = (opening: RenderedOpening) => {
-            const { segment, origin, item } = opening;
-            const along = item.offset + item.width / 2;
-            const centre = {
-                x:
-                    origin.x +
-                    segment.start.x +
-                    ((segment.end.x - segment.start.x) / segment.length) * along,
-                y:
-                    origin.y +
-                    segment.start.y +
-                    ((segment.end.y - segment.start.y) / segment.length) * along,
-            };
-            return removed.some((wall) => {
-                const horizontal = wall.start.y === wall.end.y;
-                const axis = horizontal ? "x" : "y";
-                const cross = horizontal ? "y" : "x";
-                return (
-                    Math.abs(centre[cross] - wall.start[cross]) <= thickness &&
-                    centre[axis] >= Math.min(wall.start[axis], wall.end[axis]) &&
-                    centre[axis] <= Math.max(wall.start[axis], wall.end[axis])
-                );
-            });
-        };
-        const removedOpenings = renderedOpenings.filter(isOnRemovedWall);
+        const removedOpenings = openingsOnWalls(
+            renderedOpenings,
+            removed,
+            getSceneWallThickness(scene),
+        );
         const removedDoorIds = new Set(
             removedOpenings.filter((entry) => entry.kind === "door").map((entry) => entry.item.id),
         );
@@ -6405,11 +7380,25 @@ const DrawRoom: React.FC = () => {
                 .filter((entry) => entry.kind === "window")
                 .map((entry) => entry.item.id),
         );
+        const removedRadiatorIds = radiatorsLeavingWith(
+            scene,
+            previews,
+            scene.windows.filter((window) => removedWindowIds.has(window.id)),
+            removed,
+            getSceneWallThickness(scene),
+        );
         const next: Scene = {
             ...scene,
             segments,
             doors: scene.doors.filter((door) => !removedDoorIds.has(door.id)),
             windows: scene.windows.filter((window) => !removedWindowIds.has(window.id)),
+            ...(scene.radiators
+                ? {
+                      radiators: scene.radiators.filter(
+                          (radiator) => !removedRadiatorIds.has(radiator.id),
+                      ),
+                  }
+                : {}),
         };
         if (wouldOrphanPartitionDoor(next, segments)) {
             setNotice(
@@ -6421,12 +7410,16 @@ const DrawRoom: React.FC = () => {
         setSelectedContourWallEdge(null);
         setSelectedSegmentWallId(null);
         setSelectedOpening(null);
+        const withWall = [
+            removedOpenings.length ? `проёмами: ${removedOpenings.length}` : "",
+            removedRadiatorIds.size ? `радиаторами: ${removedRadiatorIds.size}` : "",
+        ].filter(Boolean);
         setNotice(
-            removedOpenings.length
-                ? `Стена удалена вместе с проёмами: ${removedOpenings.length}. Отменить: Ctrl/⌘+Z.`
+            withWall.length
+                ? `Стена удалена вместе с ${withWall.join(" и ")}. Отменить: Ctrl/⌘+Z.`
                 : "Стена удалена. Отменить: Ctrl/⌘+Z.",
         );
-    }, [commitScene, renderedOpenings, scene, selectedContourWall, selectedSegmentWall]);
+    }, [commitScene, previews, renderedOpenings, scene, selectedContourWall, selectedSegmentWall]);
 
     const convertSelectedWindowToBalconyDoor = useCallback(() => {
         if (selectedOpeningData?.kind !== "window") return;
@@ -6460,14 +7453,27 @@ const DrawRoom: React.FC = () => {
             setNotice(materialError);
             return;
         }
+        // A door cannot share its stretch of wall with a radiator, so the one
+        // under the window goes in the same step.
+        const radiators = scene.radiators ?? [];
+        const buildingOf = drawingBuildingOf(previews);
+        const keptRadiators = radiators.filter(
+            (radiator) => !isRadiatorUnderWindow(radiator, window as WindowOpening, buildingOf),
+        );
         commitScene({
             ...scene,
             doors: [...scene.doors, candidate],
             windows: scene.windows.filter((item) => item.id !== window.id),
+            ...(scene.radiators ? { radiators: keptRadiators } : {}),
         });
         setSelectedOpening({ kind: "door", id });
-        setNotice("Окно стало балконной дверью. Уточните петли и направление открывания.");
-    }, [commitScene, preview, scene, selectedOpeningData]);
+        setNotice(
+            keptRadiators.length < radiators.length
+                ? "Окно стало балконной дверью, радиатор под ним убран. Уточните петли и направление открывания."
+                : "Окно стало балконной дверью. Уточните петли и направление открывания.",
+        );
+        warnIfNarrowDoor(null, candidate.width);
+    }, [commitScene, preview, previews, scene, selectedOpeningData, warnIfNarrowDoor]);
 
     const convertSelectedBalconyDoorToWindow = useCallback(() => {
         if (selectedOpeningData?.kind !== "door") {
@@ -6588,8 +7594,492 @@ const DrawRoom: React.FC = () => {
         [pointFromEvent, previews],
     );
 
+    /** A note about the frame, the clipboard or a typed size, on every step. */
+    const announce = useCallback((message: string) => {
+        setNotice(message);
+        setPlanNotice(message);
+    }, []);
+
+    /** Every object of the plan as the frame tests it, in world coordinates. */
+    const collectInFrame = useCallback(
+        (frame: MarqueeRect) =>
+            collectMarqueeSelection(frame, {
+                furniture: (scene.furniture ?? []).map((item) => {
+                    const { width, depth } = furnitureGeometry(item);
+                    return { id: item.id, x: item.x, y: item.y, width, height: depth };
+                }),
+                openings: renderedOpenings.map((opening) => {
+                    const line = openingLine(
+                        opening.segment,
+                        opening.origin,
+                        opening.item.offset,
+                        opening.item.width,
+                    );
+                    return {
+                        kind: opening.kind,
+                        id: opening.item.id,
+                        start: line.start,
+                        end: line.end,
+                    };
+                }),
+                radiators: previews.flatMap((owner) =>
+                    (owner.room.radiators ?? []).map((radiator) => {
+                        const body = getRadiatorBody(radiator, owner.room);
+                        return {
+                            id: radiator.id,
+                            x: body.x + owner.origin.x,
+                            y: body.y + owner.origin.y,
+                            width: body.width,
+                            height: body.depth,
+                        };
+                    }),
+                ),
+                segments: scene.segments.map((segment) => ({
+                    id: segment.id,
+                    start: segment.start,
+                    end: segment.end,
+                    thickness: segment.thickness ?? renderedWallThickness,
+                })),
+            }),
+        [previews, renderedOpenings, renderedWallThickness, scene.furniture, scene.segments],
+    );
+
+    /** What is chosen one by one now, so a Shift frame can add to it. */
+    const singleSelection = useCallback(
+        (): PlanSelection => ({
+            ...EMPTY_PLAN_SELECTION,
+            // The furniture editor keeps its own chosen piece.
+            furniture: [furnitureHandRef.current?.selectedId()].filter((id): id is string =>
+                Boolean(id),
+            ),
+            doors: selectedOpening?.kind === "door" ? [selectedOpening.id] : [],
+            windows: selectedOpening?.kind === "window" ? [selectedOpening.id] : [],
+            radiators: selectedRadiatorId ? [selectedRadiatorId] : [],
+            segments: selectedWallSegments.map((segment) => segment.id),
+        }),
+        [selectedOpening, selectedRadiatorId, selectedWallSegments],
+    );
+
+    const clearGroup = useCallback(() => setGroupSelection(null), []);
+
+    /** Takes the frame's catch as the group; Shift adds it to what was chosen. */
+    const finishMarquee = useCallback(
+        (frame: MarqueeRect, additive: boolean) => {
+            const caught = collectInFrame(frame);
+            const group = additive
+                ? mergePlanSelections(
+                      mergePlanSelections(
+                          groupSelection ?? EMPTY_PLAN_SELECTION,
+                          singleSelection(),
+                      ),
+                      caught,
+                  )
+                : caught;
+            const size = planSelectionSize(group);
+            if (!size) {
+                setGroupSelection(null);
+                announce("В рамку ничего не попало целиком. Обведите объект полностью.");
+                return;
+            }
+            setSelectedOpening(null);
+            setSelectedRadiatorId(null);
+            setSelectedContourWallEdge(null);
+            setSelectedSegmentWallId(null);
+            furnitureHandRef.current?.letGo();
+            setGroupSelection(group);
+            announce(
+                byPointer(
+                    `Выделено: ${russianCount(size, ["объект", "объекта", "объектов"])}. Delete — удалить, Ctrl+C — копировать, Ctrl+X — вырезать, Esc — снять.`,
+                    `Выделено: ${russianCount(size, ["объект", "объекта", "объектов"])}.`,
+                ),
+            );
+        },
+        [announce, collectInFrame, groupSelection, singleSelection],
+    );
+
+    const cancelMarquee = useCallback(() => {
+        if (!marqueeRef.current) return false;
+        marqueeRef.current = null;
+        setMarqueeRect(null);
+        return true;
+    }, []);
+
+    /**
+     * The plan without the group, as one step: furniture (a pinned piece
+     * stays), radiators, doors and windows (a window's radiator goes with
+     * it), and walls with the openings cut into them. A wall a partition
+     * door still needs is refused, as when it is deleted alone.
+     */
+    const planWithoutGroup = useCallback(
+        (
+            group: PlanSelection,
+        ):
+            | { scene: Scene; removed: number; pinned: number; withWalls: number }
+            | { error: string } => {
+            const furniture = scene.furniture ?? [];
+            const chosen = new Set(group.furniture);
+            const pinned = furniture.filter((item) => chosen.has(item.id) && item.locked);
+            const removedWallIds = new Set(group.segments);
+            const removedWalls = scene.segments.filter((segment) => removedWallIds.has(segment.id));
+            const segments = scene.segments.filter((segment) => !removedWallIds.has(segment.id));
+            const withWalls = openingsOnWalls(
+                renderedOpenings,
+                removedWalls,
+                renderedWallThickness,
+            );
+            const doorIds = new Set([
+                ...group.doors,
+                ...withWalls.filter((entry) => entry.kind === "door").map((entry) => entry.item.id),
+            ]);
+            const windowIds = new Set([
+                ...group.windows,
+                ...withWalls
+                    .filter((entry) => entry.kind === "window")
+                    .map((entry) => entry.item.id),
+            ]);
+            const radiatorIds = new Set([
+                ...group.radiators,
+                ...Array.from(
+                    radiatorsLeavingWith(
+                        scene,
+                        previews,
+                        scene.windows.filter((window) => windowIds.has(window.id)),
+                        removedWalls,
+                        renderedWallThickness,
+                    ),
+                ),
+            ]);
+            const radiators = (scene.radiators ?? []).filter(
+                (radiator) => !radiatorIds.has(radiator.id),
+            );
+            const next: Scene = {
+                ...scene,
+                segments,
+                doors: scene.doors.filter((door) => !doorIds.has(door.id)),
+                windows: scene.windows.filter((window) => !windowIds.has(window.id)),
+                ...(scene.furniture
+                    ? {
+                          furniture: furniture.filter(
+                              (item) => !chosen.has(item.id) || item.locked,
+                          ),
+                      }
+                    : {}),
+                ...(scene.radiators ? { radiators } : {}),
+            };
+            if (removedWalls.length && wouldOrphanPartitionDoor(next, segments)) {
+                return {
+                    error: "Без этих стен перегородка с дверью потеряет опору. Сначала перенесите или удалите этот проём.",
+                };
+            }
+            const removed =
+                furniture.length -
+                (next.furniture ?? []).length +
+                (scene.radiators ?? []).length -
+                radiators.length +
+                scene.doors.length -
+                next.doors.length +
+                scene.windows.length -
+                next.windows.length +
+                removedWalls.length;
+            // Only openings the frame did not take itself went «with the walls».
+            const carried = withWalls.filter(
+                ({ kind, item }) =>
+                    !(kind === "door" ? group.doors : group.windows).includes(item.id),
+            ).length;
+            return { scene: next, removed, pinned: pinned.length, withWalls: carried };
+        },
+        [previews, renderedOpenings, renderedWallThickness, scene],
+    );
+
+    /** Keeps the group's furniture and radiators for Ctrl+V; a note says what was kept. */
+    const copyGroup = useCallback(
+        (group: PlanSelection): string | null => {
+            const furniture = (scene.furniture ?? []).filter((item) =>
+                group.furniture.includes(item.id),
+            );
+            const radiators = (scene.radiators ?? [])
+                .filter((radiator) => group.radiators.includes(radiator.id))
+                .flatMap((radiator) => {
+                    const owner = previews.find((candidate) =>
+                        (candidate.room.radiators ?? []).some((item) => item.id === radiator.id),
+                    );
+                    return owner ? [{ radiator, origin: owner.origin }] : [];
+                });
+            const skipped = group.segments.length + group.doors.length + group.windows.length;
+            if (!furniture.length && !radiators.length) {
+                announce(
+                    "Копируются только мебель и радиаторы. Стены и проёмы не копируются: нарисуйте их инструментами.",
+                );
+                return null;
+            }
+            clipboardRef.current = { furniture, radiators };
+            setClipboardSize(furniture.length + radiators.length);
+            return (
+                `Скопировано: ${russianCount(furniture.length + radiators.length, ["объект", "объекта", "объектов"])}.` +
+                (skipped ? " Стены и проёмы не копируются." : "")
+            );
+        },
+        [announce, previews, scene.furniture, scene.radiators],
+    );
+
+    /** The group's bar is about to go: a keyboard user in it stays on the plan. */
+    const keepFocusOffSelectionBar = useCallback(() => {
+        if (document.activeElement?.closest("[data-plan-selection-bar]"))
+            boardRef.current?.focus({ preventScroll: true });
+    }, []);
+
+    const deleteGroup = useCallback(
+        (cut = false) => {
+            const group = groupSelectionRef.current;
+            if (!group) return;
+            const copied = cut ? copyGroup(group) : null;
+            if (cut && !copied) return;
+            // A cut takes only what it copied: walls and openings cannot be
+            // pasted back, so they stay on the plan, and in the group.
+            const result = planWithoutGroup(cut ? cuttablePart(group) : group);
+            if ("error" in result) {
+                announce(result.error);
+                return;
+            }
+            const left = cut ? structurePart(group) : EMPTY_PLAN_SELECTION;
+            const keptStructure = planSelectionSize(left) > 0;
+            if (!keptStructure) keepFocusOffSelectionBar();
+            commitScene(result.scene);
+            setGroupSelection(keptStructure ? left : null);
+            const pinnedNote = result.pinned
+                ? ` Закреплённые предметы остались: ${result.pinned}.`
+                : "";
+            const wallsNote = result.withWalls
+                ? ` Вместе со стенами ушли проёмы: ${result.withWalls}.`
+                : "";
+            announce(
+                cut
+                    ? `${copied} Вырезано. Ctrl+V — вставить, Ctrl+Z — вернуть.${pinnedNote}${keptStructure ? " Стены и проёмы остались на плане и выделены." : ""}`
+                    : `Удалено: ${russianCount(result.removed, ["объект", "объекта", "объектов"])}.${wallsNote}${pinnedNote} Отменить — Ctrl+Z.`,
+            );
+        },
+        [announce, commitScene, copyGroup, keepFocusOffSelectionBar, planWithoutGroup],
+    );
+
+    /** World coordinates of a screen point on the board. */
+    const clientToWorld = useCallback((clientX: number, clientY: number): Point | null => {
+        const board = boardRef.current;
+        if (!board) return null;
+        const bounds = board.getBoundingClientRect();
+        if (!bounds.width || !bounds.height) return null;
+        const camera = viewBoxRef.current;
+        const rendered = getRenderedViewBounds(bounds, camera);
+        return {
+            x: camera.x + ((clientX - rendered.left) / rendered.width) * camera.width,
+            y: camera.y + ((clientY - rendered.top) / rendered.height) * camera.height,
+        };
+    }, []);
+
+    /** Ctrl+V: one piece on the furniture step goes into the hand as before; a group follows the pointer. */
+    const startPaste = useCallback(() => {
+        const clipboard = clipboardRef.current;
+        // The result step shows the plan read-only.
+        if (!clipboard || activeToolGroup === "result") return;
+        if (
+            clipboard.furniture.length === 1 &&
+            !clipboard.radiators.length &&
+            activeToolGroup === "furniture" &&
+            furnitureHandRef.current
+        ) {
+            keepFocusOffSelectionBar();
+            setGroupSelection(null);
+            furnitureHandRef.current.takeCopy(clipboard.furniture[0]);
+            return;
+        }
+        keepFocusOffSelectionBar();
+        furnitureHandRef.current?.letGo();
+        setGroupSelection(null);
+        setPasteGhost({ clipboard, at: cursorPoint });
+        announce(
+            byPointer(
+                "Копия в руке: укажите место на плане. Радиаторы едут вдоль своей стены. Esc — отмена.",
+                "Копия в руке: коснитесь места на плане.",
+            ),
+        );
+    }, [activeToolGroup, announce, cursorPoint, keepFocusOffSelectionBar]);
+
+    const cancelPaste = useCallback(() => {
+        setPasteGhost(null);
+        announce("Вставка отменена.");
+    }, [announce]);
+
+    /**
+     * Where the clipboard lands with its centre at `at`: furniture moved as a
+     * group on the 10 mm grid, radiators slid along their own wall by as much
+     * as the group moved along it. Each piece is checked as a single one is.
+     */
+    const pastePlacement = useCallback(
+        (clipboard: PlanClipboard, at: Point) => {
+            const boxes = [
+                ...clipboard.furniture.map((item) => {
+                    const { width, depth } = furnitureGeometry(item);
+                    return { x: item.x, y: item.y, width, height: depth };
+                }),
+                ...clipboard.radiators.flatMap(({ radiator, origin }) => {
+                    const owner = previews.find(
+                        (candidate) =>
+                            candidate.origin.x === origin.x && candidate.origin.y === origin.y,
+                    );
+                    if (!owner) return [];
+                    const body = getRadiatorBody(radiator, owner.room);
+                    return [
+                        {
+                            x: body.x + origin.x,
+                            y: body.y + origin.y,
+                            width: body.width,
+                            height: body.depth,
+                        },
+                    ];
+                }),
+            ];
+            const bounds = boundsOfBoxes(boxes);
+            const centre = bounds
+                ? { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+                : at;
+            const dx = Math.round((at.x - centre.x) / 10) * 10;
+            const dy = Math.round((at.y - centre.y) / 10) * 10;
+            const existing = scene.furniture ?? [];
+            const rooms: FurnitureRoom[] = renderedRoomRegions.map((region) => ({
+                name: region.name,
+                kind: region.kind,
+                rects: region.clearRects.map((rect) => ({
+                    left: region.origin.x + rect.left,
+                    right: region.origin.x + rect.right,
+                    top: region.origin.y + rect.top,
+                    bottom: region.origin.y + rect.bottom,
+                })),
+            }));
+            const pieces: DrawFurniture[] = [];
+            let problem: string | null = null;
+            clipboard.furniture.forEach((item, index) => {
+                const piece: DrawFurniture = {
+                    ...item,
+                    id: `furniture-paste-${index}`,
+                    x: item.x + dx,
+                    y: item.y + dy,
+                    locked: false,
+                };
+                const room = rooms.find((candidate) => furnitureBelongsToRoom(piece, candidate));
+                const reason = room
+                    ? furnitureError(
+                          piece,
+                          [...existing, ...pieces],
+                          scene.segments,
+                          renderedWallThickness,
+                          furnitureDoorObstacles,
+                          room,
+                          furnitureRadiatorObstacles,
+                      )
+                    : "Предмет оказался вне комнат.";
+                if (reason && !problem)
+                    problem = `«${furnitureDefinition(item.definitionId)?.label ?? "Предмет"}»: ${reason}`;
+                pieces.push(piece);
+            });
+            const radiators: RadiatorObstacle[] = [];
+            const radiatorBodies: { x: number; y: number; width: number; height: number }[] = [];
+            clipboard.radiators.forEach(({ radiator, origin }) => {
+                const owner =
+                    previews.find(
+                        (candidate) =>
+                            radiator.drawingHostId &&
+                            candidate.wallIds?.[0] === radiator.drawingHostId,
+                    ) ??
+                    previews.find(
+                        (candidate) =>
+                            candidate.origin.x === origin.x && candidate.origin.y === origin.y,
+                    );
+                const segment = owner ? getRoomSegment(owner.room, radiator) : null;
+                if (!owner || !segment) {
+                    problem ??= "Стены радиатора больше нет на плане.";
+                    return;
+                }
+                const along =
+                    (dx * (segment.end.x - segment.start.x) +
+                        dy * (segment.end.y - segment.start.y)) /
+                    segment.length;
+                const moved: RadiatorObstacle = {
+                    ...radiator,
+                    id: nextRadiatorId([...(scene.radiators ?? []), ...radiators]),
+                    offset: clamp(
+                        Math.round((radiator.offset + along) / 10) * 10,
+                        0,
+                        Math.max(0, segment.length - radiator.width),
+                    ),
+                };
+                const others = radiators.filter(
+                    (item) =>
+                        (item.drawingHostId ?? "") === (radiator.drawingHostId ?? "") &&
+                        getRoomSegment(owner.room, item),
+                );
+                const roomProblem = validateRoomGeometry({
+                    ...owner.room,
+                    radiators: [...(owner.room.radiators ?? []), ...others, moved],
+                });
+                if (roomProblem) problem ??= `Радиатор: ${roomProblem}`;
+                radiators.push(moved);
+                const body = getRadiatorBody(moved, owner.room);
+                radiatorBodies.push({
+                    x: body.x + owner.origin.x,
+                    y: body.y + owner.origin.y,
+                    width: body.width,
+                    height: body.depth,
+                });
+            });
+            return { pieces, radiators, radiatorBodies, problem };
+        },
+        [
+            furnitureDoorObstacles,
+            furnitureRadiatorObstacles,
+            previews,
+            renderedRoomRegions,
+            renderedWallThickness,
+            scene.furniture,
+            scene.radiators,
+            scene.segments,
+        ],
+    );
+
+    const placePaste = useCallback(
+        (at: Point) => {
+            if (!pasteGhost) return;
+            const placement = pastePlacement(pasteGhost.clipboard, at);
+            if (placement.problem) {
+                announce(`Сюда не встанет. ${placement.problem}`);
+                return;
+            }
+            const pieces = placement.pieces.map((piece) => ({
+                ...piece,
+                id: `furniture-${crypto.randomUUID()}`,
+            }));
+            commitScene({
+                ...scene,
+                ...(pieces.length ? { furniture: [...(scene.furniture ?? []), ...pieces] } : {}),
+                ...(placement.radiators.length
+                    ? { radiators: [...(scene.radiators ?? []), ...placement.radiators] }
+                    : {}),
+            });
+            setPasteGhost(null);
+            // The copy stays chosen, ready to be deleted or copied again.
+            setGroupSelection({
+                ...EMPTY_PLAN_SELECTION,
+                furniture: pieces.map((piece) => piece.id),
+                radiators: placement.radiators.map((radiator) => radiator.id),
+            });
+            announce(
+                `Вставлено: ${russianCount(pieces.length + placement.radiators.length, ["объект", "объекта", "объектов"])}. Отменить — Ctrl+Z.`,
+            );
+        },
+        [announce, commitScene, pasteGhost, pastePlacement, scene],
+    );
+
     const handleBoardPointerDown = useCallback(
         (event: React.PointerEvent<SVGSVGElement>) => {
+            followAlt(event.altKey);
             if (
                 !event.isPrimary ||
                 (event.pointerType === "mouse" &&
@@ -6614,10 +8104,15 @@ const DrawRoom: React.FC = () => {
             }
             if (tool === "select" || spacePan || event.button === 1) {
                 if (tool === "select" && event.button === 0 && !spacePan) {
-                    setSelectedContourWallEdge(null);
-                    setSelectedSegmentWallId(null);
-                    setSelectedOpening(null);
-                    setSelectedRadiatorId(null);
+                    // Shift keeps what is chosen: the frame adds to it.
+                    const additive = event.shiftKey;
+                    if (!additive) {
+                        setSelectedContourWallEdge(null);
+                        setSelectedSegmentWallId(null);
+                        setSelectedOpening(null);
+                        setSelectedRadiatorId(null);
+                        setGroupSelection(null);
+                    }
                     if (activeToolGroup === "rooms" || activeToolGroup === "furniture") {
                         const point = pointFromEvent(event, false);
                         const hit =
@@ -6634,6 +8129,30 @@ const DrawRoom: React.FC = () => {
                         // While furnishing, a click beside the plan keeps the room in hand.
                         if (hit || activeToolGroup === "rooms")
                             setSelectedRegionSignature(hit ? hit.signature : null);
+                    }
+                    // A mouse or a pen drags a selection frame over empty
+                    // canvas; a finger keeps panning, as on any phone map.
+                    // Space, the middle button and two fingers pan too.
+                    // The result step shows the plan read-only: no frame there.
+                    const start =
+                        event.pointerType !== "touch" &&
+                        activeToolGroup !== "result" &&
+                        pointFromEvent(event, false);
+                    if (start) {
+                        setPlanNotice(null);
+                        marqueeRef.current = {
+                            pointerId: event.pointerId,
+                            start,
+                            client: { x: event.clientX, y: event.clientY },
+                            additive,
+                            moved: false,
+                        };
+                        try {
+                            event.currentTarget.setPointerCapture(event.pointerId);
+                        } catch {
+                            // Pointer capture is a progressive enhancement only.
+                        }
+                        return;
                     }
                 }
                 startPan(event);
@@ -6662,6 +8181,7 @@ const DrawRoom: React.FC = () => {
             addRadiator,
             beginWallDrawing,
             clickNextWallPoint,
+            followAlt,
             pointFromEvent,
             renderedRoomRegions,
             spacePan,
@@ -6904,7 +8424,8 @@ const DrawRoom: React.FC = () => {
         contourWallDragRef.current = null;
         setActiveContourWallGrab(null);
         sceneForInteractionRef.current = cloneScene(drag.startScene);
-        setHistory((current) => ({ ...current, present: cloneScene(drag.startScene) }));
+        const start = cloneScene(drag.startScene);
+        setHistory((current) => previewHistory(current, start));
         setSelectedContourWallEdge(drag.selectionBefore.contourEdge);
         setSelectedSegmentWallId(drag.selectionBefore.segmentWallId);
         if (capturedPointerRef.current !== null) {
@@ -6935,20 +8456,20 @@ const DrawRoom: React.FC = () => {
                 }
                 if (!contourDrag.changed) {
                     sceneForInteractionRef.current = cloneScene(contourDrag.startScene);
-                    setHistory((current) => ({
-                        ...current,
-                        present: cloneScene(contourDrag.startScene),
-                    }));
+                    const start = cloneScene(contourDrag.startScene);
+                    setHistory((current) => previewHistory(current, start));
                     setSelectedContourWallEdge(contourDrag.selectionBefore.contourEdge);
                     setSelectedSegmentWallId(contourDrag.selectionBefore.segmentWallId);
                     setNotice("Стена осталась на прежнем месте.");
                     return;
                 }
-                setHistory((current) => ({
-                    past: [...current.past, cloneScene(contourDrag.startScene)].slice(-MAX_HISTORY),
-                    present: cloneScene(current.present),
-                    future: [],
-                }));
+                // The drag drew straight into the present; record it as one
+                // step from where the wall started.
+                const start = cloneScene(contourDrag.startScene);
+                const at = Date.now();
+                setHistory((current) =>
+                    commitHistory(previewHistory(current, start), current.present, { at }),
+                );
                 setNotice(
                     contourDrag.grab === "middle"
                         ? "Стена перемещена целиком. Проёмы и стыки сохранены."
@@ -6984,13 +8505,24 @@ const DrawRoom: React.FC = () => {
                                 ),
                             });
                         } else {
+                            const before = item as WindowOpening;
+                            const moved: WindowOpening = { ...before, offset: candidate.offset };
                             commitScene({
                                 ...scene,
                                 windows: scene.windows.map((window) =>
-                                    window.id === item.id
-                                        ? { ...window, offset: candidate.offset }
-                                        : window,
+                                    window.id === item.id ? moved : window,
                                 ),
+                                // Its radiator slides along under it.
+                                ...(scene.radiators
+                                    ? {
+                                          radiators: followWindowRadiators(
+                                              scene.radiators,
+                                              before,
+                                              moved,
+                                              drawingBuildingOf(previews),
+                                          ),
+                                      }
+                                    : {}),
                             });
                         }
                         setNotice(
@@ -7000,6 +8532,19 @@ const DrawRoom: React.FC = () => {
                 } else if (candidate?.message) {
                     setNotice(candidate.message);
                 }
+                return;
+            }
+            const marquee = marqueeRef.current;
+            if (marquee) {
+                marqueeRef.current = null;
+                setMarqueeRect(null);
+                try {
+                    event.currentTarget.releasePointerCapture(marquee.pointerId);
+                } catch {
+                    // Capture may already have been released by the browser.
+                }
+                const end = marquee.moved ? pointFromEvent(event, false) : null;
+                if (end) finishMarquee(marqueeFromPoints(marquee.start, end), marquee.additive);
                 return;
             }
             if (panningRef.current) {
@@ -7041,6 +8586,9 @@ const DrawRoom: React.FC = () => {
             commitScene,
             commitWallSegmentFromDrag,
             openingDragPreview,
+            finishMarquee,
+            pointFromEvent,
+            previews,
             rememberWallChainStep,
             scene,
             sceneSnapMm,
@@ -7057,6 +8605,7 @@ const DrawRoom: React.FC = () => {
         wallDrawingRef.current = false;
         wallDrawingAnchorRef.current = null;
         setWallDrawingAnchorPoint(null);
+        setWallAlignGuide(null);
         setWallDrawingAnchorAttachment(null);
         setHoverPoint(null);
         setNotice("Незавершённый сегмент отменён.");
@@ -7080,6 +8629,7 @@ const DrawRoom: React.FC = () => {
 
     const handleBoardPointerCancel = useCallback(() => {
         stopPan();
+        cancelMarquee();
         stopWallDrawing();
         cancelContourWallDrag();
         // A door or window moves only on release; a cancelled drag leaves it put.
@@ -7096,17 +8646,89 @@ const DrawRoom: React.FC = () => {
                 capturedPointerRef.current = null;
             }
         }
-    }, [cancelContourWallDrag, stopPan, stopWallDrawing]);
+    }, [cancelContourWallDrag, cancelMarquee, stopPan, stopWallDrawing]);
+
+    // One object chosen on its own replaces the frame's group.
+    useEffect(() => {
+        if (
+            selectedOpening ||
+            selectedRadiatorId ||
+            selectedContourWallEdge !== null ||
+            selectedSegmentWallId !== null
+        )
+            setGroupSelection(null);
+    }, [selectedContourWallEdge, selectedOpening, selectedRadiatorId, selectedSegmentWallId]);
+    // A drawing tool or another step lets go of the group and of a paste.
+    useEffect(() => {
+        setGroupSelection(null);
+        setPasteGhost(null);
+        setPlanNotice(null);
+    }, [activeToolGroup]);
+    useEffect(() => {
+        if (tool !== "select") {
+            setGroupSelection(null);
+            setPasteGhost(null);
+        }
+    }, [tool]);
+    // Undo, redo or an edit elsewhere: the group keeps only what the plan still has.
+    useEffect(() => {
+        setDimensionEdit(null);
+        setGroupSelection((current) => {
+            if (!current) return current;
+            const has = (ids: string[], present: { id: string }[]) =>
+                ids.filter((id) => present.some((item) => item.id === id));
+            const next: PlanSelection = {
+                furniture: has(current.furniture, scene.furniture ?? []),
+                doors: has(current.doors, scene.doors),
+                windows: has(current.windows, scene.windows),
+                radiators: has(current.radiators, scene.radiators ?? []),
+                segments: has(current.segments, scene.segments),
+            };
+            const size = planSelectionSize(next);
+            if (!size) return null;
+            return size === planSelectionSize(current) ? current : next;
+        });
+    }, [scene]);
+
+    // A group being pasted follows the pointer over everything on the plan,
+    // walls and pieces included, and a click or a tap puts it down there.
+    useEffect(() => {
+        const board = boardRef.current;
+        if (!board || !pasteGhost) return;
+        const move = (event: PointerEvent) => {
+            if (event.buttons) return;
+            const at = clientToWorld(event.clientX, event.clientY);
+            if (!at) return;
+            event.stopPropagation();
+            setPasteGhost((current) => (current ? { ...current, at } : current));
+        };
+        const down = (event: PointerEvent) => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            const at = clientToWorld(event.clientX, event.clientY);
+            if (!at) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setPasteGhost((current) => (current ? { ...current, at } : current));
+            placePaste(at);
+        };
+        board.addEventListener("pointermove", move, true);
+        board.addEventListener("pointerdown", down, true);
+        return () => {
+            board.removeEventListener("pointermove", move, true);
+            board.removeEventListener("pointerdown", down, true);
+        };
+    }, [clientToWorld, pasteGhost, placePaste]);
 
     useEffect(() => {
         const stopActiveDrawing = () => {
             stopPan();
+            cancelMarquee();
             stopWallDrawing();
             cancelContourWallDrag();
         };
         window.addEventListener("blur", stopActiveDrawing);
         return () => window.removeEventListener("blur", stopActiveDrawing);
-    }, [cancelContourWallDrag, stopPan, stopWallDrawing]);
+    }, [cancelContourWallDrag, cancelMarquee, stopPan, stopWallDrawing]);
 
     useEffect(() => {
         return () => {
@@ -7137,37 +8759,86 @@ const DrawRoom: React.FC = () => {
         [],
     );
 
-    const undo = useCallback(() => {
-        setHistory((current) => {
-            const previous = current.past[current.past.length - 1];
-            if (!previous) return current;
-            return {
-                past: current.past.slice(0, -1),
-                present: cloneScene(previous),
-                future: [cloneScene(current.present), ...current.future],
-            };
-        });
-        // A wall is selected by its place in the contour, which the restored
-        // drawing may not have or may give to another wall.
-        setSelectedContourWallEdge(null);
-        setSelectedSegmentWallId(null);
-        setNotice("Последнее действие отменено.");
-    }, []);
+    /** A wall, an opening, a wall being drawn or a piece of furniture is under the pointer. */
+    const planGestureInProgress = useCallback(
+        () =>
+            Boolean(
+                contourWallDragRef.current ||
+                    openingDragRef.current ||
+                    marqueeRef.current ||
+                    (wallDrawingRef.current && !wallChainRef.current) ||
+                    furnitureHandRef.current?.dragging(),
+            ),
+        [],
+    );
 
-    const redo = useCallback(() => {
-        setHistory((current) => {
-            const next = current.future[0];
-            if (!next) return current;
-            return {
-                past: [...current.past, cloneScene(current.present)],
-                present: cloneScene(next),
-                future: current.future.slice(1),
-            };
-        });
-        setSelectedContourWallEdge(null);
-        setSelectedSegmentWallId(null);
-        setNotice("Действие возвращено.");
-    }, []);
+    const stepThroughHistory = useCallback(
+        (direction: "undo" | "redo") => {
+            // A drag writes into the present and records its step on release;
+            // undo in between would pop a step the release then pushes back.
+            if (planGestureInProgress()) {
+                setNotice("Сначала отпустите то, что перетаскиваете.");
+                return;
+            }
+            // The buttons and the keys alike: a piece held for placing goes
+            // back first, as Esc would put it, and only the next press undoes.
+            if (furnitureHandRef.current?.dropHeldPiece()) return;
+            // A wall chain continues from the end of the wall it just drew;
+            // once that wall is undone, there is nothing to continue from.
+            if (wallChainRef.current) endWallChain("Рисование стены закончено.");
+            const restored =
+                direction === "undo" ? history.past[history.past.length - 1] : history.future[0];
+            if (!restored) {
+                setNotice(direction === "undo" ? "Отменять больше нечего." : "Возвращать нечего.");
+                return;
+            }
+            keepPlanFieldFocus();
+            setHistory((current) => {
+                const moved = direction === "undo" ? undoHistory(current) : redoHistory(current);
+                return moved === current
+                    ? current
+                    : { ...moved, present: cloneScene(moved.present) };
+            });
+            setHistoryRevision((revision) => revision + 1);
+            // What pointed into the old plan lets go of anything the restored
+            // plan no longer has, so nothing stale stays highlighted; what
+            // still exists stays selected, and its card shows the restored values.
+            setSelectedOpening((selected) =>
+                selected &&
+                (selected.kind === "door" ? restored.doors : restored.windows).some(
+                    (item) => item.id === selected.id,
+                )
+                    ? selected
+                    : null,
+            );
+            setSelectedRadiatorId((id) =>
+                id && (restored.radiators ?? []).some((item) => item.id === id) ? id : null,
+            );
+            setSelectedSegmentWallId((id) =>
+                id && getDrawWallRun(restored.segments, id) ? id : null,
+            );
+            const contour = selectedContourWall ? getRoomPreviews(restored)[0]?.contour : undefined;
+            setSelectedContourWallEdge(
+                contour
+                    ? contourEdgeCarrying(
+                          contour,
+                          restored.segments,
+                          new Set(selectedWallSegments.map((segment) => segment.id)),
+                      )
+                    : null,
+            );
+            // The pressed «Вариант N» described the plan before the step.
+            setAutoLayoutApplied(null);
+            furnitureHandRef.current?.forgetTransient();
+            setNotice(
+                direction === "undo" ? "Последнее действие отменено." : "Действие возвращено.",
+            );
+        },
+        [endWallChain, history, planGestureInProgress, selectedContourWall, selectedWallSegments],
+    );
+
+    const undo = useCallback(() => stepThroughHistory("undo"), [stepThroughHistory]);
+    const redo = useCallback(() => stepThroughHistory("redo"), [stepThroughHistory]);
 
     const clearScene = useCallback(() => {
         if (
@@ -7178,7 +8849,7 @@ const DrawRoom: React.FC = () => {
         )
             return;
         if (!window.confirm("Очистить контур, проёмы и всю мебель?")) return;
-        commitScene(EMPTY_SCENE);
+        commitScene(keepBrief(EMPTY_SCENE, sceneForInteractionRef.current));
         // A remembered wall number would otherwise select a wall of the next room drawn.
         setSelectedContourWallEdge(null);
         setSelectedSegmentWallId(null);
@@ -7295,7 +8966,12 @@ const DrawRoom: React.FC = () => {
                 return;
             }
             const current = sceneForInteractionRef.current;
-            const templateRoom = createRectTemplateRoom(width, depth, current.wallThickness);
+            const templateRoom = createRectTemplateRoom(
+                width,
+                depth,
+                current.wallThickness,
+                getSceneSnapMm(current),
+            );
             const template = roomToDrawingScene(templateRoom);
             if (!template) {
                 setTemplateError("Не удалось построить комнату с такими размерами.");
@@ -7304,7 +8980,7 @@ const DrawRoom: React.FC = () => {
             const hadDrawing = current.segments.length > 0;
             setMeasuring(false);
             stopWallDrawing();
-            commitScene(bindLegacyOpenings(cloneScene(template)));
+            commitScene(keepBrief(bindLegacyOpenings(cloneScene(template)), current));
             setSelectedOpening(null);
             setSelectedContourWallEdge(null);
             setSelectedSegmentWallId(null);
@@ -7314,7 +8990,9 @@ const DrawRoom: React.FC = () => {
             setTemplateError("");
             fitAfterSceneChangeRef.current = true;
             setNotice(
-                `Комната ${formatMeters(templateRoom.width)} × ${formatMeters(templateRoom.depth)} построена с дверью и окном — передвиньте их на свои места.` +
+                `Комната ${formatMeters(templateRoom.width)} × ${formatMeters(templateRoom.depth)} построена с дверью и окном` +
+                    (templateRoom.radiators?.length ? ", под окном — радиатор" : "") +
+                    ". Передвиньте их на свои места." +
                     (hadDrawing ? " Прежний чертёж вернёт кнопка «Отменить»." : ""),
             );
         },
@@ -7329,7 +9007,9 @@ const DrawRoom: React.FC = () => {
             return;
         }
         stopWallDrawing();
-        commitScene(bindLegacyOpenings(cloneScene(converted)));
+        commitScene(
+            keepBrief(bindLegacyOpenings(cloneScene(converted)), sceneForInteractionRef.current),
+        );
         setSelectedOpening(null);
         setSelectedContourWallEdge(null);
         setSelectedSegmentWallId(null);
@@ -7382,29 +9062,36 @@ const DrawRoom: React.FC = () => {
             boardRef.current?.removeAttribute("data-camera-moving");
             flushSync(() => setViewBox({ ...viewBoxRef.current }));
         }
-        sceneForInteractionRef.current = cloneScene(EMPTY_SCENE);
+        // The blank sheet keeps the family's answers, as «Очистить» and a
+        // template do: the walls go, the people stay. The dialog says so.
+        const blank = keepBrief(EMPTY_SCENE, sceneForInteractionRef.current);
+        sceneForInteractionRef.current = cloneScene(blank);
         setSelectedContourWallEdge(null);
         setSelectedSegmentWallId(null);
         setSelectedOpening(null);
         // The notice below invites drawing, so the blank sheet starts with walls.
         setTool("wall");
         setActiveToolGroup("walls");
-        setHistory({ past: [], present: EMPTY_SCENE, future: [] });
+        setHistory({ past: [], present: blank, future: [] });
         setHoverPoint(null);
         setCursorPoint(null);
         const nextViewBox = clampViewBox(fitViewBox, fitViewBox);
         viewBoxRef.current = nextViewBox;
         setViewBox(nextViewBox);
         setResetConfirmationOpen(false);
-        try {
-            getProjectStorage()?.removeItem(DRAW_ROOM_EDITOR_SESSION_STORAGE_KEY);
-        } catch {
-            // Ignore unavailable local storage; the visual reset still succeeded.
+        // With answers kept, the autosave writes the blank sheet and them.
+        if (!blank.brief) {
+            try {
+                getProjectStorage()?.removeItem(DRAW_ROOM_EDITOR_SESSION_STORAGE_KEY);
+            } catch {
+                // Ignore unavailable local storage; the visual reset still succeeded.
+            }
         }
+        const kept = blank.brief ? " Ответы о семье сохранены." : "";
         setNotice(
             byPointer(
-                "Чистый лист восстановлен. Кликните и наберите длину в мм или зажмите левую кнопку и ведите по сетке.",
-                "Чистый лист восстановлен. Ведите пальцем по сетке, чтобы нарисовать стену.",
+                `Чистый лист восстановлен.${kept} Кликните и наберите длину в мм или зажмите левую кнопку и ведите по сетке.`,
+                `Чистый лист восстановлен.${kept} Ведите пальцем по сетке, чтобы нарисовать стену.`,
             ),
         );
     }, [cancelContourWallDrag, fitViewBox, stopPan, stopWallDrawing]);
@@ -7428,9 +9115,14 @@ const DrawRoom: React.FC = () => {
         scene.furniture?.length,
     ]);
 
+    // Space presses a control reached with the keyboard, but pans after a click.
+    useEffect(() => trackFocusOrigin(), []);
+
     useEffect(() => {
         const handleKey = (event: KeyboardEvent) => {
             const target = event.target as HTMLElement | null;
+            // Delete, R, arrows or Ctrl+Z pressed in a dialog are the dialog's.
+            if (isBehindModal(target)) return;
             const isTyping = Boolean(
                 target?.closest(
                     'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]',
@@ -7441,7 +9133,72 @@ const DrawRoom: React.FC = () => {
                 openKeyboardEntry();
                 return;
             }
+            const historyKey = historyShortcut(event);
+            if (historyKey) {
+                // In the furniture search or another free-text field it stays text undo.
+                if (!takesPlanHistoryKeys(target)) return;
+                event.preventDefault();
+                if (historyKey === "redo") redo();
+                else undo();
+                return;
+            }
             if (isTyping) return;
+            const commandKey = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+            const bareKey = !event.ctrlKey && !event.metaKey && !event.altKey;
+            if (event.key === "Escape" && cancelMarquee()) {
+                event.preventDefault();
+                return;
+            }
+            if (pasteGhost && event.key === "Escape") {
+                event.preventDefault();
+                cancelPaste();
+                return;
+            }
+            // The frame's group: Delete, Ctrl+C, Ctrl+X and Esc act on all of it.
+            if (groupSelection && !keyboardEntryOpen) {
+                if ((event.key === "Delete" || event.key === "Backspace") && bareKey) {
+                    event.preventDefault();
+                    deleteGroup();
+                    return;
+                }
+                if (commandKey && isLetterKey(event, "c")) {
+                    event.preventDefault();
+                    const copied = copyGroup(groupSelection);
+                    if (copied) announce(`${copied} Ctrl+V — вставить.`);
+                    return;
+                }
+                if (commandKey && isLetterKey(event, "x")) {
+                    event.preventDefault();
+                    deleteGroup(true);
+                    return;
+                }
+                if (event.key === "Escape") {
+                    event.preventDefault();
+                    clearGroup();
+                    announce("Выделение снято.");
+                    return;
+                }
+            }
+            // A radiator chosen on its own copies too; Ctrl+V pastes it along its wall.
+            if (commandKey && isLetterKey(event, "c") && selectedRadiatorId && !selectedOpening) {
+                event.preventDefault();
+                const copied = copyGroup({
+                    ...EMPTY_PLAN_SELECTION,
+                    radiators: [selectedRadiatorId],
+                });
+                if (copied) announce(`${copied} Ctrl+V — вставить.`);
+                return;
+            }
+            if (
+                commandKey &&
+                isLetterKey(event, "v") &&
+                clipboardRef.current &&
+                !keyboardEntryOpen
+            ) {
+                event.preventDefault();
+                startPaste();
+                return;
+            }
             if (wallChainRef.current && tool === "wall") {
                 const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
                 if (plain && /^[0-9]$/.test(event.key)) {
@@ -7469,9 +9226,6 @@ const DrawRoom: React.FC = () => {
                     if (typedWallLength) setTypedWallLength("");
                     else endWallChain("Незавершённый сегмент отменён.");
                     return;
-                }
-                if (isUndoShortcut(event) || isRedoShortcut(event)) {
-                    endWallChain("Рисование стены закончено.");
                 }
             }
             if (
@@ -7512,8 +9266,12 @@ const DrawRoom: React.FC = () => {
                 deleteSelectedWall();
                 return;
             }
-            if (event.code === "Space") {
+            // Space pans the board, even right after a tool button was
+            // clicked. A button, link or plan object reached with Tab keeps
+            // its own Space instead: that is how a keyboard presses «Отменить».
+            if (event.code === "Space" && !pressesFocusedControl(target)) {
                 event.preventDefault();
+                spacePanKeyRef.current = true;
                 setSpacePan(true);
                 setNotice("Режим перемещения включен. Тяните поле мышью.");
                 return;
@@ -7540,20 +9298,15 @@ const DrawRoom: React.FC = () => {
                 setNotice("Незавершённый сегмент отменён.");
                 stopWallDrawing();
             }
-            if (isRedoShortcut(event)) {
-                event.preventDefault();
-                redo();
-            } else if (isUndoShortcut(event)) {
-                event.preventDefault();
-                undo();
-            }
         };
         window.addEventListener("keydown", handleKey);
         const handleKeyUp = (event: KeyboardEvent) => {
-            if (event.code === "Space") {
-                setSpacePan(false);
-                setNotice("Режим перемещения отключен.");
-            }
+            // A space typed into a room name or pressed on a button never
+            // started a pan; one that did ends it wherever the focus went.
+            if (event.code !== "Space" || !spacePanKeyRef.current) return;
+            spacePanKeyRef.current = false;
+            setSpacePan(false);
+            setNotice("Режим перемещения отключен.");
         };
         window.addEventListener("keyup", handleKeyUp);
         return () => {
@@ -7561,9 +9314,19 @@ const DrawRoom: React.FC = () => {
             window.removeEventListener("keyup", handleKeyUp);
         };
     }, [
+        announce,
         cancelContourWallDrag,
+        cancelMarquee,
+        cancelPaste,
+        clearGroup,
         commitTypedWall,
+        copyGroup,
+        deleteGroup,
         endWallChain,
+        groupSelection,
+        pasteGhost,
+        selectedRadiatorId,
+        startPaste,
         typedWallLength,
         deleteSelectedOpening,
         deleteSelectedRadiator,
@@ -7808,11 +9571,15 @@ const DrawRoom: React.FC = () => {
                     : [],
             generatedAt: new Date().toISOString(),
         });
-        const { buildFurnitureArt } = await import("./plan-sheet-art");
+        const { buildFurnitureArt, loadSheetFont } = await import("./plan-sheet-art");
+        // The GOST lettering is embedded into every sheet; without it (offline,
+        // blocked fetch) the sheets fall back to installed fonts.
+        const [furnitureArt, font] = await Promise.all([
+            buildFurnitureArt(specification.items),
+            loadSheetFont(),
+        ]);
         return {
-            sheets: buildPlanSheets(specification, {
-                furnitureArt: await buildFurnitureArt(specification.items),
-            }),
+            sheets: buildPlanSheets(specification, { furnitureArt, font }),
             filename: getPlanExportFilename(specification.generatedAt),
             items: specification.items.length,
         };
@@ -7894,7 +9661,6 @@ const DrawRoom: React.FC = () => {
     // «Авторасстановка»: the room's own pieces, solved in a worker for that room alone.
     const [autoLayoutSolving, setAutoLayoutSolving] = useState(false);
     const [autoLayoutStatus, setAutoLayoutStatus] = useState("");
-    const [autoLayoutApplied, setAutoLayoutApplied] = useState<number | null>(null);
     const [autoLayoutVariants, setAutoLayoutVariants] = useState<{
         signature: string;
         /** The pieces they were solved for; a piece added or removed makes them stale. */
@@ -8277,24 +10043,38 @@ const DrawRoom: React.FC = () => {
         },
         [autoLayoutTarget, commitScene, currentAutoLayoutVariants, scene],
     );
-    // «Обставить квартиру»: every room at once, as one step that «Отменить» takes back.
-    const [apartmentKeepFurnished, setApartmentKeepFurnished] = useState(true);
+    // The StilFanya logo furnishes the whole apartment from the test: up to
+    // three variants shown on the plan, saved only on «Выбрать», as one step
+    // that «Отменить» takes back.
     const [apartmentRunning, setApartmentRunning] = useState(false);
     const [apartmentProgress, setApartmentProgress] = useState<{
         done: number;
         total: number;
         roomName: string;
     } | null>(null);
-    const [apartmentOutcomes, setApartmentOutcomes] = useState<RoomOutcome[]>([]);
-    const [apartmentStatus, setApartmentStatus] = useState("");
     const apartmentAbort = useRef<AbortController | null>(null);
+    // State lags a click by a render: a second click must not start a second run.
+    const apartmentRunningRef = useRef(false);
     const [briefDialogOpen, setBriefDialogOpen] = useState(false);
+    const [furnishSession, setFurnishSession] = useState<FurnishSession | null>(null);
+    const [shortfallOpen, setShortfallOpen] = useState(false);
+    /** Bumped when focus should land on the variants bar. */
+    const [variantsFocus, setVariantsFocus] = useState(0);
+    /** Bumped when the furniture editor should open with its catalogue. */
+    const [catalogRequest, setCatalogRequest] = useState(0);
+    const furnishLogoRef = useRef<HTMLButtonElement>(null);
     useEffect(() => () => apartmentAbort.current?.abort(), []);
     const furnishWholeApartment = useCallback(
-        async (answers?: ApartmentBrief) => {
-            if (apartmentRunning) return;
+        async (request: {
+            brief?: ApartmentBrief;
+            /** «Сгенерировать ещё»: the plans shown so far, to look past. */
+            previous?: Map<string, RoomLayouts>;
+            leaveOut?: Map<string, PieceCount[]>;
+            mode: "new" | "more" | "recount";
+        }) => {
+            if (apartmentRunningRef.current) return;
             const before = sceneForInteractionRef.current;
-            const brief = answers ?? before.brief;
+            const brief = request.brief ?? before.brief;
             const rooms: ApartmentRoom[] = regionRooms.flatMap(({ region, room }) => {
                 const owner = previews.find((item) => regionPrefix(item) === region.buildingId);
                 return owner
@@ -8314,15 +10094,37 @@ const DrawRoom: React.FC = () => {
             });
             const controller = new AbortController();
             apartmentAbort.current = controller;
+            apartmentRunningRef.current = true;
             setApartmentRunning(true);
-            setApartmentOutcomes([]);
-            setApartmentStatus("");
+            setApartmentProgress(null);
+            setShortfallOpen(false);
+            // New answers start over; more variants keep the current one on show meanwhile.
+            if (request.mode === "new") setFurnishSession(null);
+            else setVariantsFocus((count) => count + 1);
+            const stopped = () => {
+                if (request.mode === "new") {
+                    setNotice("Расстановка прервана. План не изменился.");
+                    window.requestAnimationFrame(() => furnishLogoRef.current?.focus());
+                } else {
+                    setFurnishSession((session) =>
+                        session
+                            ? { ...session, message: "Прервано. Показаны прежние варианты." }
+                            : null,
+                    );
+                    // «Прервать» is gone with the progress: focus goes back to the variant on show.
+                    setVariantsFocus((count) => count + 1);
+                }
+            };
             try {
                 const result = await furnishApartment({
                     rooms,
                     furniture: before.furniture ?? [],
-                    keepFurnishedRooms: apartmentKeepFurnished,
+                    // The variants are only shown until one is chosen, so every
+                    // room may be arranged anew; pinned pieces stay where they are.
+                    keepFurnishedRooms: false,
                     brief,
+                    previous: request.previous,
+                    leaveOut: request.leaveOut,
                     signal: controller.signal,
                     onProgress: (done, total, roomName) =>
                         setApartmentProgress({ done, total, roomName }),
@@ -8363,59 +10165,109 @@ const DrawRoom: React.FC = () => {
                         }),
                 });
                 if (result.cancelled || controller.signal.aborted) {
-                    setApartmentStatus("Прервано. Мебель не изменилась.");
+                    stopped();
                     return;
                 }
                 const now = sceneForInteractionRef.current;
                 // By content, not reference: saving the brief copies an unchanged plan.
-                const planOf = (scene: Scene) =>
-                    JSON.stringify([
-                        scene.furniture ?? [],
-                        scene.segments,
-                        scene.doors,
-                        scene.windows,
-                        scene.radiators ?? [],
-                    ]);
-                if (planOf(now) !== planOf(before)) {
-                    setApartmentStatus(
-                        "Пока шёл расчёт, план изменился. Запустите расстановку ещё раз.",
+                if (furnishPlanKey(now) !== furnishPlanKey(before)) {
+                    setFurnishSession(null);
+                    setNotice(
+                        "Пока шёл расчёт, план изменился. Нажмите логотип Стильфаня ещё раз.",
                     );
                     return;
                 }
                 const furnished = result.rooms.filter((room) => room.status !== "skipped").length;
-                if (furnished > 0) commitScene({ ...now, furniture: result.furniture });
-                setApartmentOutcomes(result.rooms);
-                const summary = [
-                    furnished
-                        ? `Обставлено комнат: ${furnished} из ${result.rooms.length}. Отменить можно кнопкой «Отменить».`
-                        : "Ни одну комнату не удалось обставить.",
-                    ...result.notes,
-                ].join(" ");
-                setApartmentStatus(summary);
-                setNotice(summary);
                 trackGoal(furnished ? "layout_generated" : "layout_failed", {
                     source: "apartment",
                     rooms: result.rooms.length,
                     furnished,
+                    variants: result.variants.length,
                 });
-            } catch (error) {
-                setApartmentStatus(
-                    controller.signal.aborted
-                        ? "Прервано. Мебель не изменилась."
-                        : error instanceof Error
-                          ? error.message
-                          : "Не удалось выполнить расчёт.",
+                if (request.mode === "more" && result.nothingNew) {
+                    const message =
+                        "Других вариантов не нашлось: показаны все, что помещаются. Выберите один из них, измените ответы или отметьте, без чего можно обойтись.";
+                    setFurnishSession((session) =>
+                        session ? { ...session, layouts: result.layouts, message } : null,
+                    );
+                    setNotice(message);
+                    setVariantsFocus((focus) => focus + 1);
+                    return;
+                }
+                const skipped = result.rooms
+                    .filter((room) => room.status === "skipped")
+                    .map((room) => `${room.name}: ${room.message}`);
+                if (!result.variants.length) {
+                    setFurnishSession(null);
+                    setNotice(
+                        ["Ни одну комнату не удалось обставить.", ...skipped, ...result.notes].join(
+                            " ",
+                        ),
+                    );
+                    // The bar closes with nothing to show: the logo keeps the keyboard's place.
+                    window.requestAnimationFrame(() => furnishLogoRef.current?.focus());
+                    return;
+                }
+                const count = result.variants.length;
+                setFurnishSession({
+                    planKey: furnishPlanKey(now),
+                    brief,
+                    variants: result.variants,
+                    active: 0,
+                    rooms: result.rooms,
+                    notes: result.notes,
+                    layouts: result.layouts,
+                    leaveOut: request.leaveOut ?? new Map(),
+                    message: [
+                        furnished < result.rooms.length
+                            ? `Обставлено комнат: ${furnished} из ${result.rooms.length}.`
+                            : "",
+                        ...skipped,
+                        ...result.notes,
+                    ]
+                        .filter(Boolean)
+                        .join(" "),
+                });
+                setVariantsFocus((focus) => focus + 1);
+                // After a recount it comes back only for a piece still missing: a smaller
+                // bed alone cannot be given up, and the person has just made their choice.
+                if (
+                    request.mode === "new"
+                        ? result.rooms.some(hasShortfall)
+                        : request.mode === "recount" &&
+                          result.rooms.some(
+                              (room) =>
+                                  hasShortfall(room) &&
+                                  (room.unplaced.length > 0 ||
+                                      room.changes.some((change) => change.kind === "left-out")),
+                          )
+                )
+                    setShortfallOpen(true);
+                setNotice(
+                    `${request.mode === "more" ? "Новые варианты" : "Готово"}: ${count} ${
+                        count === 1 ? "вариант" : "варианта"
+                    }. Посмотрите и нажмите «Выбрать» — до этого план не меняется.`,
                 );
+            } catch (error) {
+                if (controller.signal.aborted) stopped();
+                else {
+                    const message =
+                        error instanceof Error ? error.message : "Не удалось выполнить расчёт.";
+                    setNotice(message);
+                    setFurnishSession((session) => (session ? { ...session, message } : null));
+                    // The progress and its «Прервать» are gone: focus stays on something real.
+                    if (request.mode === "new")
+                        window.requestAnimationFrame(() => furnishLogoRef.current?.focus());
+                    else setVariantsFocus((count) => count + 1);
+                }
             } finally {
                 apartmentAbort.current = null;
+                apartmentRunningRef.current = false;
                 setApartmentRunning(false);
                 setApartmentProgress(null);
             }
         },
         [
-            apartmentKeepFurnished,
-            apartmentRunning,
-            commitScene,
             furnitureDoorObstacles,
             furnitureRadiatorObstacles,
             previews,
@@ -8424,6 +10276,62 @@ const DrawRoom: React.FC = () => {
             requestSolver,
         ],
     );
+    // A variant on show belongs to the plan it was made for: any edit, undo
+    // included, closes it, so nothing stale can be chosen.
+    const furnishCurrentPlanKey = useMemo(() => furnishPlanKey(scene), [scene]);
+    useEffect(() => {
+        if (!furnishSession || furnishSession.planKey === furnishCurrentPlanKey) return;
+        setFurnishSession(null);
+        setShortfallOpen(false);
+        setNotice("План изменился — варианты расстановки закрыты.");
+    }, [furnishCurrentPlanKey, furnishSession]);
+    /**
+     * Esc, «Отмена» or «Прервать»: the plan stays exactly as it was. Focus goes
+     * back to the logo, unless the person is already on their way elsewhere.
+     */
+    const cancelFurnishing = useCallback((refocus = true) => {
+        const running = apartmentRunningRef.current;
+        apartmentAbort.current?.abort();
+        setFurnishSession(null);
+        setShortfallOpen(false);
+        setNotice(
+            running
+                ? "Расстановка прервана. План не изменился."
+                : "Варианты закрыты. План не изменился.",
+        );
+        if (refocus) window.requestAnimationFrame(() => furnishLogoRef.current?.focus());
+    }, []);
+    useEffect(() => {
+        if (!furnishSession && !apartmentRunning) return;
+        // Ahead of the planner's own keys: Esc closes the variants, and Ctrl+Z
+        // would otherwise undo a plan hidden under the preview.
+        const onKey = (event: KeyboardEvent) => {
+            const target = event.target as HTMLElement | null;
+            if (target?.closest("dialog")) return;
+            const history = historyShortcut(event);
+            if (event.key !== "Escape" && !history) return;
+            if (history && !takesPlanHistoryKeys(target)) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            cancelFurnishing();
+        };
+        window.addEventListener("keydown", onKey, true);
+        return () => window.removeEventListener("keydown", onKey, true);
+    }, [apartmentRunning, cancelFurnishing, furnishSession]);
+    /** Variants on show or being made: the plan under them is not to be undone. */
+    const furnishingOnShow = Boolean(furnishSession || apartmentRunning);
+    const furnishPreview = furnishSession?.variants[furnishSession.active]?.furniture ?? null;
+    // On a phone the variants sheet docks over the lower canvas, like the
+    // catalogue: the tool sheet steps aside and the plan is framed above it.
+    const furnishSessionOpen = Boolean(furnishSession);
+    useEffect(() => {
+        if (!furnishSessionOpen || !toolSheetOverlaysCanvas) return;
+        setToolSheetCollapsed(true);
+        const frame = window.requestAnimationFrame(() => fitDrawingToView());
+        return () => window.cancelAnimationFrame(frame);
+        // Framed once when the variants arrive, not again while the person pans.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [furnishSessionOpen, toolSheetOverlaysCanvas]);
     // Opening the contour again takes away the rooms and the furniture step.
     const activeStepLost =
         (activeToolGroup === "rooms" && renderedRoomRegions.length === 0) ||
@@ -8446,6 +10354,9 @@ const DrawRoom: React.FC = () => {
               ? Boolean(preview)
               : true;
     const selectStep = (group: ToolGroup) => {
+        // «Итог» lists the saved plan: a variant still on show would contradict it.
+        if (group === "result" && (furnishSession || apartmentRunningRef.current))
+            cancelFurnishing(false);
         if (group === "walls" || group === "openings") {
             toggleToolGroup(group);
             return;
@@ -8459,6 +10370,68 @@ const DrawRoom: React.FC = () => {
         setActiveToolGroup(group);
         setToolSheetCollapsed(false);
     };
+    /** The furniture editing mode, which has no tab of its own any more. */
+    const openFurnitureEditor = (withCatalogue: boolean) => {
+        selectStep("furniture");
+        if (withCatalogue) setCatalogRequest((count) => count + 1);
+    };
+    /** «Выбрать» and «Редактировать»: the variant on show becomes the plan, as one step. */
+    const chooseFurnishVariant = (edit: boolean) => {
+        const session = furnishSession;
+        const variant = session?.variants[session.active];
+        if (!session || !variant) return;
+        setFurnishSession(null);
+        setShortfallOpen(false);
+        commitScene({ ...sceneForInteractionRef.current, furniture: variant.furniture });
+        setNotice(
+            edit
+                ? byPointer(
+                      `Вариант ${session.active + 1} на плане. Перетащите предмет, чтобы передвинуть, или добавьте мебель из каталога.`,
+                      `Вариант ${session.active + 1} на плане. Коснитесь предмета, чтобы передвинуть, или добавьте мебель из каталога.`,
+                  )
+                : `Вариант ${session.active + 1} на плане. Вернуть как было — кнопкой «Отменить».`,
+        );
+        if (edit) openFurnitureEditor(true);
+        else window.requestAnimationFrame(() => furnishLogoRef.current?.focus());
+    };
+    /** The logo: the test first if it was never answered, then the variants. */
+    const startFurnishing = () => {
+        if (!preview || apartmentRunningRef.current) return;
+        if (furnishSession) {
+            setVariantsFocus((count) => count + 1);
+            return;
+        }
+        const brief = sceneForInteractionRef.current.brief;
+        if (!brief) {
+            setBriefDialogOpen(true);
+            return;
+        }
+        void furnishWholeApartment({ brief, mode: "new" });
+    };
+    // The test page sends the family's answers here once: they join the plan,
+    // and a drawn room is furnished from them straight away.
+    const handledFurnishLink = useRef(false);
+    useEffect(() => {
+        if (!router.isReady || !editorSessionReady || handledFurnishLink.current) return;
+        if (router.query.step !== "furnish") return;
+        // Before anything else: StrictMode or a re-render must not take the answers twice.
+        handledFurnishLink.current = true;
+        const pending = takePendingBrief();
+        const query = { ...router.query };
+        delete query.step;
+        void router.replace({ pathname: router.pathname, query }, undefined, { shallow: true });
+        const current = sceneForInteractionRef.current;
+        if (pending) commitScene({ ...current, brief: pending });
+        const brief = pending ?? current.brief;
+        if (!preview) {
+            setNotice(
+                "Нарисуйте комнату — затем нажмите логотип Стильфаня, и мы расставим мебель по вашим ответам.",
+            );
+            return;
+        }
+        if (brief) void furnishWholeApartment({ brief, mode: "new" });
+        else setBriefDialogOpen(true);
+    }, [commitScene, editorSessionReady, furnishWholeApartment, preview, router]);
     const isToolSheetOpen = (group: ToolGroup) =>
         activeToolGroup === group && !(toolSheetOverlaysCanvas && toolSheetCollapsed);
     const toggleToolGroup = (group: ToolGroup) => {
@@ -8476,13 +10449,47 @@ const DrawRoom: React.FC = () => {
         setActiveToolGroup(group);
         setToolSheetCollapsed(false);
     };
+    // «Помощь» opens the lesson on whatever is in front of the person: the
+    // variants count as furnishing, whichever tab is lit behind them.
+    const currentTutorialTopic =
+        furnishSession || apartmentRunning
+            ? "furnish"
+            : tutorialTopicForStep(activeToolGroup) ?? "walls";
+    const dismissTutorialHintHere = () => {
+        dismissTutorialHint();
+        setTutorialHintShown(false);
+    };
+    // A phone sees one or two tabs of the scrolling row, now that each has
+    // its «?». When the step changes under the person (the room template
+    // jumps to «Двери и окна», the logo to the variants), the row brings that
+    // step and its «?» into view, or the lit tab would sit off screen.
+    const stepTabsRef = useRef<HTMLElement>(null);
+    useEffect(() => {
+        const nav = stepTabsRef.current;
+        if (!nav || nav.scrollWidth <= nav.clientWidth) return;
+        const tab =
+            nav.querySelector<HTMLElement>('[data-active="true"]') ??
+            nav.querySelector<HTMLElement>('[aria-current="step"]');
+        if (!tab) return;
+        const help = tab.nextElementSibling ?? tab;
+        const row = nav.getBoundingClientRect();
+        const start = tab.getBoundingClientRect().left;
+        const end = help.getBoundingClientRect().right;
+        if (start < row.left) nav.scrollLeft -= row.left - start;
+        else if (end > row.right) nav.scrollLeft += Math.min(end - row.right, start - row.left);
+    }, [activeToolGroup, apartmentRunning, furnishSession]);
     const visibleNotice = measuring
         ? byPointer(
               "Линейка: укажите две точки на плане. Esc — закрыть.",
               "Линейка: укажите две точки на плане.",
           )
-        : activeToolGroup === "furniture"
-          ? "Выберите мебель на плане. Потяните, чтобы переместить."
+        : // A variant on show cannot be edited: the furnishing notice speaks then.
+          activeToolGroup === "furniture" && !furnishSession && !apartmentRunning
+          ? planNotice ??
+            byPointer(
+                "Выберите мебель на плане. Потяните, чтобы переместить, или обведите рамкой несколько предметов.",
+                "Выберите мебель на плане. Потяните, чтобы переместить.",
+            )
           : ghost
             ? wallDrawingAnchorAttachment === "endpoint"
                 ? "От конца стены"
@@ -8504,6 +10511,430 @@ const DrawRoom: React.FC = () => {
             text.scrollHeight > text.clientHeight + 1 || text.scrollWidth > text.clientWidth + 1,
         );
     }, [canvasSize.width, noticeExpanded, visibleNotice]);
+    // The frame's group as it shows on the plan, and the box around it.
+    const groupMarks = useMemo(() => {
+        if (!groupSelection) return null;
+        const furniture = (scene.furniture ?? [])
+            .filter((item) => groupSelection.furniture.includes(item.id))
+            .map((item) => {
+                const { width, depth } = furnitureGeometry(item);
+                return { key: item.id, x: item.x, y: item.y, width, height: depth };
+            });
+        const radiators = previews.flatMap((owner) =>
+            (owner.room.radiators ?? [])
+                .filter((radiator) => groupSelection.radiators.includes(radiator.id))
+                .map((radiator) => {
+                    const body = getRadiatorBody(radiator, owner.room);
+                    return {
+                        key: radiator.id,
+                        x: body.x + owner.origin.x,
+                        y: body.y + owner.origin.y,
+                        width: body.width,
+                        height: body.depth,
+                    };
+                }),
+        );
+        const openings = renderedOpenings
+            .filter((opening) =>
+                (opening.kind === "door" ? groupSelection.doors : groupSelection.windows).includes(
+                    opening.item.id,
+                ),
+            )
+            .map((opening) => ({
+                key: `${opening.kind}:${opening.item.id}`,
+                ...openingLine(
+                    opening.segment,
+                    opening.origin,
+                    opening.item.offset,
+                    opening.item.width,
+                ),
+            }));
+        const walls = scene.segments
+            .filter((segment) => groupSelection.segments.includes(segment.id))
+            .map((segment) => ({
+                key: segment.id,
+                start: segment.start,
+                end: segment.end,
+                thickness: segment.thickness ?? renderedWallThickness,
+            }));
+        const lineBox = (start: Point, end: Point, half: number) => ({
+            x: Math.min(start.x, end.x) - half,
+            y: Math.min(start.y, end.y) - half,
+            width: Math.abs(end.x - start.x) + half * 2,
+            height: Math.abs(end.y - start.y) + half * 2,
+        });
+        const bounds = boundsOfBoxes([
+            ...furniture,
+            ...radiators,
+            ...openings.map((opening) =>
+                lineBox(opening.start, opening.end, renderedWallThickness),
+            ),
+            ...walls.map((wall) => lineBox(wall.start, wall.end, wall.thickness / 2)),
+        ]);
+        return {
+            furniture,
+            radiators,
+            openings,
+            walls,
+            bounds,
+            count: planSelectionSize(groupSelection),
+            copyable: furniture.length + radiators.length,
+        };
+    }, [groupSelection, previews, renderedOpenings, renderedWallThickness, scene]);
+    const groupFurnitureIds = useMemo(
+        () => new Set(groupSelection?.furniture ?? []),
+        [groupSelection],
+    );
+    const pasteView = useMemo(
+        () => (pasteGhost?.at ? pastePlacement(pasteGhost.clipboard, pasteGhost.at) : null),
+        [pasteGhost, pastePlacement],
+    );
+    // The opening a magnet caught, with the guide drawn across its wall.
+    const openingGuide = useMemo(() => {
+        const source = openingDragPreview ?? openingPreview;
+        if (!source?.guide || !source.valid) return null;
+        const { segment, origin, guide } = source;
+        const direction = {
+            x: (segment.end.x - segment.start.x) / segment.length,
+            y: (segment.end.y - segment.start.y) / segment.length,
+        };
+        const at = {
+            x: origin.x + segment.start.x + direction.x * guide.along,
+            y: origin.y + segment.start.y + direction.y * guide.along,
+        };
+        const inward = segment.inwardNormal;
+        const outside = renderedWallThickness + millimetersPerPixel * 16;
+        const inside = millimetersPerPixel * 22;
+        return {
+            kind: guide.kind,
+            start: { x: at.x - inward.x * outside, y: at.y - inward.y * outside },
+            end: { x: at.x + inward.x * inside, y: at.y + inward.y * inside },
+        };
+    }, [millimetersPerPixel, openingDragPreview, openingPreview, renderedWallThickness]);
+    // Every dimension number a click can change, with what the change does.
+    type DimensionTarget = {
+        key: string;
+        kind: "wall" | "contour" | "opening-offset" | "opening-width";
+        value: number;
+        /** Heads the inline field: «Длина верхней стены снаружи, мм». */
+        label: string;
+        /** Follows «Изменить» on the label: «длину верхней стены снаружи». */
+        name: string;
+        centre: Point;
+        width: number;
+        height: number;
+        vertical: boolean;
+        action:
+            | { type: "wall"; segmentId: string }
+            | { type: "contour"; edgeIndex: number }
+            | { type: "chain"; low: ChainStop | null; high: ChainStop | null };
+    };
+    const dimensionTargetsActive =
+        tool === "select" &&
+        !furnitureStep &&
+        !resultStep &&
+        !measuring &&
+        !pasteGhost &&
+        !ghost &&
+        !openingDragSelection &&
+        !activeContourWallGrab &&
+        layers.dimensions &&
+        showCommittedDimensions;
+    const touchTargetMm = millimetersPerPixel * (isTouchFirst() ? 44 : 0);
+    const resizeWallRun = (segmentId: string, shown: number, next: number): string | null => {
+        // The field closes whenever the plan changes, so this render's plan is current.
+        const current = scene;
+        const run = getDrawWallRun(current.segments, segmentId);
+        if (!run) return "Этой стены уже нет на плане.";
+        const runIds = new Set(run.segmentIds);
+        const joints = current.segments
+            .filter((segment) => !runIds.has(segment.id))
+            .flatMap((segment) => [segment.start, segment.end]);
+        const edge = freeRunEnd(run, joints);
+        const moved = resizeDrawWallRun(
+            current.segments,
+            segmentId,
+            edge,
+            resizedRunPoint(run, edge, shown, next),
+            1,
+        );
+        if (moved.status === "invalid") return moved.message;
+        const anchored = reanchorOpeningsAfterWallMove(current, moved.segments);
+        if ("error" in anchored) return anchored.error;
+        if (preview && !getRoomPreview(anchored.scene))
+            return "Изменение разорвало бы замкнутый контур.";
+        commitScene(anchored.scene);
+        if (selectedSegmentWallId && runIds.has(selectedSegmentWallId))
+            setSelectedSegmentWallId(
+                moved.segments.find((segment) => runIds.has(segment.id))?.id ?? null,
+            );
+        announce(
+            `Длина стены теперь ${next} мм. ${edge === "end" ? "Правый или нижний" : "Левый или верхний"} конец сдвинут, другой остался на месте.`,
+        );
+        return null;
+    };
+    const resizeContourSide = (edgeIndex: number, shown: number, next: number): string | null => {
+        // The field closes whenever the plan changes, so this render's plan is current.
+        const current = scene;
+        const room = getRoomPreview(current);
+        if (!room) return "Контур комнаты больше не замкнут.";
+        const resize = contourSideResize(room.contour, edgeIndex, shown, next);
+        if (!resize) return "Эту сторону комнаты не удалось найти.";
+        const moved = moveDrawWallContourSegment(
+            current.segments,
+            room.contour,
+            resize.movingEdgeIndex,
+            resize.point,
+            1,
+        );
+        if (moved.status === "invalid") return moved.message;
+        if (!getRoomPreview({ ...current, segments: moved.segments }))
+            return "После такого изменения не останется замкнутого контура.";
+        const anchored = reanchorOpeningsAfterWallMove(current, moved.segments);
+        if ("error" in anchored) return anchored.error;
+        commitScene(anchored.scene);
+        // Contour numbers can shift once a wall moves; nothing stale stays chosen.
+        setSelectedContourWallEdge(null);
+        announce(
+            `Сторона комнаты теперь ${next} мм: соседняя стена сдвинута, проёмы остались на ней.`,
+        );
+        return null;
+    };
+    const editChainPiece = (
+        low: ChainStop | null,
+        high: ChainStop | null,
+        shown: number,
+        next: number,
+    ): string | null => {
+        const edit = chainPieceEdit(low, high, shown, next);
+        if (!edit) return "Этот размер не относится к проёму.";
+        // The field closes whenever the plan changes, so this render's plan is current.
+        const current = scene;
+        const data = getOpeningData(current, getRoomPreviews(current), {
+            kind: edit.kind,
+            id: edit.id,
+        });
+        if (!data) return "Этого проёма уже нет на плане.";
+        const refusal =
+            edit.type === "width"
+                ? updateOpening(data, { width: edit.width }, undefined, true)
+                : updateOpening(
+                      data,
+                      { offset: data.item.offset + offsetShiftOnSegment(data.segment, edit.shift) },
+                      undefined,
+                      true,
+                  );
+        if (refusal) return refusal;
+        announce(
+            edit.type === "width"
+                ? `Ширина проёма теперь ${edit.width} мм.`
+                : `Проём сдвинут: до соседней точки теперь ${next} мм.`,
+        );
+        return null;
+    };
+    const dimensionTargets: DimensionTarget[] = [];
+    if (dimensionTargetsActive) {
+        const box = (dimension: {
+            label: Point;
+            labelWidth: number;
+            labelHeight: number;
+            vertical: boolean;
+        }) => ({
+            centre: dimension.label,
+            width: Math.max(dimension.labelWidth, touchTargetMm),
+            height: Math.max(dimension.labelHeight, touchTargetMm),
+            vertical: dimension.vertical,
+        });
+        // A plan shows one value on several labels (both side walls of a
+        // rectangle, a wall and a gap in its chain): each says what it measures.
+        const named = (measure: DimensionMeasure) => {
+            const names = dimensionMeasureNames(measure);
+            return { label: names.field, name: names.action };
+        };
+        const wallNames = named({ type: "wall" });
+        visiblePersistentWallDimensions.map(inView).forEach((dimension) => {
+            const shown = shownDimensionValue(dimension.labelValue);
+            if (!shown || dimension.dimensionKind === "thickness") return;
+            if (!dimension.id.startsWith("length")) return;
+            const raw = dimension.segmentId;
+            const segmentId = raw.startsWith("dimension:")
+                ? raw.slice("dimension:".length).split("+")[0]
+                : raw.replace(/-clear-(horizontal|vertical)$/, "");
+            dimensionTargets.push({
+                key: `persistent:${raw}:${dimension.id}`,
+                kind: "wall",
+                value: shown,
+                ...wallNames,
+                ...box(dimension),
+                action: { type: "wall", segmentId },
+            });
+        });
+        if (preview && displayedClosedRoomDimensions.length) {
+            openingChainDimensions.forEach((measured) => {
+                const dimension = inView(measured);
+                const shown = shownDimensionValue(dimension.labelValue);
+                if (!shown) return;
+                const side = dimensionWallSide(measured);
+                const chain = dimension.chain;
+                if (chain) {
+                    const edit = chainPieceEdit(chain.low, chain.high, shown, shown);
+                    if (!edit) return;
+                    dimensionTargets.push({
+                        key: `chain:${dimension.id}`,
+                        kind: edit.type === "width" ? "opening-width" : "opening-offset",
+                        value: shown,
+                        ...named(
+                            edit.type === "width"
+                                ? { type: "opening-width", opening: edit.kind, side }
+                                : {
+                                      type: "opening-gap",
+                                      from: chain.low?.kind ?? "corner",
+                                      to: chain.high?.kind ?? "corner",
+                                      side,
+                                      face: dimension.kind,
+                                  },
+                        ),
+                        ...box(dimension),
+                        action: { type: "chain", low: chain.low, high: chain.high },
+                    });
+                    return;
+                }
+                const contourSide = /^(outer|inner)-(\d+)$/.exec(dimension.id);
+                if (!contourSide) return;
+                const edgeIndex = Number(contourSide[2]);
+                dimensionTargets.push({
+                    key: `contour:${dimension.id}`,
+                    kind: "contour",
+                    value: shown,
+                    ...named({ type: "wall", side, face: dimension.kind }),
+                    ...box(dimension),
+                    action: { type: "contour", edgeIndex },
+                });
+            });
+        }
+        if (preview && closedBranchDimensions.length) {
+            const innerWallNames = named({ type: "inner-wall" });
+            closedBranchDimensions.map(inView).forEach((dimension) => {
+                const shown = shownDimensionValue(dimension.labelValue);
+                if (!shown) return;
+                dimensionTargets.push({
+                    key: `branch:${dimension.segmentId}`,
+                    kind: "wall",
+                    value: shown,
+                    ...innerWallNames,
+                    ...box(dimension),
+                    action: { type: "wall", segmentId: dimension.segmentId },
+                });
+            });
+        }
+    }
+    /** What a typed value does to the plan; runs from the field, never while drawing. */
+    const applyDimensionTarget = (target: DimensionTarget, next: number): string | null =>
+        target.action.type === "wall"
+            ? resizeWallRun(target.action.segmentId, target.value, next)
+            : target.action.type === "contour"
+              ? resizeContourSide(target.action.edgeIndex, target.value, next)
+              : editChainPiece(target.action.low, target.action.high, target.value, next);
+    const openDimensionEdit = (request: DimensionEditRequest) => {
+        setDimensionEditError("");
+        setDimensionEdit(request);
+    };
+    const dimensionInputRef = useRef<HTMLInputElement>(null);
+    /** Closes the field; the keyboard goes back to the label it came from, or to the plan. */
+    const closeDimensionEdit = useCallback(() => {
+        const key = dimensionEdit?.key;
+        const label = () =>
+            key
+                ? document.querySelector<SVGElement>(
+                      `[data-dimension-edit-key="${CSS.escape(key)}"]`,
+                  )
+                : null;
+        // Before the field goes: a dialog the edit opens (a narrow doorway)
+        // gives the focus back on closing to whatever held it when it opened.
+        (label() ?? boardRef.current)?.focus({ preventScroll: true });
+        setDimensionEdit(null);
+        setDimensionEditError("");
+        // The new plan may draw that label anew, or not at all (a gap closed to 0).
+        requestAnimationFrame(() => {
+            const active = document.activeElement;
+            if (active && active !== document.body) return;
+            (label() ?? boardRef.current)?.focus({ preventScroll: true });
+        });
+    }, [dimensionEdit]);
+    const submitDimensionEdit = (event: React.FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!dimensionEdit) return;
+        const text = String(new FormData(event.currentTarget).get("value") ?? "");
+        const value = parseDimensionInput(text, dimensionEdit.minimum ?? 1);
+        if (value === null) {
+            setDimensionEditError(
+                (dimensionEdit.minimum ?? 1) === 0
+                    ? "Введите расстояние в миллиметрах: 0 или больше."
+                    : "Введите размер в миллиметрах, больше нуля.",
+            );
+            return;
+        }
+        if (value === dimensionEdit.value) {
+            closeDimensionEdit();
+            return;
+        }
+        const refusal = dimensionEdit.apply(value);
+        if (refusal) {
+            setDimensionEditError(refusal);
+            return;
+        }
+        // The plan changed, which closes the field; the focus returns to the label.
+        closeDimensionEdit();
+    };
+    // Where the floating group bar and the size field sit over the canvas.
+    const [overlayAnchors, setOverlayAnchors] = useState<{
+        bar: { x: number; y: number; width: number } | null;
+        editor: { x: number; y: number; width: number; height: number } | null;
+    }>({ bar: null, editor: null });
+    const groupBounds = groupMarks?.bounds ?? null;
+    useEffect(() => {
+        const board = boardRef.current;
+        const shell = board?.parentElement;
+        const place = (point: Point) => {
+            if (!board || !shell) return null;
+            const bounds = board.getBoundingClientRect();
+            const shellBox = shell.getBoundingClientRect();
+            if (!bounds.width || !bounds.height) return null;
+            const camera = viewBoxRef.current;
+            const rendered = getRenderedViewBounds(bounds, camera);
+            return {
+                x:
+                    rendered.left -
+                    shellBox.left +
+                    ((point.x - camera.x) / camera.width) * rendered.width,
+                y:
+                    rendered.top -
+                    shellBox.top +
+                    ((point.y - camera.y) / camera.height) * rendered.height,
+                width: shellBox.width,
+                height: shellBox.height,
+            };
+        };
+        setOverlayAnchors({
+            bar: groupBounds
+                ? place({ x: groupBounds.x + groupBounds.width / 2, y: groupBounds.y })
+                : null,
+            editor: dimensionEdit ? place(dimensionEdit.at) : null,
+        });
+    }, [canvasSize, dimensionEdit, groupBounds, viewBox]);
+    const dimensionEditorPlaced = overlayAnchors.editor
+        ? dimensionEditorPlacement(overlayAnchors.editor, overlayAnchors.editor)
+        : null;
+    // The field takes the keyboard once it stands over its label.
+    const dimensionEditKey = dimensionEdit?.key ?? null;
+    const editorPlaced = overlayAnchors.editor !== null;
+    useEffect(() => {
+        if (!dimensionEditKey || !editorPlaced) return;
+        const input = dimensionInputRef.current;
+        input?.focus({ preventScroll: true });
+        input?.select();
+    }, [dimensionEditKey, editorPlaced]);
+
     const openWallComponents = useMemo(
         () =>
             getConnectedWallComponents(scene.segments).map((segments, index) => ({
@@ -8517,7 +10948,7 @@ const DrawRoom: React.FC = () => {
     return (
         <>
             <Head>
-                <title>Планировщик квартиры · StyleFinder</title>
+                <title>{`Планировщик квартиры · ${BRAND_NAME}`}</title>
                 <meta
                     name="description"
                     content="Нарисуйте квартиру, расставьте мебель по комнатам и получите план с проверкой проходов."
@@ -8527,6 +10958,7 @@ const DrawRoom: React.FC = () => {
             <main
                 className={styles.editor}
                 data-draw-room-editor="true"
+                data-draw-room-tutorial-topic={tutorialTopic ?? undefined}
                 data-show-dimensions={layers.dimensions}
                 data-show-rooms={layers.rooms}
                 data-show-furniture={layers.furniture}
@@ -8545,12 +10977,10 @@ const DrawRoom: React.FC = () => {
                         <Link
                             href="/"
                             className={styles.brand}
-                            aria-label="StyleFinder — на главную"
+                            aria-label={`${BRAND_NAME} — на главную`}
                         >
-                            <span className={styles.brandMark} aria-hidden="true">
-                                S
-                            </span>
-                            <span>StyleFinder</span>
+                            <BrandLogo className={styles.brandMark} layout="symbol" />
+                            <span>{BRAND_NAME}</span>
                         </Link>
                         <span className={styles.crumb}>
                             Планировщик <b>/</b> Квартира
@@ -8558,21 +10988,26 @@ const DrawRoom: React.FC = () => {
                         <h1>Планировщик квартиры</h1>
                     </div>
                     <div className={styles.topTools} aria-label="Действия чертежа">
+                        {/* While variants are on show (or being made) the buttons
+                            close them, as Ctrl+Z does: undoing the plan under the
+                            preview took the family's answers away unseen. */}
                         <button
                             type="button"
-                            onClick={undo}
-                            disabled={history.past.length === 0}
+                            className={styles.historyButton}
+                            onClick={furnishingOnShow ? () => cancelFurnishing() : undo}
+                            disabled={!furnishingOnShow && !canUndo(history)}
                             aria-label="Отменить"
-                            title="Отменить"
+                            title={furnishingOnShow ? "Отменить: закрыть варианты" : "Отменить"}
                         >
                             <ToolIcon name="undo" />
                         </button>
                         <button
                             type="button"
-                            onClick={redo}
-                            disabled={history.future.length === 0}
+                            className={styles.historyButton}
+                            onClick={furnishingOnShow ? () => cancelFurnishing() : redo}
+                            disabled={!furnishingOnShow && !canRedo(history)}
                             aria-label="Вернуть"
-                            title="Вернуть"
+                            title={furnishingOnShow ? "Вернуть: закрыть варианты" : "Вернуть"}
                         >
                             <ToolIcon name="redo" />
                         </button>
@@ -8630,6 +11065,38 @@ const DrawRoom: React.FC = () => {
                         </button>
                         <button
                             type="button"
+                            className={styles.snapButton}
+                            data-draw-room-snap="true"
+                            aria-label="Привязки"
+                            aria-pressed={snapEnabled}
+                            title={
+                                snapEnabled
+                                    ? "Привязки включены: стены, проёмы и мебель липнут к соседям. Alt при переносе — без них."
+                                    : "Привязки выключены: только сетка 10 мм. Alt при переносе — с ними."
+                            }
+                            onClick={() => {
+                                changeSnapEnabled(!snapEnabled);
+                                setNotice(
+                                    snapEnabled
+                                        ? "Привязки выключены: объекты встают по сетке 10 мм."
+                                        : "Привязки включены: стены, проёмы и мебель липнут к соседям.",
+                                );
+                            }}
+                        >
+                            <svg
+                                viewBox="0 0 24 24"
+                                aria-hidden="true"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                            >
+                                <path d="M6 4v8a6 6 0 0 0 12 0V4" />
+                                <path d="M6 8h4M14 8h4" />
+                            </svg>
+                            <span>Привязки</span>
+                        </button>
+                        <button
+                            type="button"
                             className={styles.primary}
                             onClick={() => selectStep("result")}
                             disabled={!preview}
@@ -8661,39 +11128,133 @@ const DrawRoom: React.FC = () => {
                         setSelectedSegmentWallId(null);
                     }}
                     steps={
-                        <nav className={styles.stepTabs} aria-label="Шаги чертежа">
-                            {DRAW_STEPS.map((step, index) => (
-                                <button
-                                    key={step.group}
-                                    type="button"
-                                    className={styles.stepTab}
-                                    data-draw-room-step={step.group}
-                                    aria-current={
-                                        activeToolGroup === step.group ? "step" : undefined
-                                    }
-                                    aria-controls={step.controls}
-                                    aria-expanded={
-                                        step.controls ? isToolSheetOpen(step.group) : undefined
-                                    }
-                                    disabled={!stepAvailable(step.group)}
-                                    title={
-                                        stepAvailable(step.group)
-                                            ? undefined
-                                            : step.group === "rooms"
-                                              ? "Помещения появятся, когда стены замкнут контур"
-                                              : "Сначала замкните стены"
-                                    }
-                                    onClick={() => selectStep(step.group)}
-                                >
-                                    <span aria-hidden="true">{index + 1}</span>
-                                    {step.label}
-                                </button>
+                        <nav
+                            ref={stepTabsRef}
+                            className={styles.stepTabs}
+                            aria-label="Шаги чертежа"
+                        >
+                            {DRAW_STEPS.map((step) => (
+                                <React.Fragment key={step.group}>
+                                    {step.group === "result" ? (
+                                        // Step 4: the logo arranges from the test; the pencil opens the catalogue.
+                                        <span
+                                            className={styles.furnishStep}
+                                            data-active={
+                                                activeToolGroup === "furniture" ||
+                                                Boolean(furnishSession) ||
+                                                apartmentRunning
+                                            }
+                                        >
+                                            <button
+                                                ref={furnishLogoRef}
+                                                type="button"
+                                                className={styles.furnishLogo}
+                                                data-furnish-logo="true"
+                                                aria-label="Стильфаня: расставить мебель по тесту"
+                                                aria-busy={apartmentRunning || undefined}
+                                                disabled={!stepAvailable("furniture")}
+                                                title={
+                                                    !stepAvailable("furniture")
+                                                        ? "Сначала замкните стены: мебель расставляется в готовой комнате"
+                                                        : scene.brief
+                                                          ? "Расставить мебель по ответам теста — три варианта на выбор"
+                                                          : "Пройти тест о семье и расставить мебель — три варианта на выбор"
+                                                }
+                                                onClick={startFurnishing}
+                                            >
+                                                <BrandLogo
+                                                    className={styles.furnishLogoMark}
+                                                    layout="symbol"
+                                                />
+                                                <span>Расставить</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className={styles.furnishManual}
+                                                data-furniture-manual="true"
+                                                aria-label="Мебель вручную"
+                                                aria-current={
+                                                    activeToolGroup === "furniture" &&
+                                                    !furnishSession
+                                                        ? "step"
+                                                        : undefined
+                                                }
+                                                disabled={!stepAvailable("furniture")}
+                                                title={
+                                                    stepAvailable("furniture")
+                                                        ? "Мебель вручную: каталог, перенос и поворот предметов"
+                                                        : "Сначала замкните стены"
+                                                }
+                                                onClick={() => {
+                                                    // Hand work starts from the plan as it is, not from a preview.
+                                                    if (furnishSession || apartmentRunning)
+                                                        cancelFurnishing(false);
+                                                    openFurnitureEditor(false);
+                                                }}
+                                            >
+                                                <svg
+                                                    viewBox="0 0 24 24"
+                                                    aria-hidden="true"
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    strokeWidth="1.8"
+                                                >
+                                                    <path d="M4 20h4L19 9l-4-4L4 16v4Z" />
+                                                    <path d="m13.5 6.5 4 4" />
+                                                </svg>
+                                            </button>
+                                        </span>
+                                    ) : null}
+                                    {step.group === "result" ? (
+                                        // Help is there before the step is: it explains why the step waits.
+                                        <TutorialButton
+                                            topic="furnish"
+                                            onOpen={requestTutorial}
+                                            className={styles.stepHelp}
+                                        />
+                                    ) : null}
+                                    <button
+                                        type="button"
+                                        className={styles.stepTab}
+                                        data-draw-room-step={step.group}
+                                        aria-current={
+                                            activeToolGroup === step.group ? "step" : undefined
+                                        }
+                                        aria-controls={step.controls}
+                                        aria-expanded={
+                                            step.controls ? isToolSheetOpen(step.group) : undefined
+                                        }
+                                        disabled={!stepAvailable(step.group)}
+                                        title={
+                                            stepAvailable(step.group)
+                                                ? undefined
+                                                : step.group === "rooms"
+                                                  ? "Помещения появятся, когда стены замкнут контур"
+                                                  : "Сначала замкните стены"
+                                        }
+                                        onClick={() => selectStep(step.group)}
+                                    >
+                                        <span aria-hidden="true">{step.number}</span>
+                                        {step.label}
+                                    </button>
+                                    <TutorialButton
+                                        topic={tutorialTopicForStep(step.group) ?? "walls"}
+                                        onOpen={requestTutorial}
+                                        className={styles.stepHelp}
+                                    />
+                                </React.Fragment>
                             ))}
                         </nav>
                     }
                     status={autosaveStatus}
+                    onHelp={() => requestTutorial(currentTutorialTopic)}
+                    helpTitle={`Обучение по вкладке «${tutorialTitle(currentTutorialTopic)}»`}
                     layers={layers}
                     onLayers={setLayers}
+                    snapEnabled={snapEnabled}
+                    onSnapEnabled={changeSnapEnabled}
+                    furnitureDistances={showAllFurnitureDistances}
+                    onFurnitureDistances={setShowAllFurnitureDistances}
                     onLoad={(loaded) => {
                         setMeasuring(false);
                         commitScene(bindLegacyOpenings(cloneScene(loaded)));
@@ -8713,6 +11274,7 @@ const DrawRoom: React.FC = () => {
                     open={narrowDoorNoticeOpen}
                     title={`Проём ${NARROW_DOOR_OPENING_MM} мм или меньше`}
                     onCancel={() => setNarrowDoorNoticeOpen(false)}
+                    isolateKeys
                     actions={
                         <button
                             data-variant="primary"
@@ -8730,6 +11292,7 @@ const DrawRoom: React.FC = () => {
                     open={roomDesignNoticeOpen}
                     title={ROOM_DESIGN_UNAVAILABLE_TITLE}
                     onCancel={() => setRoomDesignNoticeOpen(false)}
+                    isolateKeys
                     actions={
                         <button
                             data-variant="primary"
@@ -8752,8 +11315,33 @@ const DrawRoom: React.FC = () => {
                     onCancel={() => setBriefDialogOpen(false)}
                     onSubmit={(brief) => {
                         setBriefDialogOpen(false);
+                        // The answers are saved with the plan, then the variants are made from them.
                         commitScene({ ...sceneForInteractionRef.current, brief });
-                        void furnishWholeApartment(brief);
+                        void furnishWholeApartment({ brief, mode: "new" });
+                    }}
+                />
+                <ShortfallDialog
+                    open={shortfallOpen && Boolean(furnishSession) && !apartmentRunning}
+                    rooms={shownRooms(furnishSession)}
+                    notes={furnishSession?.notes ?? []}
+                    onClose={() => {
+                        setShortfallOpen(false);
+                        // Back to the variant on show, not to wherever focus was before.
+                        setVariantsFocus((count) => count + 1);
+                    }}
+                    onRecount={(leaveOut) => {
+                        setShortfallOpen(false);
+                        if (!furnishSession) return;
+                        // Given up before stays given up: the new choice adds to it.
+                        const merged = new Map(furnishSession.leaveOut);
+                        leaveOut.forEach((pieces, signature) =>
+                            merged.set(signature, [...(merged.get(signature) ?? []), ...pieces]),
+                        );
+                        void furnishWholeApartment({
+                            brief: furnishSession.brief,
+                            leaveOut: merged,
+                            mode: "recount",
+                        });
                     }}
                 />
                 <Dialog
@@ -8763,6 +11351,7 @@ const DrawRoom: React.FC = () => {
                         setTemplateOpen(false);
                         setTemplateError("");
                     }}
+                    isolateKeys
                     actions={
                         <>
                             <button data-variant="primary" form="draw-room-template" type="submit">
@@ -8791,6 +11380,13 @@ const DrawRoom: React.FC = () => {
                                 Размеры внутри комнаты, от стены до стены. Стены, двери и окна можно
                                 поправить после.
                             </p>
+                            <TutorialButton
+                                topic="measure"
+                                onOpen={requestTutorial}
+                                className={styles.templateHelp}
+                            >
+                                Как измерить стены
+                            </TutorialButton>
                             <label>
                                 Ширина, м
                                 <input
@@ -8826,6 +11422,17 @@ const DrawRoom: React.FC = () => {
                         </form>
                     ) : null}
                 </Dialog>
+                {/* One dialog for every «?»; opened over the room template it
+                    stacks on top and gives the focus back to its link. While
+                    closed it keeps the last topic, so closing never flashes
+                    another one. */}
+                <TutorialDialog
+                    open={isTutorialTopicId(tutorialTopic)}
+                    topic={isTutorialTopicId(tutorialTopic) ? tutorialTopic : currentTutorialTopic}
+                    initialStep={tutorialStep}
+                    onClose={() => setTutorialTopic(null)}
+                    onTopicChange={setTutorialTopic}
+                />
 
                 {resetConfirmationOpen && (
                     <div
@@ -8856,6 +11463,7 @@ const DrawRoom: React.FC = () => {
                                 <h2 id="draw-room-reset-title">Вернуться к исходнику?</h2>
                                 <p id="draw-room-reset-copy">
                                     Удалить стены, проёмы, мебель и историю действий?
+                                    {scene.brief && " Ответы о семье останутся."}
                                 </p>
                             </div>
                             <div className={styles.resetDialogActions}>
@@ -8918,6 +11526,22 @@ const DrawRoom: React.FC = () => {
                             ) : null}
                         </button>
                     </span>
+                    {tutorialHintShown && (
+                        // Points at the «?» and never opens anything by itself.
+                        <span className={styles.tutorialHint} data-tutorial-hint="true">
+                            <span>Впервые здесь? Короткое обучение по вкладке — кнопка «?»</span>
+                            <button
+                                type="button"
+                                aria-label="Скрыть подсказку об обучении"
+                                title="Скрыть подсказку"
+                                onClick={dismissTutorialHintHere}
+                            >
+                                <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                                    <path d="M6 6l8 8M14 6l-8 8" />
+                                </svg>
+                            </button>
+                        </span>
+                    )}
                     {newerPlannerRoom && (
                         <span
                             className={styles.plannerRoomOffer}
@@ -8978,7 +11602,7 @@ const DrawRoom: React.FC = () => {
                                         <ToolIcon name="select" />
                                         <span className={styles.toolCopy}>
                                             <b>Выбрать</b>
-                                            <small>Панорамирование и объект</small>
+                                            <small>Объект, рамка, размеры</small>
                                         </span>
                                     </button>
                                     <button
@@ -8996,6 +11620,28 @@ const DrawRoom: React.FC = () => {
                                                     ? "Внутренняя стена создаст перегородку"
                                                     : "Стройте внешний контур по сетке"}
                                             </small>
+                                        </span>
+                                    </button>
+                                    {/* A row like the tools, so the folded rail shows its «?». */}
+                                    <button
+                                        type="button"
+                                        className={`${styles.toolButton} ${styles.toolHelp}`}
+                                        aria-haspopup="dialog"
+                                        data-tutorial-button="measure"
+                                        onClick={() => requestTutorial("measure")}
+                                    >
+                                        <svg
+                                            viewBox="0 0 20 20"
+                                            aria-hidden="true"
+                                            focusable="false"
+                                        >
+                                            <circle cx="10" cy="10" r="8.25" />
+                                            <path d="M7.6 7.7a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.6" />
+                                            <circle cx="10" cy="14.6" r="0.9" />
+                                        </svg>
+                                        <span className={styles.toolCopy}>
+                                            <b>Как измерить стены</b>
+                                            <small>Рулетка, диагонали, проёмы</small>
                                         </span>
                                     </button>
                                 </div>
@@ -9463,6 +12109,21 @@ const DrawRoom: React.FC = () => {
                                             fillRule="evenodd"
                                             mask="url(#wall-opening-mask)"
                                         />
+                                        {nonBearingWallPieces.length > 0 && (
+                                            <g
+                                                data-draw-room-wall-types="true"
+                                                mask="url(#wall-opening-mask)"
+                                            >
+                                                {nonBearingWallPieces.map((piece) => (
+                                                    <polygon
+                                                        key={piece.id}
+                                                        className={styles.wallNonBearing}
+                                                        data-draw-room-wall-type="non-bearing"
+                                                        points={piece.points}
+                                                    />
+                                                ))}
+                                            </g>
+                                        )}
                                         {boundarySegments.map((segment) => (
                                             <g
                                                 key={segment.id}
@@ -9494,7 +12155,12 @@ const DrawRoom: React.FC = () => {
                                 </g>
                             )}
                             {previews.map((owner) =>
-                                (owner.room.radiators ?? []).map((radiator) => {
+                                (owner.room.radiators ?? []).map((stored) => {
+                                    // While its window is dragged the radiator
+                                    // already slides along, as it will on release.
+                                    const radiator = draggedWindowRadiator
+                                        ? draggedWindowRadiator(stored)
+                                        : stored;
                                     const body = getRadiatorBody(radiator, owner.room);
                                     const service = getRadiatorServiceObstacle(
                                         radiator,
@@ -9507,17 +12173,23 @@ const DrawRoom: React.FC = () => {
                                         height: rect.depth,
                                     });
                                     const selected = radiator.id === selectedRadiatorId;
-                                    const ribs = Math.max(
-                                        2,
-                                        Math.round(Math.max(body.width, body.depth) / 120),
-                                    );
-                                    const alongX = body.width >= body.depth;
+                                    const select = () => {
+                                        setSelectedOpening(null);
+                                        setSelectedContourWallEdge(null);
+                                        setSelectedSegmentWallId(null);
+                                        setSelectedRadiatorId(radiator.id);
+                                    };
+                                    // A plain red rectangle, as on the exported
+                                    // plan: the free air before it is only hinted.
                                     return (
                                         <g
                                             key={radiator.id}
                                             className={styles.radiator}
                                             data-draw-room-radiator={radiator.id}
                                             data-selected={selected}
+                                            role="button"
+                                            tabIndex={tool === "select" && !furnitureStep ? 0 : -1}
+                                            aria-label={`Радиатор, ${radiator.width} × ${radiator.depth} мм`}
                                             style={{
                                                 pointerEvents:
                                                     tool === "select" && !furnitureStep
@@ -9527,10 +12199,13 @@ const DrawRoom: React.FC = () => {
                                             onPointerDown={(event) => {
                                                 if (tool !== "select" || event.button !== 0) return;
                                                 event.stopPropagation();
-                                                setSelectedOpening(null);
-                                                setSelectedContourWallEdge(null);
-                                                setSelectedSegmentWallId(null);
-                                                setSelectedRadiatorId(radiator.id);
+                                                select();
+                                            }}
+                                            onKeyDown={(event) => {
+                                                if (event.key === "Enter" || event.key === " ") {
+                                                    event.preventDefault();
+                                                    select();
+                                                }
                                             }}
                                         >
                                             <rect
@@ -9538,27 +12213,6 @@ const DrawRoom: React.FC = () => {
                                                 {...at(service)}
                                             />
                                             <rect className={styles.radiatorBody} {...at(body)} />
-                                            {Array.from({ length: ribs - 1 }, (_, index) => {
-                                                const rect = at(body);
-                                                const t = (index + 1) / ribs;
-                                                return alongX ? (
-                                                    <line
-                                                        key={index}
-                                                        x1={rect.x + rect.width * t}
-                                                        x2={rect.x + rect.width * t}
-                                                        y1={rect.y}
-                                                        y2={rect.y + rect.height}
-                                                    />
-                                                ) : (
-                                                    <line
-                                                        key={index}
-                                                        x1={rect.x}
-                                                        x2={rect.x + rect.width}
-                                                        y1={rect.y + rect.height * t}
-                                                        y2={rect.y + rect.height * t}
-                                                    />
-                                                );
-                                            })}
                                         </g>
                                     );
                                 }),
@@ -9570,6 +12224,10 @@ const DrawRoom: React.FC = () => {
                                     className={styles.contourWallEditor}
                                     data-draw-room-wall-editor="true"
                                     aria-label="Перемещение стен"
+                                    // On «Мебель» the pieces are what a press takes: a wall's
+                                    // wide grab band would cover a sofa standing against it,
+                                    // and its size and gap labels.
+                                    style={furnitureStep ? { pointerEvents: "none" } : undefined}
                                 >
                                     {preview?.contour.map((start, edgeIndex) => {
                                         const end =
@@ -10172,6 +12830,7 @@ const DrawRoom: React.FC = () => {
                                     <polygon
                                         className={`${styles.wallStrip} ${styles.wallLive}`}
                                         data-draw-room-wall-live-preview="true"
+                                        data-wall-type={preview ? "non-bearing" : "bearing"}
                                         points={getWallStripPolygonFromPoints(
                                             ghost.start,
                                             ghost.end,
@@ -10363,6 +13022,8 @@ const DrawRoom: React.FC = () => {
                                 <g
                                     className={styles.wallCursor}
                                     data-draw-room-wall-cursor="true"
+                                    // On a closed plan a new wall is a partition: the cursor shows its light material.
+                                    data-wall-type={preview ? "non-bearing" : "bearing"}
                                     data-grid-cell-mm={renderedWallThickness}
                                     data-wall-thickness-mm={renderedWallThickness}
                                     aria-hidden="true"
@@ -10436,11 +13097,12 @@ const DrawRoom: React.FC = () => {
                                                         ),
                                                     )}
                                                 />
-                                                <line
-                                                    x1={line.start.x}
-                                                    y1={line.start.y}
-                                                    x2={line.end.x}
-                                                    y2={line.end.y}
+                                                <WindowSymbol
+                                                    start={line.start}
+                                                    end={line.end}
+                                                    inward={opening.segment.inwardNormal}
+                                                    thickness={renderedWallThickness}
+                                                    frameClassName={styles.windowFrame}
                                                 />
                                             </g>
                                         );
@@ -10458,10 +13120,6 @@ const DrawRoom: React.FC = () => {
                                     const hitDepth = hinged
                                         ? doorSweepDepth
                                         : Math.max(renderedWallThickness, millimetersPerPixel * 14);
-                                    const leafDepth =
-                                        doorKind === "swing-double"
-                                            ? doorSweepDepth / 2
-                                            : doorSweepDepth;
                                     const swingNormal =
                                         door.swingDirection === "outward"
                                             ? {
@@ -10469,26 +13127,6 @@ const DrawRoom: React.FC = () => {
                                                   y: -opening.segment.inwardNormal.y,
                                               }
                                             : opening.segment.inwardNormal;
-                                    const hingePoint = door.hinge === "end" ? line.end : line.start;
-                                    const leafEnd =
-                                        door.hinge === "end"
-                                            ? {
-                                                  x: line.end.x + swingNormal.x * leafDepth,
-                                                  y: line.end.y + swingNormal.y * leafDepth,
-                                              }
-                                            : {
-                                                  x: line.start.x + swingNormal.x * leafDepth,
-                                                  y: line.start.y + swingNormal.y * leafDepth,
-                                              };
-                                    const freePoint = door.hinge === "end" ? line.start : line.end;
-                                    const centrePoint = {
-                                        x: (line.start.x + line.end.x) / 2,
-                                        y: (line.start.y + line.end.y) / 2,
-                                    };
-                                    const secondLeafEnd = {
-                                        x: freePoint.x + swingNormal.x * leafDepth,
-                                        y: freePoint.y + swingNormal.y * leafDepth,
-                                    };
                                     return (
                                         <g
                                             key={door.id}
@@ -10536,43 +13174,15 @@ const DrawRoom: React.FC = () => {
                                                 y2={line.end.y}
                                             />
                                             {hinged ? (
-                                                doorKind === "swing-double" ? (
-                                                    <>
-                                                        <line
-                                                            className={styles.doorLeaf}
-                                                            x1={line.start.x}
-                                                            y1={line.start.y}
-                                                            x2={leafEnd.x}
-                                                            y2={leafEnd.y}
-                                                        />
-                                                        <path
-                                                            d={`M ${leafEnd.x} ${leafEnd.y} Q ${centrePoint.x + swingNormal.x * leafDepth} ${centrePoint.y + swingNormal.y * leafDepth} ${centrePoint.x} ${centrePoint.y}`}
-                                                        />
-                                                        <line
-                                                            className={styles.doorLeaf}
-                                                            x1={line.end.x}
-                                                            y1={line.end.y}
-                                                            x2={secondLeafEnd.x}
-                                                            y2={secondLeafEnd.y}
-                                                        />
-                                                        <path
-                                                            d={`M ${secondLeafEnd.x} ${secondLeafEnd.y} Q ${centrePoint.x + swingNormal.x * leafDepth} ${centrePoint.y + swingNormal.y * leafDepth} ${centrePoint.x} ${centrePoint.y}`}
-                                                        />
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <line
-                                                            className={styles.doorLeaf}
-                                                            x1={hingePoint.x}
-                                                            y1={hingePoint.y}
-                                                            x2={leafEnd.x}
-                                                            y2={leafEnd.y}
-                                                        />
-                                                        <path
-                                                            d={`M ${leafEnd.x} ${leafEnd.y} Q ${freePoint.x + swingNormal.x * leafDepth} ${freePoint.y + swingNormal.y * leafDepth} ${freePoint.x} ${freePoint.y}`}
-                                                        />
-                                                    </>
-                                                )
+                                                <DoorSwingSymbol
+                                                    start={line.start}
+                                                    end={line.end}
+                                                    normal={swingNormal}
+                                                    depth={doorSweepDepth}
+                                                    doorKind={doorKind}
+                                                    hinge={door.hinge}
+                                                    leafClassName={styles.doorLeaf}
+                                                />
                                             ) : (
                                                 <SlidingDoorSymbol
                                                     start={line.start}
@@ -10649,6 +13259,7 @@ const DrawRoom: React.FC = () => {
                                 <g
                                     className={`${styles.openingGhost} ${openingPreview.valid ? styles.openingValid : styles.openingInvalid}`}
                                     data-draw-room-opening-preview={openingPreview.kind}
+                                    data-draw-room-opening-offset={openingPreview.offset}
                                     aria-hidden="true"
                                 >
                                     {(() => {
@@ -10658,38 +13269,33 @@ const DrawRoom: React.FC = () => {
                                             openingPreview.offset,
                                             openingPreview.width,
                                         );
-                                        const label = {
-                                            x: (line.start.x + line.end.x) / 2,
-                                            y: (line.start.y + line.end.y) / 2,
-                                        };
                                         if (openingPreview.kind === "window") {
+                                            const radiator = openingPreview.radiatorBody;
                                             return (
                                                 <>
-                                                    <line
-                                                        className={styles.windowPreviewLine}
-                                                        x1={line.start.x}
-                                                        y1={line.start.y}
-                                                        x2={line.end.x}
-                                                        y2={line.end.y}
+                                                    <WindowSymbol
+                                                        start={line.start}
+                                                        end={line.end}
+                                                        inward={openingPreview.segment.inwardNormal}
+                                                        thickness={renderedWallThickness}
+                                                        bandClassName={styles.windowPreviewLine}
+                                                        frameClassName={styles.windowPreviewFrame}
                                                     />
-                                                    <path
-                                                        className={styles.windowPreviewMullion}
-                                                        d={`M ${label.x} ${label.y - annotationMillimetersPerPixel * 11} V ${label.y + annotationMillimetersPerPixel * 11}`}
-                                                    />
+                                                    {radiator && (
+                                                        <rect
+                                                            className={styles.radiatorPreview}
+                                                            data-draw-room-radiator-preview="true"
+                                                            x={radiator.x}
+                                                            y={radiator.y}
+                                                            width={radiator.width}
+                                                            height={radiator.height}
+                                                        />
+                                                    )}
                                                 </>
                                             );
                                         }
                                         const doorKind = openingPreview.doorKind ?? "room";
                                         const hinged = isHingedDoor({ doorKind });
-                                        const depth = openingPreview.width;
-                                        const leafEnd = {
-                                            x:
-                                                line.start.x +
-                                                openingPreview.segment.inwardNormal.x * depth,
-                                            y:
-                                                line.start.y +
-                                                openingPreview.segment.inwardNormal.y * depth,
-                                        };
                                         return (
                                             <>
                                                 <line
@@ -10700,56 +13306,18 @@ const DrawRoom: React.FC = () => {
                                                     y2={line.end.y}
                                                 />
                                                 {hinged ? (
-                                                    <>
-                                                        <circle
-                                                            className={styles.doorPreviewHinge}
-                                                            cx={line.start.x}
-                                                            cy={line.start.y}
-                                                            r={millimetersPerPixel * 4}
-                                                        />
-                                                        <line
-                                                            className={styles.doorPreviewLeaf}
-                                                            x1={line.start.x}
-                                                            y1={line.start.y}
-                                                            x2={leafEnd.x}
-                                                            y2={leafEnd.y}
-                                                        />
-                                                        <path
-                                                            className={styles.doorPreviewArc}
-                                                            d={`M ${leafEnd.x} ${leafEnd.y} Q ${line.end.x + openingPreview.segment.inwardNormal.x * depth} ${line.end.y + openingPreview.segment.inwardNormal.y * depth} ${line.end.x} ${line.end.y}`}
-                                                        />
-                                                        {doorKind === "swing-double" && (
-                                                            <>
-                                                                <circle
-                                                                    className={
-                                                                        styles.doorPreviewHinge
-                                                                    }
-                                                                    cx={line.end.x}
-                                                                    cy={line.end.y}
-                                                                    r={millimetersPerPixel * 4}
-                                                                />
-                                                                <line
-                                                                    className={
-                                                                        styles.doorPreviewLeaf
-                                                                    }
-                                                                    x1={line.end.x}
-                                                                    y1={line.end.y}
-                                                                    x2={
-                                                                        line.end.x +
-                                                                        openingPreview.segment
-                                                                            .inwardNormal.x *
-                                                                            depth
-                                                                    }
-                                                                    y2={
-                                                                        line.end.y +
-                                                                        openingPreview.segment
-                                                                            .inwardNormal.y *
-                                                                            depth
-                                                                    }
-                                                                />
-                                                            </>
-                                                        )}
-                                                    </>
+                                                    <DoorSwingSymbol
+                                                        start={line.start}
+                                                        end={line.end}
+                                                        normal={openingPreview.segment.inwardNormal}
+                                                        depth={openingPreview.width}
+                                                        doorKind={doorKind}
+                                                        hinge="start"
+                                                        leafClassName={styles.doorPreviewLeaf}
+                                                        arcClassName={styles.doorPreviewArc}
+                                                        hingeClassName={styles.doorPreviewHinge}
+                                                        hingeRadius={millimetersPerPixel * 4}
+                                                    />
                                                 ) : (
                                                     <SlidingDoorSymbol
                                                         start={line.start}
@@ -11046,6 +13614,196 @@ const DrawRoom: React.FC = () => {
                                             />
                                         );
                                     })}
+                            {openingGuide && (
+                                <g
+                                    className={styles.snapGuide}
+                                    data-draw-room-opening-snap={openingGuide.kind}
+                                    aria-hidden="true"
+                                    pointerEvents="none"
+                                >
+                                    <line
+                                        x1={openingGuide.start.x}
+                                        y1={openingGuide.start.y}
+                                        x2={openingGuide.end.x}
+                                        y2={openingGuide.end.y}
+                                    />
+                                </g>
+                            )}
+                            {wallAlignGuide && ghost && (
+                                <g
+                                    className={styles.snapGuide}
+                                    data-draw-room-wall-align-guide="true"
+                                    aria-hidden="true"
+                                    pointerEvents="none"
+                                >
+                                    <line
+                                        x1={wallAlignGuide.from.x}
+                                        y1={wallAlignGuide.from.y}
+                                        x2={wallAlignGuide.to.x}
+                                        y2={wallAlignGuide.to.y}
+                                    />
+                                    <circle
+                                        cx={wallAlignGuide.from.x}
+                                        cy={wallAlignGuide.from.y}
+                                        r={millimetersPerPixel * 4}
+                                    />
+                                </g>
+                            )}
+                            {dimensionTargets.length > 0 && (
+                                <g
+                                    className={styles.dimensionTargets}
+                                    data-draw-room-dimension-targets="true"
+                                >
+                                    {dimensionTargets.map((target) => (
+                                        <rect
+                                            key={target.key}
+                                            className={styles.dimensionTarget}
+                                            role="button"
+                                            tabIndex={0}
+                                            aria-label={dimensionEditLabel(
+                                                target.value,
+                                                target.name,
+                                            )}
+                                            data-dimension-edit={target.kind}
+                                            data-dimension-edit-key={target.key}
+                                            data-dimension-edit-value={target.value}
+                                            data-dimension-editing={
+                                                dimensionEdit?.key === target.key
+                                                    ? "true"
+                                                    : undefined
+                                            }
+                                            x={target.centre.x - target.width / 2}
+                                            y={target.centre.y - target.height / 2}
+                                            width={target.width}
+                                            height={target.height}
+                                            rx={target.height * 0.18}
+                                            transform={
+                                                target.vertical
+                                                    ? `rotate(-90 ${target.centre.x} ${target.centre.y})`
+                                                    : undefined
+                                            }
+                                            onPointerDown={(event) => {
+                                                // The middle button and Space still pan from here.
+                                                if (event.button !== 0 || spacePan) return;
+                                                // A click on a number is not a pan or a frame.
+                                                event.preventDefault();
+                                                event.stopPropagation();
+                                            }}
+                                            onClick={() =>
+                                                openDimensionEdit({
+                                                    key: target.key,
+                                                    value: target.value,
+                                                    label: target.label,
+                                                    at: target.centre,
+                                                    apply: (next) =>
+                                                        applyDimensionTarget(target, next),
+                                                })
+                                            }
+                                            onKeyDown={(event) => {
+                                                if (event.key !== "Enter" && event.key !== " ")
+                                                    return;
+                                                event.preventDefault();
+                                                openDimensionEdit({
+                                                    key: target.key,
+                                                    value: target.value,
+                                                    label: target.label,
+                                                    at: target.centre,
+                                                    apply: (next) =>
+                                                        applyDimensionTarget(target, next),
+                                                });
+                                            }}
+                                        />
+                                    ))}
+                                </g>
+                            )}
+                            {groupMarks && (
+                                <g
+                                    className={styles.planSelection}
+                                    data-plan-selection={groupMarks.count}
+                                    aria-hidden="true"
+                                    pointerEvents="none"
+                                >
+                                    {groupMarks.walls.map((wall) => (
+                                        <line
+                                            key={`wall-${wall.key}`}
+                                            className={styles.planSelectionWall}
+                                            data-plan-selected={`segment:${wall.key}`}
+                                            x1={wall.start.x}
+                                            y1={wall.start.y}
+                                            x2={wall.end.x}
+                                            y2={wall.end.y}
+                                            strokeWidth={wall.thickness}
+                                        />
+                                    ))}
+                                    {groupMarks.openings.map((opening) => (
+                                        <line
+                                            key={opening.key}
+                                            className={styles.planSelectionWall}
+                                            data-plan-selected={opening.key}
+                                            x1={opening.start.x}
+                                            y1={opening.start.y}
+                                            x2={opening.end.x}
+                                            y2={opening.end.y}
+                                            strokeWidth={renderedWallThickness * 1.6}
+                                        />
+                                    ))}
+                                    {[
+                                        ...groupMarks.furniture.map((box) => ({
+                                            ...box,
+                                            mark: `furniture:${box.key}`,
+                                        })),
+                                        ...groupMarks.radiators.map((box) => ({
+                                            ...box,
+                                            mark: `radiator:${box.key}`,
+                                        })),
+                                    ].map((box) => (
+                                        <rect
+                                            key={box.mark}
+                                            className={styles.planSelectionBox}
+                                            data-plan-selected={box.mark}
+                                            x={box.x}
+                                            y={box.y}
+                                            width={box.width}
+                                            height={box.height}
+                                        />
+                                    ))}
+                                </g>
+                            )}
+                            {pasteView && (
+                                <g
+                                    className={styles.pasteGhost}
+                                    data-plan-paste-ghost={pasteView.problem ? "invalid" : "valid"}
+                                    aria-hidden="true"
+                                    pointerEvents="none"
+                                >
+                                    {pasteView.pieces.flatMap((piece) =>
+                                        furnitureGeometry(piece).bodyRects.map((rect, index) => (
+                                            <rect
+                                                key={`${piece.id}-${index}`}
+                                                x={piece.x + rect.x}
+                                                y={piece.y + rect.y}
+                                                width={rect.width}
+                                                height={rect.depth}
+                                            />
+                                        )),
+                                    )}
+                                    {pasteView.radiatorBodies.map((body, index) => (
+                                        <rect key={`radiator-${index}`} {...body} />
+                                    ))}
+                                </g>
+                            )}
+                            {marqueeRect && (
+                                <rect
+                                    className={styles.marquee}
+                                    data-draw-room-marquee="true"
+                                    x={marqueeRect.x}
+                                    y={marqueeRect.y}
+                                    width={marqueeRect.width}
+                                    height={marqueeRect.height}
+                                    pointerEvents="none"
+                                    aria-hidden="true"
+                                />
+                            )}
                         </svg>
                         <MeasureTool
                             boardRef={boardRef}
@@ -11053,10 +13811,158 @@ const DrawRoom: React.FC = () => {
                             onClose={() => setMeasuring(false)}
                             scale={millimetersPerPixel}
                         />
+                        {groupMarks && (
+                            <div
+                                className={styles.selectionBar}
+                                role="toolbar"
+                                aria-label="Выделенные объекты"
+                                data-plan-selection-bar="true"
+                                style={
+                                    overlayAnchors.bar
+                                        ? {
+                                              left: clamp(
+                                                  overlayAnchors.bar.x,
+                                                  150,
+                                                  Math.max(150, overlayAnchors.bar.width - 150),
+                                              ),
+                                              top: clamp(
+                                                  overlayAnchors.bar.y - 62,
+                                                  8,
+                                                  Math.max(8, canvasSize.height - 120),
+                                              ),
+                                          }
+                                        : undefined
+                                }
+                                onPointerDown={(event) => event.stopPropagation()}
+                            >
+                                <span role="status" data-plan-selection-count={groupMarks.count}>
+                                    Выбрано: {groupMarks.count}
+                                </span>
+                                <button
+                                    type="button"
+                                    disabled={!groupMarks.copyable}
+                                    title={
+                                        groupMarks.copyable
+                                            ? "Копировать мебель и радиаторы (Ctrl+C)"
+                                            : "Стены и проёмы не копируются"
+                                    }
+                                    onClick={() => {
+                                        if (!groupSelection) return;
+                                        const copied = copyGroup(groupSelection);
+                                        if (copied)
+                                            announce(
+                                                byPointer(
+                                                    `${copied} Ctrl+V или «Вставить» — поставить копию.`,
+                                                    `${copied} «Вставить» — поставить копию.`,
+                                                ),
+                                            );
+                                    }}
+                                >
+                                    Копировать
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={!groupMarks.copyable}
+                                    title="Вырезать мебель и радиаторы (Ctrl+X)"
+                                    onClick={() => deleteGroup(true)}
+                                >
+                                    Вырезать
+                                </button>
+                                <button
+                                    type="button"
+                                    data-variant="danger"
+                                    title="Удалить всё выделенное (Delete)"
+                                    onClick={() => deleteGroup()}
+                                >
+                                    Удалить
+                                </button>
+                                {clipboardSize > 0 && (
+                                    <button type="button" onClick={startPaste}>
+                                        Вставить
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    className={styles.selectionBarClose}
+                                    aria-label="Снять выделение"
+                                    title="Снять выделение (Esc)"
+                                    onClick={() => {
+                                        clearGroup();
+                                        boardRef.current?.focus({ preventScroll: true });
+                                    }}
+                                >
+                                    ×
+                                </button>
+                            </div>
+                        )}
+                        {dimensionEdit && dimensionEditorPlaced && (
+                            <form
+                                className={styles.dimensionEditor}
+                                data-dimension-editor="true"
+                                data-plan-fields="true"
+                                data-note-above={dimensionEditorPlaced.noteAbove || undefined}
+                                style={
+                                    {
+                                        left: dimensionEditorPlaced.left,
+                                        top: dimensionEditorPlaced.top,
+                                        // The refusal under the field slides clear of the canvas edges.
+                                        "--dimension-note-shift": `${dimensionEditorPlaced.noteShift}px`,
+                                        "--dimension-note-width": `${dimensionEditorPlaced.noteWidth}px`,
+                                    } as React.CSSProperties
+                                }
+                                onSubmit={submitDimensionEdit}
+                                onPointerDown={(event) => event.stopPropagation()}
+                            >
+                                <input
+                                    key={dimensionEdit.key}
+                                    ref={dimensionInputRef}
+                                    name="value"
+                                    type="text"
+                                    inputMode="numeric"
+                                    autoComplete="off"
+                                    enterKeyHint="done"
+                                    defaultValue={dimensionEdit.value}
+                                    aria-label={dimensionEdit.label}
+                                    aria-invalid={dimensionEditError ? true : undefined}
+                                    aria-describedby={
+                                        dimensionEditError ? "draw-room-dimension-error" : undefined
+                                    }
+                                    onKeyDown={(event) => {
+                                        // Ctrl+Z first throws away the typed draft; only
+                                        // then does it undo the plan (and close the field).
+                                        if (revertDraftOnUndo(event, String(dimensionEdit.value)))
+                                            return;
+                                        if (event.key === "Escape") {
+                                            event.preventDefault();
+                                            event.stopPropagation();
+                                            closeDimensionEdit();
+                                        }
+                                    }}
+                                    onBlur={(event) => {
+                                        // Leaving the field cancels it, as Esc does.
+                                        if (
+                                            !event.currentTarget.form?.contains(
+                                                event.relatedTarget as Node | null,
+                                            )
+                                        ) {
+                                            setDimensionEdit(null);
+                                            setDimensionEditError("");
+                                        }
+                                    }}
+                                />
+                                <span aria-hidden="true">мм</span>
+                                {dimensionEditError && (
+                                    <p id="draw-room-dimension-error" role="alert">
+                                        {dimensionEditError}
+                                    </p>
+                                )}
+                            </form>
+                        )}
                         {tool === "select" && selectedSegmentWall && !measuring && (
                             <form
                                 className={styles.wallLengthPanel}
                                 aria-label="Размер стены"
+                                data-plan-fields="true"
                                 key={`${selectedSegmentWall.segmentId}-${selectedSegmentWall.start.x}-${selectedSegmentWall.start.y}-${selectedSegmentWall.end.x}-${selectedSegmentWall.end.y}`}
                                 onSubmit={(event) => {
                                     event.preventDefault();
@@ -11130,6 +14036,12 @@ const DrawRoom: React.FC = () => {
                                             renderedWallThickness
                                         }
                                         required
+                                        onKeyDown={(event) =>
+                                            revertDraftOnUndo(
+                                                event,
+                                                event.currentTarget.defaultValue,
+                                            )
+                                        }
                                     />
                                 </label>
                                 <small>По внешним краям. Меняется правый или нижний конец.</small>
@@ -11138,7 +14050,9 @@ const DrawRoom: React.FC = () => {
                         )}
                         <FurnitureEditor
                             boardRef={boardRef}
-                            active={activeToolGroup === "furniture"}
+                            handRef={furnitureHandRef}
+                            // A variant on show is a preview: nothing in it can be picked up.
+                            active={activeToolGroup === "furniture" && !furnishPreview}
                             onActivate={() => {
                                 setTool("select");
                                 setActiveToolGroup("furniture");
@@ -11146,32 +14060,31 @@ const DrawRoom: React.FC = () => {
                                 setSelectedContourWallEdge(null);
                                 setSelectedSegmentWallId(null);
                             }}
-                            items={scene.furniture ?? []}
+                            items={furnishPreview ?? scene.furniture ?? []}
+                            catalogRequest={catalogRequest}
                             walls={scene.segments}
                             thickness={renderedWallThickness}
                             doorObstacles={furnitureDoorObstacles}
                             radiatorObstacles={furnitureRadiatorObstacles}
-                            presented={activeToolGroup === "result"}
+                            presented={activeToolGroup === "result" || Boolean(furnishPreview)}
+                            snapEnabled={snapEnabled}
+                            // A frame being dragged is the planner's too: its Esc cancels the frame.
+                            yieldKeys={Boolean(groupSelection || pasteGhost || marqueeRect)}
+                            groupIds={groupFurnitureIds}
+                            showAllDistances={showAllFurnitureDistances && layers.furniture}
+                            onCopy={(pieces) => {
+                                clipboardRef.current = { furniture: pieces, radiators: [] };
+                                setClipboardSize(pieces.length);
+                            }}
+                            onPieceSelect={() => {
+                                setGroupSelection(null);
+                                setPasteGhost(null);
+                                setPlanNotice(null);
+                            }}
+                            onEditDimension={openDimensionEdit}
                             autoLayout={
                                 furnitureRegion ? (
                                     <>
-                                        <ApartmentFurnishPanel
-                                            running={apartmentRunning}
-                                            progress={apartmentProgress}
-                                            keepFurnishedRooms={apartmentKeepFurnished}
-                                            onKeepFurnishedRoomsChange={setApartmentKeepFurnished}
-                                            onRun={() =>
-                                                // The first run asks about the family; later runs reuse the answers.
-                                                scene.brief
-                                                    ? void furnishWholeApartment()
-                                                    : setBriefDialogOpen(true)
-                                            }
-                                            briefSummary={describeApartmentBrief(scene.brief)}
-                                            onEditBrief={() => setBriefDialogOpen(true)}
-                                            onCancel={() => apartmentAbort.current?.abort()}
-                                            outcomes={apartmentOutcomes}
-                                            status={apartmentStatus}
-                                        />
                                         <AutoLayoutPanel
                                             key={furnitureRegion.signature}
                                             set={autoLayoutSet}
@@ -11230,10 +14143,51 @@ const DrawRoom: React.FC = () => {
                             }
                             room={furnitureRoom}
                             rooms={furnitureRooms}
-                            onChange={(furniture) =>
-                                commitScene({ ...sceneForInteractionRef.current, furniture })
+                            onChange={(furniture, source) =>
+                                commitScene(
+                                    { ...sceneForInteractionRef.current, furniture },
+                                    source ? `furniture:${source}` : undefined,
+                                )
                             }
                         />
+                        {(furnishSession || apartmentRunning) && (
+                            <FurnishVariantsBar
+                                variants={(furnishSession?.variants ?? []).map((variant) => ({
+                                    label: variant.label,
+                                    pieces: variant.furniture.length,
+                                }))}
+                                active={furnishSession?.active ?? 0}
+                                onSelect={(index) =>
+                                    setFurnishSession((session) =>
+                                        session ? { ...session, active: index } : null,
+                                    )
+                                }
+                                running={apartmentRunning}
+                                progress={apartmentProgress}
+                                status={furnishSession?.message ?? ""}
+                                briefSummary={describeApartmentBrief(
+                                    furnishSession?.brief ?? scene.brief,
+                                )}
+                                shortfall={shownRooms(furnishSession).some(hasShortfall)}
+                                shortfallOpen={shortfallOpen}
+                                focusRequest={variantsFocus}
+                                onShowShortfall={() => setShortfallOpen(true)}
+                                onChoose={() => chooseFurnishVariant(false)}
+                                onMore={() => {
+                                    if (!furnishSession) return;
+                                    void furnishWholeApartment({
+                                        brief: furnishSession.brief,
+                                        previous: furnishSession.layouts,
+                                        leaveOut: furnishSession.leaveOut,
+                                        mode: "more",
+                                    });
+                                }}
+                                onEdit={() => chooseFurnishVariant(true)}
+                                onCancel={() => cancelFurnishing()}
+                                onEditAnswers={() => setBriefDialogOpen(true)}
+                                onAbort={() => apartmentAbort.current?.abort()}
+                            />
+                        )}
                         {preview &&
                             !selectedOpeningData &&
                             !selectedWallInspector &&
@@ -11243,6 +14197,7 @@ const DrawRoom: React.FC = () => {
                                     className={styles.roomInspector}
                                     aria-label="Помещения на плане"
                                     data-draw-room-room-inspector="true"
+                                    data-plan-fields="true"
                                 >
                                     <div className={styles.roomInspectorHeading}>
                                         <b>Помещения</b>
@@ -11282,18 +14237,19 @@ const DrawRoom: React.FC = () => {
                                                         })}{" "}
                                                         м²
                                                     </span>
-                                                    <input
+                                                    <PlanTextInput
                                                         aria-label={`Название помещения ${region.name} — ${group.name}`}
                                                         value={region.name}
                                                         maxLength={80}
+                                                        revision={historyRevision}
                                                         onFocus={() =>
                                                             setSelectedRegionSignature(
                                                                 region.signature,
                                                             )
                                                         }
-                                                        onChange={(event) =>
+                                                        onCommit={(name) =>
                                                             updateRegion(region.signature, {
-                                                                name: event.target.value,
+                                                                name,
                                                             })
                                                         }
                                                     />
@@ -11373,9 +14329,13 @@ const DrawRoom: React.FC = () => {
                             !selectedWallInspector &&
                             !keyboardEntryOpen && (
                                 <aside
+                                    ref={radiatorCardRef}
                                     className={styles.openingInspector}
                                     aria-label="Параметры: радиатор"
                                     data-draw-room-radiator-inspector="true"
+                                    data-plan-fields="true"
+                                    // Reached from the window card's «Изменить радиатор».
+                                    tabIndex={-1}
                                 >
                                     <div className={styles.openingInspectorHeading}>
                                         <span
@@ -11399,43 +14359,31 @@ const DrawRoom: React.FC = () => {
                                     </div>
                                     <label className={styles.openingControl}>
                                         <span>Ширина, мм</span>
-                                        <input
-                                            type="number"
-                                            inputMode="numeric"
+                                        <PlanNumberInput
                                             aria-label="Ширина радиатора, мм"
                                             min={300}
                                             max={selectedRadiatorData.segment.length}
                                             step={sceneSnapMm}
                                             value={selectedRadiatorData.radiator.width}
-                                            onChange={(event) =>
-                                                updateSelectedRadiator({
-                                                    width: Number(event.target.value),
-                                                })
-                                            }
+                                            revision={historyRevision}
+                                            onCommit={(width) => updateSelectedRadiator({ width })}
                                         />
                                     </label>
                                     <label className={styles.openingControl}>
                                         <span>Глубина, мм</span>
-                                        <input
-                                            type="number"
-                                            inputMode="numeric"
+                                        <PlanNumberInput
                                             aria-label="Глубина радиатора, мм"
                                             min={RADIATOR_DEPTH_RANGE_MM.minimum}
                                             max={RADIATOR_DEPTH_RANGE_MM.maximum}
                                             step={sceneSnapMm}
                                             value={selectedRadiatorData.radiator.depth}
-                                            onChange={(event) =>
-                                                updateSelectedRadiator({
-                                                    depth: Number(event.target.value),
-                                                })
-                                            }
+                                            revision={historyRevision}
+                                            onCommit={(depth) => updateSelectedRadiator({ depth })}
                                         />
                                     </label>
                                     <label className={styles.openingControl}>
                                         <span>От начала стены, мм</span>
-                                        <input
-                                            type="number"
-                                            inputMode="numeric"
+                                        <PlanNumberInput
                                             aria-label="Отступ радиатора от начала стены, мм"
                                             min={0}
                                             max={Math.max(
@@ -11445,10 +14393,9 @@ const DrawRoom: React.FC = () => {
                                             )}
                                             step={sceneSnapMm}
                                             value={selectedRadiatorData.radiator.offset}
-                                            onChange={(event) =>
-                                                updateSelectedRadiator({
-                                                    offset: Number(event.target.value),
-                                                })
+                                            revision={historyRevision}
+                                            onCommit={(offset) =>
+                                                updateSelectedRadiator({ offset })
                                             }
                                         />
                                     </label>
@@ -11466,6 +14413,7 @@ const DrawRoom: React.FC = () => {
                                 className={styles.openingInspector}
                                 aria-label="Параметры: стена"
                                 data-draw-room-wall-inspector="true"
+                                data-plan-fields="true"
                             >
                                 <div className={styles.openingInspectorHeading}>
                                     <span
@@ -11490,21 +14438,48 @@ const DrawRoom: React.FC = () => {
                                         ×
                                     </button>
                                 </div>
-                                <label className={styles.wallBearingControl}>
-                                    <input
-                                        type="checkbox"
-                                        aria-label="Несущая стена"
-                                        checked={selectedWallBears}
-                                        onChange={(event) =>
-                                            updateSelectedWall({
-                                                loadBearing: event.target.checked,
-                                            })
-                                        }
-                                    />
-                                    <span>Несущая</span>
-                                </label>
+                                <fieldset className={styles.wallTypeControl}>
+                                    <legend>Тип стены</legend>
+                                    {WALL_TYPE_OPTIONS.map((option) => (
+                                        <label key={option.key}>
+                                            <input
+                                                type="radio"
+                                                name="draw-room-wall-type"
+                                                checked={selectedWallLoadBearing === option.value}
+                                                onChange={() =>
+                                                    updateSelectedWall({
+                                                        loadBearing: option.value,
+                                                    })
+                                                }
+                                            />
+                                            <span
+                                                className={styles.wallTypeSwatch}
+                                                data-wall-type={option.swatch}
+                                                aria-hidden="true"
+                                            />
+                                            <span>{option.label}</span>
+                                        </label>
+                                    ))}
+                                    {selectedWallLoadBearing === undefined && (
+                                        <small className={styles.openingWidthHint}>
+                                            {selectedWallBears
+                                                ? "Пока считаем несущей: внешние стены обычно несущие."
+                                                : "Пока считаем ненесущей: внутренние стены обычно перегородки."}
+                                        </small>
+                                    )}
+                                    <button
+                                        type="button"
+                                        className={styles.tutorialLink}
+                                        aria-haspopup="dialog"
+                                        data-tutorial-button="wall-material"
+                                        onClick={() => requestTutorial("wall-material")}
+                                    >
+                                        Как определить?
+                                    </button>
+                                </fieldset>
+                                {/* Not keyed by the value: undo must not rebuild the
+                                    field the focus is in. */}
                                 <HeightInput
-                                    key={selectedWallThickness}
                                     label={
                                         selectedWallIsPartition
                                             ? "Толщина, мм"
@@ -11536,7 +14511,8 @@ const DrawRoom: React.FC = () => {
                                 )}
                                 <p className={styles.openingInspectorNote}>
                                     Тяните точки на стене, чтобы сдвинуть её или изменить длину.
-                                    Delete или Backspace удаляет стену вместе с её дверями и окнами.
+                                    Delete или Backspace удаляет стену вместе с её дверями, окнами и
+                                    радиаторами.
                                 </p>
                                 <button
                                     type="button"
@@ -11552,6 +14528,7 @@ const DrawRoom: React.FC = () => {
                                 className={styles.openingInspector}
                                 aria-label={`Параметры: ${selectedOpeningData.kind === "door" ? "дверь" : "окно"}`}
                                 data-draw-room-opening-inspector={selectedOpeningData.kind}
+                                data-plan-fields="true"
                             >
                                 <div className={styles.openingInspectorHeading}>
                                     <span
@@ -11604,9 +14581,7 @@ const DrawRoom: React.FC = () => {
                                 )}
                                 <label className={styles.openingControl}>
                                     <span>Ширина, мм</span>
-                                    <input
-                                        type="number"
-                                        inputMode="numeric"
+                                    <PlanNumberInput
                                         aria-label="Ширина, мм"
                                         min={
                                             openingBounds(
@@ -11624,10 +14599,9 @@ const DrawRoom: React.FC = () => {
                                         }
                                         step={sceneSnapMm}
                                         value={selectedOpeningData.item.width}
-                                        onChange={(event) =>
-                                            updateSelectedOpening({
-                                                width: Number(event.target.value),
-                                            })
+                                        revision={historyRevision}
+                                        onCommit={(width) =>
+                                            updateSelectedOpening({ width }, "width")
                                         }
                                     />
                                     {selectedOpeningData.kind === "door" && (
@@ -11645,9 +14619,7 @@ const DrawRoom: React.FC = () => {
                                             ? "От начала перегородки, мм"
                                             : "От начала стены, мм"}
                                     </span>
-                                    <input
-                                        type="number"
-                                        inputMode="numeric"
+                                    <PlanNumberInput
                                         min={OPENING_END_CLEARANCE_MM}
                                         max={Math.max(
                                             OPENING_END_CLEARANCE_MM,
@@ -11657,10 +14629,9 @@ const DrawRoom: React.FC = () => {
                                         )}
                                         step={sceneSnapMm}
                                         value={selectedOpeningData.item.offset}
-                                        onChange={(event) =>
-                                            updateSelectedOpening({
-                                                offset: Number(event.target.value),
-                                            })
+                                        revision={historyRevision}
+                                        onCommit={(offset) =>
+                                            updateSelectedOpening({ offset }, "offset")
                                         }
                                     />
                                     <small className={styles.openingDirectionHint}>
@@ -11683,6 +14654,12 @@ const DrawRoom: React.FC = () => {
                                     step={sceneSnapMm}
                                     onChange={updateSelectedOpening}
                                     onReject={setNotice}
+                                    onRevealHelp={() =>
+                                        requestTutorial(
+                                            "openings",
+                                            tutorialStepShowing("openings", "reveal-depth"),
+                                        )
+                                    }
                                 />
                                 {selectedOpeningError && (
                                     <p role="alert" className={styles.openingInspectorNote}>
@@ -11741,32 +14718,39 @@ const DrawRoom: React.FC = () => {
                                         )}
                                         {isHingedDoor(selectedOpeningData.item as DoorOpening) && (
                                             <>
-                                                <fieldset className={styles.hingeControl}>
-                                                    <legend>Петли</legend>
-                                                    <div>
-                                                        {(
-                                                            [
-                                                                ["start", "Слева"],
-                                                                ["end", "Справа"],
-                                                            ] as const
-                                                        ).map(([hinge, label]) => (
-                                                            <button
-                                                                key={hinge}
-                                                                type="button"
-                                                                aria-pressed={
-                                                                    (
-                                                                        selectedOpeningData.item as DoorOpening
-                                                                    ).hinge === hinge
-                                                                }
-                                                                onClick={() =>
-                                                                    updateSelectedOpening({ hinge })
-                                                                }
-                                                            >
-                                                                {label}
-                                                            </button>
-                                                        ))}
-                                                    </div>
-                                                </fieldset>
+                                                {/* A double door hangs on both jambs: no side to pick. */}
+                                                {(selectedOpeningData.item as DoorOpening)
+                                                    .doorKind !== "swing-double" && (
+                                                    <fieldset className={styles.hingeControl}>
+                                                        <legend>Петли</legend>
+                                                        <div>
+                                                            {(
+                                                                [
+                                                                    ["start", "Слева"],
+                                                                    ["end", "Справа"],
+                                                                ] as const
+                                                            ).map(([hinge, label]) => (
+                                                                <button
+                                                                    key={hinge}
+                                                                    type="button"
+                                                                    aria-pressed={
+                                                                        ((
+                                                                            selectedOpeningData.item as DoorOpening
+                                                                        ).hinge ?? "start") ===
+                                                                        hinge
+                                                                    }
+                                                                    onClick={() =>
+                                                                        updateSelectedOpening({
+                                                                            hinge,
+                                                                        })
+                                                                    }
+                                                                >
+                                                                    {label}
+                                                                </button>
+                                                            ))}
+                                                        </div>
+                                                    </fieldset>
+                                                )}
                                                 <fieldset className={styles.hingeControl}>
                                                     <legend>Открывание</legend>
                                                     <div>
@@ -11859,6 +14843,49 @@ const DrawRoom: React.FC = () => {
                                                 ))}
                                             </div>
                                         </fieldset>
+                                        <div
+                                            className={styles.windowRadiatorRow}
+                                            data-draw-room-window-radiator={
+                                                selectedWindowRadiator ? "present" : "absent"
+                                            }
+                                        >
+                                            <span>
+                                                <b>Радиатор под окном</b>
+                                                <small>
+                                                    {selectedWindowRadiator
+                                                        ? `${selectedWindowRadiator.width} × ${selectedWindowRadiator.depth} мм`
+                                                        : "Нет"}
+                                                </small>
+                                            </span>
+                                            {selectedWindowRadiator ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        // The window's card gives way to the
+                                                        // radiator's; the keyboard goes with it
+                                                        // instead of falling back to the page.
+                                                        flushSync(() => {
+                                                            setSelectedOpening(null);
+                                                            setSelectedRadiatorId(
+                                                                selectedWindowRadiator.id,
+                                                            );
+                                                        });
+                                                        radiatorCardRef.current?.focus({
+                                                            preventScroll: true,
+                                                        });
+                                                    }}
+                                                >
+                                                    Изменить радиатор
+                                                </button>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    onClick={addRadiatorUnderSelectedWindow}
+                                                >
+                                                    Добавить радиатор
+                                                </button>
+                                            )}
+                                        </div>
                                         <button
                                             type="button"
                                             className={styles.convertOpeningButton}

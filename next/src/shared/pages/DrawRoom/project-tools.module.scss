@@ -47,6 +47,10 @@
         gap: 10px;
         align-items: center;
         min-height: 32px;
+        // A finger needs the whole row; «Привязки» has no other switch on a phone.
+        @media (pointer: coarse) {
+            min-height: 44px;
+        }
     }
     small {
         color: #617171;
@@ -66,8 +70,12 @@
     }
 }
 .status {
+    flex: 0 0 auto;
     margin-left: auto;
     color: #42735c;
+    // One line: the toolbar keeps its height, and the canvas its size, at any
+    // width; the step tabs give way and scroll instead.
+    white-space: nowrap;
     &[data-drawing-save-status="error"] {
         color: #a63024;
     }
@@ -79,7 +87,9 @@
         font-size: 11px;
     }
     .status {
+        flex: 0 1 auto;
         max-width: 190px;
+        white-space: normal;
     }
     // The step tabs need this row on a phone; only a failure is worth the space.
     .status[data-drawing-save-status="saved"],
@@ -99,5 +109,82 @@
     &[aria-pressed="true"] {
         border-color: #156aa1;
         background: #e7f1f9;
+    }
+}
+
+// «Помощь»: the tutorial on the current tab. It takes the free space after
+// the tabs, so the save status sits beside it at the right edge.
+.helpButton {
+    min-height: 30px;
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0 8px;
+    color: #40545b;
+    background: transparent;
+    font: inherit;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+
+    svg {
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.5;
+        stroke-linecap: round;
+    }
+
+    @media (hover: hover) {
+        &:hover {
+            border-color: #e7b67c;
+            color: #8a4900;
+            background: #fff0da;
+        }
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus, #1d6fb8);
+        outline-offset: 1px;
+    }
+
+    @media (pointer: coarse) {
+        min-width: 44px;
+        min-height: 44px;
+        justify-content: center;
+    }
+
+    + .status {
+        margin-left: 12px;
+    }
+}
+.helpDot {
+    fill: currentColor;
+    stroke: none;
+}
+// On a phone the step tabs need every pixel of the row: the word goes, the
+// name stays, and a rule keeps the button apart from the last tab's own «?»
+// scrolling beside it.
+@media (max-width: 700px) {
+    .helpButton {
+        position: relative;
+
+        span {
+            display: none;
+        }
+
+        &::before {
+            content: "";
+            position: absolute;
+            top: 8px;
+            bottom: 8px;
+            left: -4px;
+            border-left: 1px solid #ccd7d9;
+        }
     }
 }

@@ -30,7 +30,10 @@ export const FURNITURE_MENU: FurnitureMenuSection[] = [
         icon: "double-bed",
         groups: [
             { label: "Кровати", ids: ["single-bed", "double-bed"] },
-            { label: "Диваны", ids: ["sofa-two", "sofa-three", "sofa-four-left", "sofa-bed"] },
+            {
+                label: "Диваны",
+                ids: ["sofa-two", "sofa-three", "sofa-four", "sofa-four-left", "sofa-bed"],
+            },
             { label: "Кресла и пуфы", ids: ["armchair", "pouf"] },
             { label: "Столики", ids: ["coffee-table", "coffee-table-rect", "dressing-table"] },
             { label: "Комоды и тумбы", ids: ["dresser", "bedside-table"] },
@@ -100,7 +103,7 @@ export const FURNITURE_MENU: FurnitureMenuSection[] = [
         id: "children",
         label: "Детская",
         icon: "cradle",
-        groups: [{ label: "Кровати", ids: ["child-bed", "cradle"] }],
+        groups: [{ label: "Кровати", ids: ["child-bed", "baby-cot", "cradle"] }],
     },
     {
         id: "office",

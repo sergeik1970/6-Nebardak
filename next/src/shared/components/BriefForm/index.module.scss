@@ -1,0 +1,391 @@
+.form {
+    display: grid;
+    gap: var(--sf-space-5);
+    color: var(--sf-color-ink);
+
+    p {
+        margin: 0;
+    }
+
+    fieldset {
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+        border: 0;
+    }
+
+    legend {
+        padding: 0;
+    }
+}
+
+.block {
+    display: grid;
+    gap: var(--sf-space-4);
+}
+
+// On the page every block is a card; in the dialog they simply follow one another.
+.page .block {
+    padding: clamp(var(--sf-space-4), 3vw, var(--sf-space-6));
+    border: 1px solid var(--sf-color-line);
+    border-radius: var(--sf-radius-lg);
+    background: var(--sf-color-surface);
+    box-shadow: var(--sf-shadow-sm);
+}
+
+// Floated, the legend stops sitting on the fieldset's border and becomes the card's first row.
+.blockLegend {
+    float: left;
+    width: 100%;
+    margin-bottom: var(--sf-space-1);
+}
+
+.blockTitle {
+    display: flex;
+    align-items: center;
+    gap: var(--sf-space-2);
+    margin: 0;
+    color: var(--sf-color-ink);
+    font: 700 18px / 1.3 var(--font-primary);
+
+    .page & {
+        font-size: clamp(20px, 2.4vw, 24px);
+    }
+}
+
+.blockNumber {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--sf-color-brand-soft);
+    color: var(--sf-color-brand-active);
+    font: 800 14px / 1 var(--font-primary);
+}
+
+.question {
+    display: grid;
+    gap: var(--sf-space-2);
+}
+
+.questionTitle {
+    color: var(--sf-color-ink);
+    font: 600 15px / 1.35 var(--font-primary);
+
+    .page & {
+        font-size: 16px;
+    }
+}
+
+.hint {
+    color: var(--sf-color-ink-muted);
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sf-space-2);
+}
+
+.chip {
+    position: relative;
+    display: inline-flex;
+    cursor: pointer;
+
+    // The radio stays in the accessibility tree and takes the focus; the pill is its face.
+    input {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        opacity: 0;
+        cursor: pointer;
+    }
+
+    span {
+        display: inline-grid;
+        align-content: center;
+        min-width: 44px;
+        min-height: 40px;
+        padding: 6px 14px;
+        border: 1px solid var(--sf-color-line-strong);
+        border-radius: 999px;
+        background: var(--sf-color-paper);
+        color: var(--sf-color-ink);
+        font: 600 15px / 1.2 var(--font-primary);
+        text-align: center;
+        transition:
+            background-color 120ms ease,
+            border-color 120ms ease,
+            color 120ms ease;
+    }
+
+    small {
+        color: var(--sf-color-ink-muted);
+        font-size: 12px;
+        font-weight: 500;
+    }
+
+    &:hover span {
+        background: var(--sf-color-surface-strong);
+    }
+
+    input:checked + span {
+        border-color: var(--sf-color-brand);
+        background: var(--sf-color-brand);
+        color: #fff;
+
+        small {
+            color: #fff;
+        }
+    }
+
+    input:focus-visible + span {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
+
+    .page & span {
+        min-height: 44px;
+    }
+}
+
+.exact {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sf-space-2);
+    color: var(--sf-color-ink);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.numberInput {
+    width: 6.5rem;
+    min-height: var(--sf-control-height);
+    padding: var(--sf-space-2) var(--sf-space-3);
+    border: 1px solid var(--sf-color-line-strong);
+    border-radius: var(--sf-radius-md);
+    background: var(--sf-color-paper);
+    color: var(--sf-color-ink);
+    font: 500 16px / 1.2 var(--font-primary);
+
+    &::placeholder {
+        color: var(--sf-color-ink-muted);
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 1px;
+    }
+}
+
+.check {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sf-space-3);
+    color: var(--sf-color-ink);
+    font-weight: 600;
+    cursor: pointer;
+
+    input {
+        flex: none;
+        width: 22px;
+        height: 22px;
+        margin: 1px 0 0;
+        accent-color: var(--sf-color-brand);
+        cursor: pointer;
+
+        &:focus-visible {
+            outline: 3px solid var(--sf-color-focus);
+            outline-offset: 2px;
+        }
+    }
+
+    span {
+        display: grid;
+        gap: 2px;
+    }
+
+    small {
+        color: var(--sf-color-ink-muted);
+        font-size: 14px;
+        font-weight: 400;
+    }
+}
+
+.summary {
+    display: grid;
+    gap: var(--sf-space-3);
+    padding: var(--sf-space-4);
+    border: 1px solid var(--sf-color-line);
+    border-radius: var(--sf-radius-md);
+    background: var(--sf-color-canvas);
+
+    em {
+        color: var(--sf-color-ink-muted);
+        font-style: normal;
+    }
+}
+
+.summaryTotal {
+    color: var(--sf-color-ink);
+    font: 600 16px / 1.4 var(--font-primary);
+
+    // Focused after «Очистить ответы о хранении», which goes away with the answers.
+    &:focus {
+        outline: none;
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 4px;
+    }
+
+    strong {
+        color: var(--sf-color-brand-active);
+        font-size: 22px;
+        font-weight: 800;
+    }
+
+    span {
+        display: block;
+        color: var(--sf-color-ink-muted);
+        font-size: 14px;
+        font-weight: 500;
+    }
+}
+
+.summaryLines {
+    display: grid;
+    gap: var(--sf-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    li {
+        color: var(--sf-color-ink);
+        font-size: 14px;
+        line-height: 1.45;
+    }
+
+    span {
+        font-weight: 700;
+    }
+}
+
+.summaryBooks {
+    padding-top: var(--sf-space-3);
+    border-top: 1px dashed var(--sf-color-line);
+    color: var(--sf-color-ink);
+    font-size: 14px;
+    line-height: 1.45;
+
+    span {
+        font-weight: 700;
+    }
+}
+
+.textButton {
+    justify-self: start;
+    min-height: 40px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--sf-color-brand-active);
+    font: 600 14px / 1.3 var(--font-primary);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+
+    &:hover {
+        color: var(--sf-color-ink);
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
+}
+
+.ranking {
+    display: grid;
+    gap: var(--sf-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: priority;
+
+    li {
+        display: grid;
+        grid-template-columns: 1.5rem minmax(0, 1fr) auto auto;
+        align-items: center;
+        gap: var(--sf-space-2);
+        color: var(--sf-color-ink);
+        counter-increment: priority;
+
+        &::before {
+            content: counter(priority) ".";
+            color: var(--sf-color-ink-muted);
+            font-weight: 700;
+        }
+    }
+
+    button {
+        min-width: 44px;
+        min-height: 44px;
+        border: 1px solid var(--sf-color-line-strong);
+        border-radius: var(--sf-radius-md);
+        background: transparent;
+        color: var(--sf-color-ink);
+        font: 700 16px / 1 var(--font-primary);
+        cursor: pointer;
+
+        &:hover:not([aria-disabled="true"]) {
+            background: var(--sf-color-surface-strong);
+        }
+
+        // Unavailable but still focusable: the keyboard keeps its place at either end.
+        &[aria-disabled="true"] {
+            opacity: 0.35;
+            cursor: default;
+        }
+
+        &:focus-visible {
+            outline: 3px solid var(--sf-color-focus);
+            outline-offset: 2px;
+        }
+    }
+}
+
+// Read out, never shown: where a moved priority now stands.
+.srOnly {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+// A finger needs the 44 px the page gives every chip, in the planner's dialog too.
+@media (pointer: coarse) {
+    .chip span,
+    .textButton {
+        min-height: 44px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .chip span {
+        transition: none;
+    }
+}

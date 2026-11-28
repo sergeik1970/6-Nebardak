@@ -123,8 +123,17 @@ export const getDoorObstacle = (door: DoorOpening, room: Room): Rect => {
         : { x: 0, y: 0, width: 0, depth: 0 };
 };
 
+/**
+ * The stretch of wall an opening or radiator stands on. A rectangular room's
+ * starter window names only its wall («top»), while a radiator put beside it
+ * names the room's segment `rect-top`; `getRoomSegment` reads both as the
+ * same side, and so must every rule that compares them.
+ */
 const openingAnchorId = (opening: { wall: Wall; segmentId?: string; partitionId?: string }) =>
-    opening.partitionId ?? opening.segmentId ?? opening.wall;
+    opening.partitionId ??
+    (opening.segmentId && opening.segmentId !== `rect-${opening.wall}`
+        ? opening.segmentId
+        : opening.wall);
 
 const mergeIntervals = (intervals: Array<{ start: number; end: number }>) =>
     [...intervals]
@@ -479,6 +488,81 @@ export const getRadiatorServiceObstacle = (radiator: RadiatorObstacle, room: Roo
         : { x: 0, y: 0, width: 0, depth: 0 };
 };
 
+/**
+ * Which building of a drawing an item stands in, from the wall it names as
+ * its host. Each item names whichever of the building's walls came first
+ * when it was placed, so two items of one building may name different walls;
+ * the resolver gives both the same key.
+ */
+export type DrawingBuildingOf = (drawingHostId: string | undefined) => string | undefined;
+
+/**
+ * A radiator wholly below a window's aperture on the same wall. It is the
+ * only place a radiator may meet the window's curtain buffer, and the one a
+ * window takes along when it moves. Within one room that is the whole rule.
+ * Across a drawing's scene, where two buildings can number their walls
+ * alike, pass `buildingOf` so a window does not claim another building's
+ * radiator.
+ */
+export const isRadiatorUnderWindow = (
+    radiator: Pick<RadiatorObstacle, "wall" | "segmentId" | "offset" | "width" | "drawingHostId">,
+    window: Pick<WindowOpening, "wall" | "segmentId" | "offset" | "width" | "drawingHostId">,
+    buildingOf?: DrawingBuildingOf,
+): boolean =>
+    (!buildingOf || buildingOf(radiator.drawingHostId) === buildingOf(window.drawingHostId)) &&
+    openingAnchorId(radiator) === openingAnchorId(window) &&
+    radiator.offset >= window.offset &&
+    radiator.offset + radiator.width <= window.offset + window.width;
+
+/** Narrower than this a radiator section is not sold; such a window gets none. */
+export const RADIATOR_MIN_WIDTH_MM = 300;
+
+/**
+ * Where a radiator goes under a window: the preferred width centred on it,
+ * or the full aperture when the window is narrower. Null when even the
+ * narrowest radiator would stick out past the aperture.
+ */
+export const getRadiatorSpanUnderWindow = (
+    window: Pick<WindowOpening, "offset" | "width">,
+    preferredWidth: number,
+    snapMm = 1,
+): { offset: number; width: number } | null => {
+    const width = Math.min(preferredWidth, window.width);
+    if (!(width >= RADIATOR_MIN_WIDTH_MM)) return null;
+    const centred = Math.round((window.offset + (window.width - width) / 2) / snapMm) * snapMm;
+    return {
+        offset: Math.min(Math.max(centred, window.offset), window.offset + window.width - width),
+        width,
+    };
+};
+
+/**
+ * Radiators under a window keep their place relative to its centre when the
+ * window slides along the wall or changes width, narrowing with it if they
+ * would stick out. Every other radiator stays where it is.
+ */
+export const followWindowRadiators = (
+    radiators: RadiatorObstacle[],
+    before: WindowOpening,
+    after: WindowOpening,
+    buildingOf?: DrawingBuildingOf,
+): RadiatorObstacle[] =>
+    radiators.map((radiator) => {
+        if (!isRadiatorUnderWindow(radiator, before, buildingOf)) return radiator;
+        const width = Math.min(radiator.width, after.width);
+        const centre =
+            after.offset +
+            after.width / 2 +
+            (radiator.offset + radiator.width / 2 - (before.offset + before.width / 2));
+        const offset = Math.min(
+            Math.max(centre - width / 2, after.offset),
+            after.offset + after.width - width,
+        );
+        return width === radiator.width && offset === radiator.offset
+            ? radiator
+            : { ...radiator, offset, width };
+    });
+
 const wallLength = (room: Room, wall: Wall): number =>
     wall === "top" || wall === "bottom" ? room.width : room.depth;
 
@@ -717,11 +801,7 @@ export const validateRoomGeometry = (room: Room): string | null => {
             // The only approved exception is a radiator wholly below the
             // actual window opening. Merely touching the provisional 150 mm
             // curtain buffer beside a window is not this exception.
-            const radiatorIsUnderWindow =
-                radiator.offset >= window.offset &&
-                radiator.offset + radiator.width <= window.offset + window.width;
-
-            return !radiatorIsUnderWindow;
+            return !isRadiatorUnderWindow(radiator, window);
         }),
     );
 
@@ -754,6 +834,49 @@ export const validateRoomGeometry = (room: Room): string | null => {
     }
 
     return null;
+};
+
+/** A new radiator: the common 850 mm panel standing 80 mm off the wall. */
+export const RADIATOR_DEFAULT_WIDTH_MM = 850;
+export const RADIATOR_DEFAULT_DEPTH_MM = 80;
+/** Free air in front of a radiator; furniture must not stand in it. */
+export const RADIATOR_CLEARANCE_MM = 300;
+
+export const nextRadiatorId = (radiators: readonly RadiatorObstacle[] = []) =>
+    `radiator-${
+        Math.max(0, ...radiators.map((radiator) => Number(radiator.id.split("-")[1]) || 0)) + 1
+    }`;
+
+/**
+ * The radiator a window gets under it: 850 × 80 mm centred, or as wide as a
+ * narrower window. It is checked against the room with the window in place,
+ * so one that would break a room rule is never added. Every way a window
+ * comes by its radiator goes through here: the «Окно» tool, the card's
+ * «Добавить радиатор», the «Привязки» magnet and the rectangle template.
+ */
+export const planRadiatorUnderWindow = (
+    window: WindowOpening,
+    room: Room,
+    sceneRadiators: readonly RadiatorObstacle[] | undefined,
+    snapMm: number,
+): { radiator: RadiatorObstacle } | { problem: string } => {
+    const span = getRadiatorSpanUnderWindow(window, RADIATOR_DEFAULT_WIDTH_MM, snapMm);
+    if (!span) return { problem: "окно уже самого узкого радиатора (300 мм)." };
+    const radiator: RadiatorObstacle = {
+        id: nextRadiatorId(sceneRadiators),
+        ...(window.drawingHostId ? { drawingHostId: window.drawingHostId } : {}),
+        wall: window.wall,
+        ...(window.segmentId ? { segmentId: window.segmentId } : {}),
+        ...span,
+        depth: RADIATOR_DEFAULT_DEPTH_MM,
+        clearanceDepth: RADIATOR_CLEARANCE_MM,
+    };
+    const problem = validateRoomGeometry({
+        ...room,
+        windows: [...room.windows.filter((item) => item.id !== window.id), window],
+        radiators: [...(room.radiators ?? []), radiator],
+    });
+    return problem ? { problem } : { radiator };
 };
 
 export const wallForBack = (rotation: Rotation): Wall => {

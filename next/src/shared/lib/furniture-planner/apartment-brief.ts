@@ -1,15 +1,15 @@
 import type { BriefPriority, FurnishableRoomKind, SelectedPiece } from "./furniture-selection";
 
 /**
- * One questionnaire for the whole apartment (blocks 1, 2 and 4 of the
- * designer's brief). Every answer is optional: a missing one takes the
- * default of an ordinary family.
+ * One questionnaire for the whole apartment: the team's test (sleep and rest,
+ * work and screens, storage) and what gives way first. Every answer is
+ * optional: a missing one takes the default of an ordinary family.
  */
 export interface ApartmentBrief {
     version: 1;
     /** Adults who sleep here every night; every two share a double bed. */
     adults?: number;
-    /** Children under three: a cot each. */
+    /** Children under three: a baby cot each. */
     babies?: number;
     /** Children from three: a single or a 1200–1400 mm bed each. */
     children?: number;
@@ -40,40 +40,227 @@ export interface StorageBrief {
     bookMeters?: "up-to-1" | "1-3" | "3-5" | "5+";
 }
 
-/** Each range at its upper end, so the wardrobe is never short. */
-const LONG_HANGERS = { none: 0, "up-to-10": 10, "10-20": 20, "20-40": 40, "40+": 50 } as const;
-const SHOE_PAIRS = { "up-to-10": 10, "10-20": 20, "20-30": 30, "30+": 40 } as const;
-const BULKY_SECTION_MM = { "0-2": 400, "3-5": 800, "6+": 1200 } as const;
-const BOOK_METERS = { "up-to-1": 1, "1-3": 3, "3-5": 5, "5+": 7 } as const;
-/** Rail per long hanger, per short one, and a bookcase's shelf length, mm. */
+/**
+ * Each range at its upper end, so the wardrobe is never short; an open range
+ * («40+») a little past its start.
+ */
+export const LONG_HANGERS = {
+    none: 0,
+    "up-to-10": 10,
+    "10-20": 20,
+    "20-40": 40,
+    "40+": 50,
+} as const;
+export const SHOE_PAIRS = { "up-to-10": 10, "10-20": 20, "20-30": 30, "30+": 40 } as const;
+export const BULKY_ITEMS = { "0-2": 2, "3-5": 5, "6+": 7 } as const;
+export const BOOK_METERS = { "up-to-1": 1, "1-3": 3, "3-5": 5, "5+": 7 } as const;
+
+/** What an unanswered storage question counts as: an ordinary family. */
+export const DEFAULT_STORAGE_ANSWERS: Required<StorageBrief> = {
+    longHangers: "10-20",
+    shortHangers: 30,
+    shelfBlocks: 1,
+    shoePairs: "10-20",
+    bulkyItems: "0-2",
+    bookMeters: "1-3",
+};
+
+/** The team's standard: every wardrobe is 2200 mm tall and 600 mm deep. */
+export const WARDROBE_HEIGHT_MM = 2200;
+const WARDROBE_DEPTH_MM = 600;
+/** Rail per coat hanger and per everyday one, mm; everyday clothes hang in two tiers. */
 const LONG_HANGER_MM = 120;
 const SHORT_HANGER_MM = 40;
+/** A block of shelves 40 cm wide runs the cabinet's full height: six shelves. */
 const SHELF_BLOCK_MM = 400;
-/** The designer's rule: a 1 m section of five 1 m shelves per 20 pairs. */
-const SHOE_SECTION_MM_PER_PAIR = 50;
+export const SHELVES_PER_BLOCK = 6;
+/** One pair takes about 25 cm of shelf; a section holds five shelves, so 20 pairs need 1 m. */
+const SHOE_SHELF_MM_PER_PAIR = 250;
+const SHOE_SHELVES_PER_SECTION = 5;
+/**
+ * Each bulky thing needs at least 0.5 m² of floor, or a place on a 40 cm
+ * mezzanine above the wardrobe. The hallway wardrobe's mezzanine takes them
+ * first; only what does not fit up there costs wardrobe length.
+ */
+const BULKY_ITEM_MM2 = 500_000;
+export const MEZZANINE_HEIGHT_MM = 400;
+/** About 30 books per metre; a bookcase holds 4 m of shelf. */
+export const BOOKS_PER_METER = 30;
 const BOOKCASE_SHELF_METERS = 4;
 /** One wardrobe is at most this long; longer runs split in two. */
 const WARDROBE_MAX_MM = 2400;
 
+const roundUp = (value: number) => Math.ceil(value / 50) * 50;
+
+/** The Russian word for a count: 1 вешалка, 2 вешалки, 5 вешалок. */
+export const pluralWord = (count: number, one: string, few: string, many: string) => {
+    const tens = count % 100;
+    const units = count % 10;
+    return tens >= 11 && tens <= 14
+        ? many
+        : units === 1
+          ? one
+          : units >= 2 && units <= 4
+            ? few
+            : many;
+};
+
+const plural = (count: number, one: string, few: string, many: string) =>
+    `${count} ${pluralWord(count, one, few, many)}`;
+
+/** The floor-standing section for the bulky things the mezzanine above `runMm` cannot hold. */
+const bulkyFloorMm = (items: number, runMm: number) => {
+    const rest = items * BULKY_ITEM_MM2 - runMm * WARDROBE_DEPTH_MM;
+    return rest > 0 ? roundUp(Math.ceil(rest / WARDROBE_DEPTH_MM)) : 0;
+};
+
+/** The answers with the ordinary family's for every question left blank. */
+const withStorageDefaults = (storage: StorageBrief): Required<StorageBrief> => ({
+    longHangers: storage.longHangers ?? DEFAULT_STORAGE_ANSWERS.longHangers,
+    shortHangers: storage.shortHangers ?? DEFAULT_STORAGE_ANSWERS.shortHangers,
+    shelfBlocks: storage.shelfBlocks ?? DEFAULT_STORAGE_ANSWERS.shelfBlocks,
+    shoePairs: storage.shoePairs ?? DEFAULT_STORAGE_ANSWERS.shoePairs,
+    bulkyItems: storage.bulkyItems ?? DEFAULT_STORAGE_ANSWERS.bulkyItems,
+    bookMeters: storage.bookMeters ?? DEFAULT_STORAGE_ANSWERS.bookMeters,
+});
+
 /** Wardrobe length a household needs, mm, at the standard 2200 mm height. */
 export const storageNeeds = (storage: StorageBrief) => {
-    const longRail = LONG_HANGERS[storage.longHangers ?? "10-20"] * LONG_HANGER_MM;
-    const shoes = SHOE_PAIRS[storage.shoePairs ?? "10-20"] * SHOE_SECTION_MM_PER_PAIR;
-    const bulky = BULKY_SECTION_MM[storage.bulkyItems ?? "0-2"];
+    const answers = withStorageDefaults(storage);
+    const longRail = LONG_HANGERS[answers.longHangers] * LONG_HANGER_MM;
+    const shoes =
+        (SHOE_PAIRS[answers.shoePairs] * SHOE_SHELF_MM_PER_PAIR) / SHOE_SHELVES_PER_SECTION;
+    const bulky = BULKY_ITEMS[answers.bulkyItems];
+    const hallwayRun = (coats: number) => coats + shoes + bulkyFloorMm(bulky, coats + shoes);
     return {
-        /** Coats in one tier, shoes and the bulky section: the hallway's share. */
-        hallway: longRail + shoes + bulky,
+        /** Coats in one tier, shoes and what the mezzanine cannot hold: the hallway's share. */
+        hallway: hallwayRun(longRail),
         /** The same with coats in two tiers: the hallway's first concession. */
-        hallwayTwoTiers: Math.ceil(longRail / 2) + shoes + bulky,
+        hallwayTwoTiers: hallwayRun(Math.ceil(longRail / 2)),
         /** Everyday clothes in two tiers and the shelf blocks: the bedrooms' share. */
         clothes:
-            Math.ceil(((storage.shortHangers ?? 30) * SHORT_HANGER_MM) / 2) +
-            (storage.shelfBlocks ?? 1) * SHELF_BLOCK_MM,
-        bookcases: Math.ceil(BOOK_METERS[storage.bookMeters ?? "1-3"] / BOOKCASE_SHELF_METERS),
+            Math.ceil((answers.shortHangers * SHORT_HANGER_MM) / 2) +
+            answers.shelfBlocks * SHELF_BLOCK_MM,
+        bookcases: Math.ceil(BOOK_METERS[answers.bookMeters] / BOOKCASE_SHELF_METERS),
     };
 };
 
-const roundUp = (value: number) => Math.ceil(value / 50) * 50;
+/** One line of the storage summary: what is counted and the wardrobe length it takes. */
+export interface StorageSummaryLine {
+    key: Exclude<keyof StorageBrief, "bookMeters">;
+    label: string;
+    /** The team's rule applied to the answer, e.g. «до 20 вешалок × 12 см = 2,4 м штанги». */
+    detail: string;
+    /** Wardrobe length this line adds, mm; 0 when it fits elsewhere. */
+    lengthMm: number;
+    /** False when the line uses the ordinary family's answer. */
+    answered: boolean;
+}
+
+export interface StorageSummary {
+    lines: StorageSummaryLine[];
+    /** Total wardrobe length at {@link WARDROBE_HEIGHT_MM}, and its two shares. */
+    totalMm: number;
+    hallwayMm: number;
+    bedroomsMm: number;
+    /** Books are kept apart from clothes: shelf metres, about how many books, bookcases. */
+    books: { meters: number; books: number; bookcases: number; answered: boolean };
+}
+
+const lengthFormatter = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+/** «2,4 м» from millimetres. */
+export const formatMetres = (millimetres: number) =>
+    `${lengthFormatter.format(millimetres / 1000)} м`;
+const areaFormatter = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
+
+/** «до 20» for a closed range, «около 50» for an open one: the number we count with. */
+const upTo = (count: number, open: boolean) => `${open ? "около" : "до"} ${count}`;
+
+/**
+ * The storage block's numbers in the team's own terms, for the live summary
+ * under the questions. Uses {@link storageNeeds}, so what the page shows is
+ * what the wardrobes are sized to.
+ */
+export const summarizeStorage = (storage: StorageBrief): StorageSummary => {
+    const answers = withStorageDefaults(storage);
+    const needs = storageNeeds(storage);
+    const answered = (key: keyof StorageBrief) => storage[key] !== undefined;
+
+    const hangers = LONG_HANGERS[answers.longHangers];
+    const longRail = hangers * LONG_HANGER_MM;
+    const short = answers.shortHangers;
+    const shortRail = short * SHORT_HANGER_MM;
+    const blocks = answers.shelfBlocks;
+    const pairs = SHOE_PAIRS[answers.shoePairs];
+    const shoeShelf = pairs * SHOE_SHELF_MM_PER_PAIR;
+    const shoes = shoeShelf / SHOE_SHELVES_PER_SECTION;
+    const bulky = BULKY_ITEMS[answers.bulkyItems];
+    const bulkyFloor = bulkyFloorMm(bulky, longRail + shoes);
+    const bookMeters = BOOK_METERS[answers.bookMeters];
+
+    const lines: StorageSummaryLine[] = [
+        {
+            key: "longHangers",
+            label: "Верхняя одежда",
+            detail:
+                hangers === 0
+                    ? "не храните в шкафу"
+                    : `${upTo(hangers, answers.longHangers === "40+")} ${pluralWord(hangers, "вешалки", "вешалок", "вешалок")} × 12 см = ${formatMetres(longRail)} штанги: шкаф ${formatMetres(longRail)} или ${formatMetres(Math.ceil(longRail / 2))} в два яруса`,
+            lengthMm: longRail,
+            answered: answered("longHangers"),
+        },
+        {
+            key: "shortHangers",
+            label: "Необъёмная одежда",
+            detail:
+                short === 0
+                    ? "не нужна штанга"
+                    : `${plural(short, "вешалка", "вешалки", "вешалок")} × 4 см = ${formatMetres(shortRail)} штанги: ${formatMetres(Math.ceil(shortRail / 2))} шкафа в два яруса`,
+            lengthMm: Math.ceil(shortRail / 2),
+            answered: answered("shortHangers"),
+        },
+        {
+            key: "shelfBlocks",
+            label: "Полки под одежду",
+            detail:
+                blocks === 0
+                    ? "не нужны"
+                    : `${plural(blocks * SHELVES_PER_BLOCK, "полка", "полки", "полок")}: ${plural(blocks, "блок", "блока", "блоков")} по 40 см = ${formatMetres(blocks * SHELF_BLOCK_MM)}`,
+            lengthMm: blocks * SHELF_BLOCK_MM,
+            answered: answered("shelfBlocks"),
+        },
+        {
+            key: "shoePairs",
+            label: "Обувь",
+            detail: `${upTo(pairs, answers.shoePairs === "30+")} пар × 25 см = ${formatMetres(shoeShelf)} полки: секция ${formatMetres(shoes)} на ${SHOE_SHELVES_PER_SECTION} полок`,
+            lengthMm: shoes,
+            answered: answered("shoePairs"),
+        },
+        {
+            key: "bulkyItems",
+            label: "Крупные вещи",
+            detail: `${upTo(bulky, answers.bulkyItems === "6+")} ${pluralWord(bulky, "вещи", "вещей", "вещей")} × 0,5 м² = ${areaFormatter.format((bulky * BULKY_ITEM_MM2) / 1_000_000)} м²: ${
+                bulkyFloor > 0
+                    ? `антресоль ${MEZZANINE_HEIGHT_MM / 10} см над шкафом в прихожей и секция ${formatMetres(bulkyFloor)} в полный рост`
+                    : `на антресоли ${MEZZANINE_HEIGHT_MM / 10} см над шкафом в прихожей`
+            }`,
+            lengthMm: bulkyFloor,
+            answered: answered("bulkyItems"),
+        },
+    ];
+    return {
+        lines,
+        totalMm: needs.hallway + needs.clothes,
+        hallwayMm: needs.hallway,
+        bedroomsMm: needs.clothes,
+        books: {
+            meters: bookMeters,
+            books: bookMeters * BOOKS_PER_METER,
+            bookcases: needs.bookcases,
+            answered: answered("bookMeters"),
+        },
+    };
+};
 
 /**
  * Wardrobes of exactly the needed length: the catalogue piece whose length
@@ -142,7 +329,15 @@ export interface BriefRoom {
     signature: string;
     kind: FurnishableRoomKind;
     areaM2: number;
+    /**
+     * A bedroom that is also the only living room, e.g. a lone unnamed room:
+     * it keeps the TV, and from {@link STUDIO_SOFA_MIN_M2} the sofa as well.
+     */
+    studio?: boolean;
 }
+
+/** From this area a studio's bed leaves room for a sofa and a coffee table too. */
+export const STUDIO_SOFA_MIN_M2 = 20;
 
 export interface BriefAllocation {
     /** The set each room starts its ladder from, its main piece first. */
@@ -165,12 +360,15 @@ const piece = (definitionId: string, count = 1, size?: SelectedPiece["size"]): S
 const wardrobeFor = (areaM2: number) =>
     areaM2 < 11 ? "wardrobe-small" : areaM2 < 14 ? "wardrobe-medium" : "wardrobe-large";
 
+/** A baby's bed gets no bedside table; the cradle stays for plans saved before the baby cot. */
+const COT_IDS = new Set(["baby-cot", "cradle"]);
+
 const bedsideCount = (setting: NonNullable<ApartmentBrief["bedsideTables"]>, sleepers: number) =>
     setting === "none" ? 0 : setting === "one" ? 1 : setting === "two" ? 2 : Math.min(2, sleepers);
 
 const sofaFor = (seats: ApartmentBrief["sofaSeats"], areaM2: number) =>
     seats === 4
-        ? "sofa-four-left"
+        ? "sofa-four"
         : seats === 3
           ? "sofa-three"
           : seats === 2
@@ -191,13 +389,16 @@ const tvPieces = (tv: "large" | "compact"): SelectedPiece[] =>
           ]
         : [piece("tv", 1, { width: 1120, depth: 100 }), piece("tv-console")];
 
-const plural = (count: number, one: string, few: string, many: string) => {
-    const tens = count % 100;
-    const units = count % 10;
-    const word =
-        tens >= 11 && tens <= 14 ? many : units === 1 ? one : units >= 2 && units <= 4 ? few : many;
-    return `${count} ${word}`;
-};
+/** What a studio keeps of a living room, after everything the bedroom needs. */
+const studioPieces = (
+    brief: typeof DEFAULT_APARTMENT_BRIEF & ApartmentBrief,
+    areaM2: number,
+): SelectedPiece[] => [
+    ...(brief.tv === "none" ? [] : tvPieces(brief.tv)),
+    ...(areaM2 >= STUDIO_SOFA_MIN_M2
+        ? [piece(sofaFor(brief.sofaSeats, areaM2)), piece("coffee-table")]
+        : []),
+];
 
 /**
  * Spreads the family over the rooms: every two adults get a bedroom with a
@@ -262,7 +463,7 @@ export const allocateApartmentBrief = (
     let babies = Math.max(0, brief.babies);
     for (const room of cotRooms) {
         if (babies === 0) break;
-        addBed(room.signature, "cradle", 1);
+        addBed(room.signature, "baby-cot", 1);
         babies -= 1;
     }
     if (babies > 0)
@@ -361,7 +562,7 @@ export const allocateApartmentBrief = (
                 }
                 // A cot has none; a single bed one at most; the room holds two.
                 const tables = sleeping
-                    .filter((bed) => bed.id !== "cradle")
+                    .filter((bed) => !COT_IDS.has(bed.id))
                     .reduce(
                         (sum, bed) =>
                             sum +
@@ -384,10 +585,14 @@ export const allocateApartmentBrief = (
                                       : wardrobeFor(room.areaM2),
                               ),
                           ]),
-                    ...(room.kind === "bedroom" && room.areaM2 >= 14 ? [piece("dresser")] : []),
+                    // A studio's TV stand takes the dresser's wall.
+                    ...(room.kind === "bedroom" && room.areaM2 >= 14 && !room.studio
+                        ? [piece("dresser")]
+                        : []),
                     ...bookcase(room, room.kind === "children" && room.areaM2 >= 11),
                     ...(dressing?.signature === room.signature ? [piece("dressing-table")] : []),
                     ...desk,
+                    ...(room.studio ? studioPieces(brief, room.areaM2) : []),
                 ]);
                 break;
             }
@@ -473,8 +678,10 @@ const count = (value: unknown, maximum: number): number | undefined =>
         : undefined;
 
 /**
- * Answers read back from a saved project: anything unknown or out of range is
- * dropped or clamped, so a damaged answer never blocks opening the drawing.
+ * Answers read back from a saved project, the test page or a hand-off:
+ * anything unknown or out of range is dropped or clamped, so a damaged answer
+ * never blocks opening the drawing. The shape is still version 1: the full
+ * test asks nothing the first questionnaire could not store.
  */
 export const normalizeApartmentBrief = (input: unknown): ApartmentBrief | undefined => {
     if (!input || typeof input !== "object" || (input as ApartmentBrief).version !== 1)
@@ -516,7 +723,7 @@ const normalizeStorageBrief = (input: unknown): StorageBrief | undefined => {
     };
     pick("longHangers", Object.keys(LONG_HANGERS));
     pick("shoePairs", Object.keys(SHOE_PAIRS));
-    pick("bulkyItems", Object.keys(BULKY_SECTION_MM));
+    pick("bulkyItems", Object.keys(BULKY_ITEMS));
     pick("bookMeters", Object.keys(BOOK_METERS));
     for (const key of Object.keys(STORAGE_LIMITS) as (keyof typeof STORAGE_LIMITS)[]) {
         const value = count(source[key], STORAGE_LIMITS[key]);

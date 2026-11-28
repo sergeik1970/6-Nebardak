@@ -1,5 +1,6 @@
 import {
     ROOM_KINDS,
+    WALL_THICKNESS_RANGE_MM,
     type DrawWallSegment,
     type DoorOpening,
     type WindowOpening,
@@ -23,6 +24,9 @@ const record = (v: unknown): v is Record<string, unknown> =>
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const point = (v: unknown) => record(v) && finite(v.x) && finite(v.y);
 const optionalLength = (v: unknown) => v === undefined || (finite(v) && v > 0);
+/** The wall card takes 50–600 mm; a file must open whatever the card could save. */
+const wallThickness = (v: unknown) =>
+    finite(v) && v >= WALL_THICKNESS_RANGE_MM.minimum && v <= WALL_THICKNESS_RANGE_MM.maximum;
 const optionalEnum = (v: unknown, values: string[]) =>
     v === undefined || (typeof v === "string" && values.includes(v));
 const unique = (items: unknown[]) => {
@@ -72,7 +76,17 @@ export function parseDrawingProject(text: string): DrawingProjectScene {
     if (!Array.isArray(s.segments) || !Array.isArray(s.doors) || !Array.isArray(s.windows))
         return fail();
     if (!unique(s.segments) || !named(s.doors) || !named(s.windows)) return fail();
-    if (!s.segments.every((v) => record(v) && point(v.start) && point(v.end))) return fail();
+    if (
+        !s.segments.every(
+            (v) =>
+                record(v) &&
+                point(v.start) &&
+                point(v.end) &&
+                (v.loadBearing === undefined || typeof v.loadBearing === "boolean") &&
+                (v.thickness === undefined || wallThickness(v.thickness)),
+        )
+    )
+        return fail();
     if (
         !s.doors.every(
             (v) =>
@@ -118,8 +132,7 @@ export function parseDrawingProject(text: string): DrawingProjectScene {
             ))
     )
         return fail();
-    if (s.wallThickness !== undefined && s.wallThickness !== 50 && s.wallThickness !== 100)
-        return fail();
+    if (s.wallThickness !== undefined && !wallThickness(s.wallThickness)) return fail();
     if (
         s.regions !== undefined &&
         (!record(s.regions) ||

@@ -1,14 +1,28 @@
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
-import { buildRectRoom } from "./project-flow";
+import {
+    buildRectRoom,
+    furnishLogo,
+    furnishWithOrdinaryFamily,
+    furnitureManual,
+    openFurnitureEditor,
+    waitForVariants,
+} from "./project-flow";
 
 // These tests measure the drawing canvas in screen pixels; the project steps
 // above it are covered in project-path.spec.ts, so they keep the old canvas.
+// The first-visit tutorial hint takes a row of its own on a phone and would
+// move the canvas too: it is closed here and tested in planner-tutorials.spec.ts.
 test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
         const style = document.createElement("style");
         style.textContent = "[data-project-bar] { display: none !important; }";
         document.addEventListener("DOMContentLoaded", () => document.head.append(style));
+        try {
+            localStorage.setItem("stylefinder:tutorial-hint-dismissed:v1", "1");
+        } catch {
+            // about:blank before the first navigation has no storage.
+        }
     });
 });
 
@@ -94,16 +108,22 @@ const dragOnBoardWorld = async (
     await page.mouse.up();
 };
 
+/**
+ * Drags the field. A left drag over empty canvas in «Выбрать» draws a
+ * selection frame, so the field moves with the middle button by default;
+ * pass "left" while Space is held.
+ */
 const panOnBoard = async (
     page: Page,
     start: { x: number; y: number },
     end: { x: number; y: number },
+    button: "left" | "middle" = "middle",
 ) => {
     const box = await getRenderedBoardBounds(page);
     await page.mouse.move(box.x + box.width * start.x, box.y + box.height * start.y);
-    await page.mouse.down();
+    await page.mouse.down({ button });
     await page.mouse.move(box.x + box.width * end.x, box.y + box.height * end.y, { steps: 12 });
-    await page.mouse.up();
+    await page.mouse.up({ button });
 };
 
 const getScalePercent = async (page: Page): Promise<number> => {
@@ -1808,6 +1828,10 @@ test("separate room drawing route makes the gridded field primary and creates a 
     await expect(editor).toBeVisible();
     await expect(board).toBeVisible();
     await expect(rail).toBeVisible();
+    await expect(page).toHaveTitle("Планировщик квартиры · StilFanya");
+    const brand = page.getByRole("link", { name: "StilFanya — на главную" });
+    await expect(brand).toHaveAttribute("href", "/");
+    await expect(brand.locator("svg")).toHaveCount(1);
     await expect(page.locator("[data-draw-room-notice='true']")).toContainText(
         "Зажмите левую кнопку",
     );
@@ -2178,6 +2202,130 @@ test("openings are cut from wall material and expose an accessible inspector", a
     await pointOnBoard(page, 0.5, 0.23);
     await expect(page.locator("[data-draw-room-opening='window']")).toHaveCount(1);
     await expect(page.locator("#wall-opening-mask polygon")).toHaveCount(2);
+});
+
+test("a window faces the street and brings a radiator that one undo takes back with it", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Window drawing is covered once");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/planner/draw", { waitUntil: "networkidle" });
+    await page.evaluate(() => localStorage.removeItem("stylefinder:draw-room-editor:v1"));
+    await page.reload({ waitUntil: "networkidle" });
+    // Wall centre lines; the top wall's room face is y = 2050, its street face y = 1950.
+    await drawMeasuredRectangle(page, { x: 3000, y: 2000 }, 6000, 4000);
+    await page.getByRole("button", { name: "Вместить" }).click();
+    const saved = () =>
+        page.evaluate(() =>
+            JSON.parse(localStorage.getItem("stylefinder:draw-room-editor:v1") ?? "{}"),
+        );
+
+    await page.locator("[data-draw-room-step='openings']").click();
+    await page.locator("[data-draw-room-tool='window']").click();
+    const topWall = await getBoardScreenPoint(page, 6000, 2000);
+    await page.mouse.move(topWall.x, topWall.y);
+    // The ghost already shows the radiator the window will bring.
+    await expect(page.locator("[data-draw-room-radiator-preview='true']")).toHaveCount(1);
+    await page.mouse.click(topWall.x, topWall.y);
+
+    const window = page.locator("[data-draw-room-opening='window']");
+    await expect(window).toHaveCount(1);
+    await expect(window).toHaveCSS("stroke", "rgb(62, 137, 173)");
+    // The blue band lies on the street face of the wall, not in the room.
+    await expect(window.locator("line")).toHaveAttribute("y1", "1950");
+    await expect(window.locator("line")).toHaveAttribute("y2", "1950");
+    const radiator = page.locator("[data-draw-room-radiator]");
+    await expect(radiator).toHaveCount(1);
+    await expect
+        .poll(async () => (await saved()).radiators?.[0])
+        .toMatchObject({ wall: "top", width: 850, depth: 80, offset: 2530 });
+    const card = page.locator("[data-draw-room-opening-inspector='window']");
+    await expect(card.locator("[data-draw-room-window-radiator]")).toContainText("850 × 80 мм");
+
+    // Window and radiator came in one step, so one undo removes both.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(window).toHaveCount(0);
+    await expect(radiator).toHaveCount(0);
+    await page.getByRole("button", { name: "Вернуть", exact: true }).click();
+    await expect(window).toHaveCount(1);
+    await expect(radiator).toHaveCount(1);
+
+    // The card adds a radiator back after it was removed, and deleting the
+    // window takes its radiator along.
+    await window.focus();
+    await page.keyboard.press("Enter");
+    await card.getByRole("button", { name: "Изменить радиатор" }).click();
+    await page
+        .locator("[data-draw-room-radiator-inspector='true']")
+        .getByRole("button", { name: "Удалить радиатор" })
+        .click();
+    await expect(radiator).toHaveCount(0);
+    await window.focus();
+    await page.keyboard.press("Enter");
+    await expect(card.locator("[data-draw-room-window-radiator]")).toContainText("Нет");
+    await card.getByRole("button", { name: "Добавить радиатор" }).click();
+    await expect(radiator).toHaveCount(1);
+    await card.getByRole("button", { name: "Удалить окно" }).last().click();
+    await expect(window).toHaveCount(0);
+    await expect(radiator).toHaveCount(0);
+    await expect(page.locator("[data-draw-room-notice='true']")).toContainText(
+        "вместе с радиатором",
+    );
+});
+
+test("a double door hangs two half leaves on both jambs, placed or edited", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Door drawing is covered once");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/planner/draw", { waitUntil: "networkidle" });
+    await page.evaluate(() => localStorage.removeItem("stylefinder:draw-room-editor:v1"));
+    await page.reload({ waitUntil: "networkidle" });
+    await drawMeasuredRectangle(page, { x: 3000, y: 2000 }, 6000, 4000);
+    await page.getByRole("button", { name: "Вместить" }).click();
+
+    await page.locator("[data-draw-room-step='openings']").click();
+    await page.locator("[data-draw-room-door-kind='swing-double']").click();
+    const bottomWall = await getBoardScreenPoint(page, 6000, 6000);
+    await page.mouse.move(bottomWall.x, bottomWall.y);
+    const ghost = page.locator("[data-draw-room-opening-preview='door']");
+    await expect(ghost.locator("circle")).toHaveCount(2);
+    await expect(ghost.locator("path")).toHaveCount(2);
+    await page.mouse.click(bottomWall.x, bottomWall.y);
+
+    const door = page.locator("[data-draw-room-opening='door']");
+    // Each leaf is half the opening wide and its arc ends at the middle.
+    const expectHalfLeaves = async () => {
+        const shape = await door.evaluate((group) => {
+            const lines = Array.from(group.querySelectorAll("line")).map((line) =>
+                ["x1", "y1", "x2", "y2"].map((name) => Number(line.getAttribute(name))),
+            );
+            const ends = Array.from(group.querySelectorAll("path")).map((path) =>
+                (path.getAttribute("d") ?? "").trim().split(/\s+/).slice(-2).map(Number),
+            );
+            return { lines, ends, width: Number(group.getAttribute("data-door-width-mm")) };
+        });
+        const [threshold, ...leaves] = shape.lines;
+        const middle = [(threshold[0] + threshold[2]) / 2, (threshold[1] + threshold[3]) / 2];
+        expect(leaves).toHaveLength(2);
+        for (const [x1, y1, x2, y2] of leaves) {
+            expect(Math.hypot(x2 - x1, y2 - y1)).toBeCloseTo(shape.width / 2, 3);
+        }
+        expect(new Set(leaves.map(([x1, y1]) => `${x1},${y1}`)).size).toBe(2);
+        for (const end of shape.ends) expect(end).toEqual(middle);
+    };
+    await expect(door).toHaveCount(1);
+    await expectHalfLeaves();
+
+    // The card offers no hinge side for a double door, and a hinge chosen
+    // while it was single leaves no trace once it is double again.
+    const card = page.locator("[data-draw-room-opening-inspector='door']");
+    await expect(card.getByRole("button", { name: "Справа", exact: true })).toHaveCount(0);
+    await card.getByRole("button", { name: "Распашная", exact: true }).click();
+    await card.getByRole("button", { name: "Справа", exact: true }).click();
+    await card.getByRole("button", { name: "Двустворчатая", exact: true }).click();
+    await expect(door).toHaveAttribute("data-door-kind", "swing-double");
+    await expectHalfLeaves();
 });
 
 test("partition door width rejects a leaf sweep into other wall material", async ({
@@ -2616,10 +2764,12 @@ test("explicit world-space opening mask keeps hatched walls visible through zoom
         opening.x + opening.width / 2,
         opening.y - 500,
     );
+    // A left drag over empty canvas in «Выбрать» draws a selection frame;
+    // the middle button moves the field.
     await page.mouse.move(panStart.x, panStart.y);
-    await page.mouse.down();
+    await page.mouse.down({ button: "middle" });
     await page.mouse.move(panStart.x + 72, panStart.y, { steps: 8 });
-    await page.mouse.up();
+    await page.mouse.up({ button: "middle" });
     const afterPan = await getViewBox(page);
     expect(Math.abs(afterPan.x - beforePan.x)).toBeGreaterThan(5);
     await assertPaintAndCutout();
@@ -2919,7 +3069,8 @@ test("the plan is worked through steps and furniture is placed on the drawing", 
         // Rooms and furniture need a closed contour first.
         await expect(step("walls")).toHaveAttribute("aria-current", "step");
         await expect(step("rooms")).toBeDisabled();
-        await expect(step("furniture")).toBeDisabled();
+        await expect(furnishLogo(page)).toBeDisabled();
+        await expect(furnitureManual(page)).toBeDisabled();
 
         await zoomPhoneOntoDrawing(page, viewport.width);
         await drawMeasuredRectangle(page, { x: 4000, y: 2000 }, 4000, 3000);
@@ -2935,8 +3086,8 @@ test("the plan is worked through steps and furniture is placed on the drawing", 
         await expect(page.locator("[data-draw-room-room-inspector='true']")).toBeVisible();
         await expect(page.locator("[aria-label='Инструменты чертежа']")).toHaveCount(0);
 
-        await step("furniture").click();
-        await expect(step("furniture")).toHaveAttribute("aria-current", "step");
+        await furnitureManual(page).click();
+        await expect(furnitureManual(page)).toHaveAttribute("aria-current", "step");
         await expect(page.locator("[data-draw-room-room-inspector='true']")).toHaveCount(0);
         await chooseFurniture(page, "single-bed");
         // Turned along the 3,9 m wall, the 2 m bed fits the 1,4 m deep room.
@@ -3035,7 +3186,7 @@ test("furniture goes into the selected room, against its walls", async ({ page }
         .locator("[data-draw-room-region-item][data-selected='true'] select")
         .selectOption("bedroom");
 
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
     const panel = page.locator("[aria-label='Мебель на чертеже']");
     await expect(panel.locator("[data-furniture-room]")).toHaveText("Спальня");
     // A bedroom lists the living and bedroom section first.
@@ -3097,7 +3248,7 @@ test("the furniture catalogue opens by sections like Remplanner", async ({ page 
     await page.getByRole("button", { name: "Вместить" }).click();
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("bedroom");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
 
     const panel = page.locator("[aria-label='Мебель на чертеже']");
     const sections = panel.locator("[data-furniture-section]");
@@ -3149,7 +3300,7 @@ test("a piece takes a standard size from the designer's drawings", async ({ page
     await page.getByRole("button", { name: "Вместить" }).click();
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("living");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
 
     const panel = page.locator("[aria-label='Мебель на чертеже']");
     await chooseFurniture(page, "sofa-bed");
@@ -3187,7 +3338,7 @@ test("a kitchen is fitted with base and upper units", async ({ page }, testInfo)
     await page.getByRole("button", { name: "Вместить" }).click();
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("kitchen");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
 
     const panel = page.locator("[aria-label='Мебель на чертеже']");
     await expect(panel.locator("[data-furniture-section]").first()).toContainText(
@@ -3281,7 +3432,7 @@ test("a radiator is placed on the drawing, keeps furniture away and stays after 
     expect(Number(await radiatorBody.getAttribute("y"))).toBe(initialY - 500);
 
     // A radiator wants no furniture in front of it.
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
     await chooseFurniture(page, "single-bed");
     await page.keyboard.press("r");
     const inFront = await getBoardScreenPoint(page, 6000, 3950);
@@ -3319,7 +3470,7 @@ test("the result step lists each room's furniture, saves a PNG and prints the pl
     await kinds.nth(0).selectOption("kitchen");
     await kinds.nth(1).selectOption("bedroom");
 
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
     await chooseFurniture(page, "kitchen-sink");
     const sink = await getBoardScreenPoint(page, 5000, 2400);
     await page.mouse.move(sink.x, sink.y);
@@ -3405,7 +3556,7 @@ test("auto layout rearranges the pieces placed in the room and can be undone", a
             observationRequests.push(request.url());
     });
 
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
     // An empty room has nothing to arrange yet.
     await page.locator("[data-furniture-auto-layout]").click();
     const auto = page.locator("[data-draw-room-auto-layout='true']");
@@ -3462,10 +3613,13 @@ test("auto layout rearranges the pieces placed in the room and can be undone", a
 
     await expect(auto.locator("[data-auto-layout-review]")).toHaveCount(0);
     expect(observationRequests).toEqual([]);
+    await expect(variant).toHaveAttribute("aria-pressed", "true");
 
-    // Undo brings back the hand-placed arrangement.
+    // Undo brings back the hand-placed arrangement, and «Вариант 1» no longer
+    // claims to be what stands in the room.
     await page.keyboard.press("ControlOrMeta+z");
     await expect(pieces).toHaveCount(4);
+    await expect(variant).toHaveAttribute("aria-pressed", "false");
     await expect
         .poll(() =>
             page.evaluate(() => localStorage.getItem("stylefinder:draw-room-editor:v1") ?? ""),
@@ -3699,14 +3853,28 @@ test("draw editor allows pan and wheel zoom while keeping wall dimensions visibl
     await page.mouse.wheel(0, -180);
     await expect.poll(async () => getScalePercent(page), { timeout: 3000 }).toBeGreaterThan(100);
 
+    // A left drag over empty canvas in «Выбрать» draws a selection frame and
+    // leaves the field where it is.
     const beforePan = await getViewBox(page);
+    const box0 = await getRenderedBoardBounds(page);
+    await page.mouse.move(box0.x + box0.width * 0.4, box0.y + box0.height * 0.4);
+    await page.mouse.down();
+    await page.mouse.move(box0.x + box0.width * 0.47, box0.y + box0.height * 0.47, { steps: 8 });
+    await expect(page.locator("[data-draw-room-marquee='true']")).toHaveCount(1);
+    await page.mouse.up();
+    await expect(page.locator("[data-draw-room-marquee='true']")).toHaveCount(0);
+    const afterFrame = await getViewBox(page);
+    expect(Math.abs(afterFrame.x - beforePan.x)).toBeLessThan(1);
+
+    // The middle button moves the field in «Выбрать».
     await panOnBoard(page, { x: 0.34, y: 0.58 }, { x: 0.58, y: 0.58 });
     const afterSelectPan = await getViewBox(page);
     expect(Math.abs(afterSelectPan.x - beforePan.x)).toBeGreaterThan(5);
 
+    // Space with the left button moves it whatever the tool.
     await page.locator("[data-draw-room-tool='wall']").click();
     await page.keyboard.down("Space");
-    await panOnBoard(page, { x: 0.58, y: 0.58 }, { x: 0.34, y: 0.58 });
+    await panOnBoard(page, { x: 0.58, y: 0.58 }, { x: 0.34, y: 0.58 }, "left");
     await page.keyboard.up("Space");
     const afterSpacePan = await getViewBox(page);
     expect(Math.abs(afterSpacePan.x - afterSelectPan.x)).toBeGreaterThan(5);
@@ -4841,7 +5009,7 @@ test("a phone frames the room above the furniture sheet and moves the sheet asid
     await page.goto("/planner/draw", { waitUntil: "networkidle" });
     await drawSimpleRect(page);
 
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
     const sheet = page.locator("[data-draw-room-bottom-sheet]");
     await expect(sheet).toBeVisible();
     // The catalogue covers the canvas's lower half; the whole room sits above it.
@@ -5012,7 +5180,7 @@ test("a piece put in a bed's passage is flagged, not refused", async ({ page }, 
     await page.getByRole("button", { name: "Вместить" }).click();
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("bedroom");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
     const panel = page.locator("[aria-label='Мебель на чертеже']");
     const place = async (id: string, x: number, y: number) => {
         const catalogue = panel.getByRole("button", { name: "Закрыть", exact: true });
@@ -5052,7 +5220,7 @@ test("auto layout works around a pinned bed and loses nothing", async ({ page },
     await page.getByRole("button", { name: "Вместить" }).click();
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("bedroom");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
     const panel = page.locator("[aria-label='Мебель на чертеже']");
     const place = async (id: string, x: number, y: number) => {
         const close = panel.getByRole("button", { name: "Закрыть", exact: true });
@@ -5129,7 +5297,7 @@ test("a piece auto layout cannot fit stays on the plan for the next try", async 
     await page.getByRole("button", { name: "Вместить" }).click();
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("bedroom");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
     const panel = page.locator("[aria-label='Мебель на чертеже']");
     const place = async (id: string, x: number, y: number) => {
         const close = panel.getByRole("button", { name: "Закрыть", exact: true });
@@ -5176,7 +5344,7 @@ test("a carried piece turns to the wall and meets its neighbour, as in Remplanne
     await page.getByRole("button", { name: "Вместить" }).click();
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("living");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
     const saved = () =>
         page.evaluate(
             () =>
@@ -5257,7 +5425,7 @@ test("auto layout lays the kitchen units as one worktop with the uppers over it"
     await page.getByRole("button", { name: "Вместить" }).click();
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("kitchen");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    await openFurnitureEditor(page);
 
     // The person drops the units anywhere in the room.
     const pieces = page.locator("[data-draw-furniture^='furniture-']");
@@ -5457,14 +5625,46 @@ test("a wall carries its own parameters and a narrow door warns about furniture"
             JSON.parse(localStorage.getItem("stylefinder:draw-room-editor:v1") ?? "{}"),
         );
 
-    // An inner wall: non-load-bearing by default, with its own thickness.
+    // An inner wall: nobody has said what it is, so it counts as a
+    // partition and is drawn in the non-bearing style, not the hatch.
+    const nonBearing = page.locator("[data-draw-room-wall-type='non-bearing']");
+    await expect(nonBearing).toHaveCount(1);
     await page.locator("[data-draw-room-tool='select']").click();
     const inside = await getBoardScreenPoint(page, 6000, 3000);
     await page.mouse.click(inside.x, inside.y);
     const card = page.locator("[data-draw-room-wall-inspector='true']");
     await expect(card).toBeVisible();
-    await expect(card.getByLabel("Несущая стена")).not.toBeChecked();
-    await card.getByLabel("Несущая стена").check();
+    const wallType = card.getByRole("group", { name: "Тип стены" });
+    await expect(wallType.getByRole("radio", { name: "Не знаю" })).toBeChecked();
+    await expect(card).toContainText("Пока считаем ненесущей");
+
+    // «Как определить?» opens the wall-material guide over the card. Delete
+    // and Backspace pressed in it belong to the dialog: the selected wall
+    // stays, and Escape gives the focus back to the link.
+    const howToTell = card.getByRole("button", { name: "Как определить?" });
+    await howToTell.click();
+    const guide = page.getByRole("dialog", { name: "Как определить материал стены" });
+    await expect(guide).toBeVisible();
+    await expect(guide.locator("[data-tutorial-topic='wall-material']")).toBeVisible();
+    await expect(page.locator("[data-draw-room-editor='true']")).toHaveAttribute(
+        "data-draw-room-tutorial-topic",
+        "wall-material",
+    );
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Backspace");
+    await expect(guide).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(guide).toBeHidden();
+    await expect(howToTell).toBeFocused();
+    await expect(page.locator("[data-draw-room-editor='true']")).not.toHaveAttribute(
+        "data-draw-room-tutorial-topic",
+        /.+/,
+    );
+    await expect(card).toBeVisible();
+    await expect(nonBearing).toHaveCount(1);
+
+    await wallType.getByRole("radio", { name: "Несущая", exact: true }).check();
+    await expect(nonBearing).toHaveCount(0);
     await card.getByLabel("Толщина, мм").fill("150");
     await card.getByLabel("Толщина, мм").press("Enter");
     await expect
@@ -5477,6 +5677,33 @@ test("a wall carries its own parameters and a narrow door warns about furniture"
         )
         .toBeGreaterThan(0);
     await expect((await saved()).wallThickness).toBe(100);
+
+    // An outer wall marked as a partition takes the light style; «Не знаю»
+    // clears the mark and the outer wall bears again.
+    await page.getByRole("button", { name: "Снять выделение стены" }).click();
+    const outer = await getBoardScreenPoint(page, 4500, 2000);
+    await page.mouse.click(outer.x, outer.y);
+    await expect(wallType.getByRole("radio", { name: "Не знаю" })).toBeChecked();
+    await wallType.getByRole("radio", { name: "Ненесущая (перегородка)" }).check();
+    await expect(nonBearing).toHaveCount(1);
+    await expect
+        .poll(
+            async () =>
+                (await saved()).segments.filter(
+                    (wall: { loadBearing?: boolean }) => wall.loadBearing === false,
+                ).length,
+        )
+        .toBeGreaterThan(0);
+    await wallType.getByRole("radio", { name: "Не знаю" }).check();
+    await expect(nonBearing).toHaveCount(0);
+    await expect
+        .poll(
+            async () =>
+                (await saved()).segments.filter(
+                    (wall: { loadBearing?: boolean }) => wall.loadBearing === false,
+                ).length,
+        )
+        .toBe(0);
 
     // A narrow opening is allowed, and warned about once.
     await page.getByRole("button", { name: "Снять выделение стены" }).click();
@@ -5496,64 +5723,232 @@ test("a wall carries its own parameters and a narrow door warns about furniture"
     await expect(warning).toBeHidden();
 });
 
-test("«Обставить квартиру» furnishes every room in one step that undo takes back", async ({
+/** The pieces on the plan as definition and place: tells one shown variant from another. */
+const shownPlan = (page: Page) =>
+    page.locator("[data-draw-furniture^='furniture-']").evaluateAll((nodes) =>
+        nodes
+            .map(
+                (node) =>
+                    `${node.getAttribute("data-definition-id")}@${node.getAttribute("transform")}`,
+            )
+            .sort()
+            .join("|"),
+    );
+
+test("the StilFanya logo furnishes an unnamed room in three variants, saved as one undo step", async ({
     page,
 }, testInfo) => {
-    test.setTimeout(120_000);
+    test.setTimeout(180_000);
     test.skip(testInfo.project.name !== "desktop-chromium", "Solver flow runs once on desktop");
     await page.goto("/planner");
-    await buildRectRoom(page);
-    await page.locator("[data-draw-room-step='rooms']").click();
-    await page.locator("[data-draw-room-region-item] select").first().selectOption("bedroom");
-
-    await page.locator("[data-draw-room-step='furniture']").click();
-    await page.locator("[data-furniture-auto-layout]").click();
-    const apartment = page.locator("[data-apartment-furnish='true']");
-    await expect(apartment.getByRole("checkbox")).toBeChecked();
-    await apartment.getByRole("button", { name: "Обставить квартиру" }).click();
-    // The first run asks about the family; an ordinary one is a single click.
-    const brief = page.getByRole("dialog", { name: "Расскажите о семье" });
-    await brief.getByRole("button", { name: "Обычная семья — подберите сами" }).click();
-    await expect(brief).toBeHidden();
-
-    await expect(apartment.locator("[data-apartment-furnish-outcome='furnished']")).toHaveCount(1, {
-        timeout: 60_000,
-    });
-    await expect(apartment.getByRole("status").first()).toContainText("Обставлено комнат: 1 из 1");
+    await buildRectRoom(page, "3,6", "4,4");
     const pieces = page.locator("[data-draw-furniture^='furniture-']");
+    await expect(furnishLogo(page)).toBeEnabled();
+
+    const bar = await furnishWithOrdinaryFamily(page);
+    const tabs = bar.getByRole("tab");
+    await expect(tabs).toHaveCount(3);
+    await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+    for (const name of ["Выбрать", "Сгенерировать ещё", "Редактировать", "Отмена"])
+        await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
+    // A preview only: the pieces are on the plan, the saved plan has none.
     await expect(pieces).not.toHaveCount(0);
+    expect((await savedPlan(page)).furniture ?? []).toEqual([]);
+
+    // The arrow keys move between the tabs, and the plan shows the chosen one.
+    const first = await shownPlan(page);
+    await tabs.first().focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+    await expect(tabs.nth(1)).toBeFocused();
+    await expect.poll(() => shownPlan(page)).not.toBe(first);
+
+    // Esc leaves the plan as it was.
+    await page.keyboard.press("Escape");
+    await expect(bar).toBeHidden();
+    await expect(pieces).toHaveCount(0);
+    await expect(furnishLogo(page)).toBeFocused();
+
+    // The answers are kept: the logo now goes straight to the variants.
+    await furnishLogo(page).click();
+    await expect(page.getByRole("dialog", { name: "Расскажите о семье" })).toBeHidden();
+    await waitForVariants(page);
+
+    // The toolbar's «Отменить», like Ctrl+Z, closes the variants: the plan
+    // under them, the family's answers included, stays as it was.
+    const answers = (await savedExtras(page)).brief;
+    expect(answers).toBeTruthy();
+    await historyButton(page, "Отменить").click();
+    await expect(bar).toBeHidden();
+    await expect(pieces).toHaveCount(0);
+    await expect(page.locator("[data-draw-room-preview='true']")).toHaveCount(1);
+    expect((await savedExtras(page)).brief).toEqual(answers);
+    await furnishLogo(page).click();
+    await expect(page.getByRole("dialog", { name: "Расскажите о семье" })).toBeHidden();
+    await waitForVariants(page);
+    await bar.getByRole("button", { name: "Выбрать", exact: true }).click();
+    await expect(bar).toBeHidden();
     const placed = await pieces.count();
     expect(placed).toBeGreaterThan(2);
+    await expect.poll(async () => (await savedPlan(page)).furniture?.length).toBe(placed);
 
-    // The whole apartment is one step: a single undo empties the room again.
-    await page.keyboard.press("Escape");
+    // The whole variant is one step: a single undo empties the room again.
     await page.getByRole("button", { name: "Отменить", exact: true }).click();
     await expect(pieces).toHaveCount(0);
+    await expect.poll(async () => (await savedPlan(page)).furniture?.length ?? 0).toBe(0);
+});
+
+test("«Сгенерировать ещё» brings variants not shown before, and «Редактировать» opens the catalogue", async ({
+    page,
+}, testInfo) => {
+    test.setTimeout(180_000);
+    test.skip(testInfo.project.name !== "desktop-chromium", "Solver flow runs once on desktop");
+    await page.goto("/planner");
+    await buildRectRoom(page, "3,6", "4,4");
+    const bar = await furnishWithOrdinaryFamily(page);
+    const tabs = bar.getByRole("tab");
+    const plans = async () => {
+        const shown: string[] = [];
+        for (let index = 0; index < (await tabs.count()); index += 1) {
+            await tabs.nth(index).click();
+            await expect(tabs.nth(index)).toHaveAttribute("aria-selected", "true");
+            shown.push(await shownPlan(page));
+        }
+        return shown;
+    };
+    const before = await plans();
+
+    await bar.getByRole("button", { name: "Сгенерировать ещё", exact: true }).click();
+    await expect(bar).toHaveAttribute("data-running", "false", { timeout: 60_000 });
+    await expect(tabs.first()).toBeVisible();
+    const after = await plans();
+    expect(after.length).toBeGreaterThan(0);
+    for (const plan of after) expect(before).not.toContain(plan);
+
+    // «Редактировать» saves the variant on show and opens the catalogue on it.
+    await bar.getByRole("button", { name: "Редактировать", exact: true }).click();
+    await expect(bar).toBeHidden();
+    const editor = page.locator("[aria-label='Мебель на чертеже']");
+    await expect(editor).toBeVisible();
+    await expect(editor.locator("[data-furniture-flyout]")).toBeVisible();
+    await expect(editor.locator("[data-furniture-section][aria-expanded='true']")).toBeFocused();
+    await expect(furnitureManual(page)).toHaveAttribute("aria-current", "step");
+    await expect
+        .poll(async () => (await savedPlan(page)).furniture?.length ?? 0)
+        .toBeGreaterThan(0);
+});
+
+test("a pinned bed stays the room's only bed when the logo arranges the rest", async ({
+    page,
+}, testInfo) => {
+    test.setTimeout(180_000);
+    test.skip(testInfo.project.name !== "desktop-chromium", "Solver flow runs once on desktop");
+    await page.goto("/planner");
+    await buildRectRoom(page, "3,6", "4,4");
+    const bar = await furnishWithOrdinaryFamily(page);
+    await bar.getByRole("button", { name: "Редактировать", exact: true }).click();
+    await expect(bar).toBeHidden();
+
+    // The person keeps the bed where it stands and asks for the rest again.
+    const bed = page.locator("[data-definition-id='double-bed']");
+    await expect(bed).toHaveCount(1);
+    await bed.click();
+    await page.getByRole("button", { name: "Закрепить", exact: true }).click();
+    await expect(bed).toHaveAttribute("data-locked", "true");
+    const spot = await bed.getAttribute("transform");
+
+    await furnishLogo(page).click();
+    await waitForVariants(page);
+    const tabs = bar.getByRole("tab");
+    for (let index = 0; index < (await tabs.count()); index += 1) {
+        await tabs.nth(index).click();
+        await expect(bed).toHaveCount(1);
+        await expect(bed).toHaveAttribute("data-locked", "true");
+        await expect(bed).toHaveAttribute("transform", spot ?? "");
+    }
+    await bar.getByRole("button", { name: "Выбрать", exact: true }).click();
+    await expect(bar).toBeHidden();
+    await expect
+        .poll(async () =>
+            ((await savedPlan(page)).furniture ?? [])
+                .filter((piece) => piece.definitionId.endsWith("-bed"))
+                .map((piece) => piece.locked),
+        )
+        .toEqual([true]);
+});
+
+test("one adult in an unnamed 3,6 × 4,4 m room gets a bed, and «Не всё поместилось» lets them give a piece up", async ({
+    page,
+}, testInfo) => {
+    test.setTimeout(180_000);
+    test.skip(testInfo.project.name !== "desktop-chromium", "Solver flow runs once on desktop");
+    await page.goto("/planner");
+    await buildRectRoom(page, "3,6", "4,4");
+    await furnishLogo(page).click();
+    const brief = page.getByRole("dialog", { name: "Расскажите о семье" });
+    await brief
+        .getByRole("group", { name: /взрослых спит/ })
+        .getByRole("radio", { name: "1", exact: true })
+        .check();
+    await brief
+        .getByRole("group", { name: /Телевизор/ })
+        .getByRole("radio", { name: /до 50/ })
+        .check();
+    await brief
+        .getByRole("group", { name: /Письменные столы/ })
+        .getByRole("radio", { name: "1", exact: true })
+        .check();
+    await brief.getByRole("checkbox", { name: /Нужен туалетный столик/ }).check();
+    await brief.getByRole("button", { name: "Сохранить и обставить" }).click();
+
+    // Not «Ни одну комнату не удалось обставить»: the room is the bedroom, with the TV.
+    const shortfall = page.getByRole("dialog", { name: "Не всё поместилось" });
+    await expect(shortfall).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator("[data-definition-id='double-bed']")).toHaveCount(1);
+    await expect(page.locator("[data-definition-id='tv']")).toHaveCount(1);
+    await expect(page.locator("[data-draw-room-notice='true']")).not.toContainText(
+        "Ни одну комнату",
+    );
+    await expect(shortfall).toContainText("Помещение 1");
+    const giveUp = shortfall.getByRole("group", { name: "Чем пренебречь" });
+    // The bed is what the room is for: it is never offered.
+    await expect(giveUp.getByRole("checkbox", { name: /Кровать/ })).toHaveCount(0);
+    const recount = shortfall.getByRole("button", { name: "Пересчитать без отмеченного" });
+    await expect(recount).toBeDisabled();
+    await giveUp.getByRole("checkbox", { name: /Туалетный столик/ }).check();
+    await recount.click();
+
+    const bar = page.locator("[data-furnish-variants='true']");
+    await expect(bar).toHaveAttribute("data-running", "false", { timeout: 60_000 });
+    await waitForVariants(page);
+    await expect(page.locator("[data-definition-id='dressing-table']")).toHaveCount(0);
+    await expect(page.locator("[data-definition-id='double-bed']")).toHaveCount(1);
 });
 
 test("the family brief is asked once, saved with the plan and shapes the furniture", async ({
     page,
 }, testInfo) => {
-    test.setTimeout(120_000);
+    test.setTimeout(180_000);
     test.skip(testInfo.project.name !== "desktop-chromium", "Solver flow runs once on desktop");
     await page.goto("/planner");
     await buildRectRoom(page);
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("bedroom");
-    await page.locator("[data-draw-room-step='furniture']").click();
-    await page.locator("[data-furniture-auto-layout]").click();
-    const apartment = page.locator("[data-apartment-furnish='true']");
-    await expect(apartment.locator("[data-apartment-brief-summary]")).toContainText(
-        "Анкета не заполнена",
-    );
 
-    await apartment.getByRole("button", { name: "Обставить квартиру" }).click();
+    await furnishLogo(page).click();
     const brief = page.getByRole("dialog", { name: "Расскажите о семье" });
-    await brief.getByLabel("Детей от 3 лет").fill("1");
-    await brief.getByLabel("Прикроватные тумбы").selectOption("none");
-    // Block 3 opens on request; its answers size the wardrobes.
-    await brief.getByLabel("Посчитать шкафы по вещам").check();
-    await brief.getByLabel(/Обувь, пар/).selectOption("30+");
+    await brief
+        .getByRole("group", { name: /детей от 3 лет/i })
+        .getByRole("radio", { name: "1", exact: true })
+        .check();
+    await brief
+        .getByRole("group", { name: /Прикроватные тумбочки/ })
+        .getByRole("radio", { name: "Не нужны" })
+        .check();
+    await brief
+        .getByRole("group", { name: /пар обуви/ })
+        .getByRole("radio", { name: "Больше 30" })
+        .check();
     // «Больше мест хранения» goes to the top of the ranking.
     await brief.getByRole("button", { name: "Выше: Больше мест хранения" }).click();
     await expect(brief.locator("[data-brief-priority]").first()).toHaveAttribute(
@@ -5563,26 +5958,1109 @@ test("the family brief is asked once, saved with the plan and shapes the furnitu
     await brief.getByRole("button", { name: "Сохранить и обставить" }).click();
     await expect(brief).toBeHidden();
 
-    await expect(apartment.locator("[data-apartment-furnish-outcome]")).toHaveCount(1, {
-        timeout: 60_000,
-    });
+    const bar = await waitForVariants(page);
     // One bedroom for two adults: the child is named, not dropped.
-    await expect(apartment.getByRole("status").first()).toContainText("1 ребёнку");
-    await expect(page.locator("[data-draw-furniture]")).not.toHaveCount(0);
+    await expect(bar).toContainText("1 ребёнку");
     await expect(page.locator("[data-definition-id='double-bed']")).toHaveCount(1);
     await expect(page.locator("[data-definition-id='bedside-table']")).toHaveCount(0);
-    await expect(apartment.locator("[data-apartment-brief-summary]")).toContainText(
+    const summary = bar.locator("[data-furnish-brief-summary]");
+    await expect(summary).toContainText("2 взрослых, 1 ребёнок");
+    await expect(summary).toContainText("шкафы по вещам");
+    await bar.getByRole("button", { name: "Выбрать", exact: true }).click();
+    await expect(bar).toBeHidden();
+
+    // The answers are part of the saved plan: after a reload the logo asks nothing.
+    await page.reload();
+    await furnishLogo(page).click();
+    await waitForVariants(page);
+    await expect(page.getByRole("dialog", { name: "Расскажите о семье" })).toBeHidden();
+    await expect(bar.locator("[data-furnish-brief-summary]")).toContainText(
         "2 взрослых, 1 ребёнок",
     );
-    await expect(apartment.locator("[data-apartment-brief-summary]")).toContainText(
-        "шкафы по вещам",
+});
+
+test("the test page's answers wait for a room, then furnish it in the planner", async ({
+    page,
+}, testInfo) => {
+    test.setTimeout(180_000);
+    test.skip(testInfo.project.name !== "desktop-chromium", "Solver flow runs once on desktop");
+    // No room yet: the planner keeps the answers and says what to do.
+    await page.goto("/questionnaire");
+    await page
+        .getByRole("group", { name: /детей от 3 лет/i })
+        .getByRole("radio", { name: "1", exact: true })
+        .check();
+    await page.getByRole("button", { name: "Расставить мебель" }).click();
+    await expect(page).toHaveURL(/\/planner(\?|$)/);
+    await expect(page).not.toHaveURL(/step=furnish/);
+    await expect(page.locator("[data-draw-room-notice='true']")).toContainText(
+        "Нарисуйте комнату — затем нажмите логотип Стильфаня",
+    );
+    await expect.poll(async () => (await savedExtras(page)).brief?.children).toBe(1);
+
+    // The room drawn from the template keeps those answers: the logo asks nothing.
+    await buildRectRoom(page, "3,6", "4,4");
+    await expect.poll(async () => (await savedExtras(page)).brief?.children).toBe(1);
+    await furnishLogo(page).click();
+    await expect(page.getByRole("dialog", { name: "Расскажите о семье" })).toBeHidden();
+    const kept = await waitForVariants(page);
+    await expect(kept.locator("[data-furnish-brief-summary]")).toContainText("1 ребёнок");
+    await kept.getByRole("button", { name: "Отмена", exact: true }).click();
+    await expect(kept).toBeHidden();
+
+    // With a room the planner opens straight on the variants.
+    await page.goto("/questionnaire");
+    await page
+        .getByRole("group", { name: /взрослых спит/ })
+        .getByRole("radio", { name: "1", exact: true })
+        .check();
+    await page.getByRole("button", { name: "Расставить мебель" }).click();
+    await expect(page).toHaveURL(/\/planner(\?|$)/);
+    const bar = await waitForVariants(page);
+    await expect(bar.getByRole("tab")).not.toHaveCount(0);
+    await expect(bar.locator("[data-furnish-brief-summary]")).toContainText("1 взрослый");
+    await expect(page).not.toHaveURL(/step=furnish/);
+
+    // Taken once: a reload does not furnish again.
+    await page.reload();
+    await expect(page.locator("[data-draw-room-board='true']")).toBeVisible();
+    await expect(bar).toHaveCount(0);
+});
+
+/** The saved plan, as the planner writes it after every change. */
+const savedPlan = (page: Page) =>
+    page.evaluate(
+        () =>
+            JSON.parse(localStorage.getItem("stylefinder:draw-room-editor:v1") ?? "{}") as {
+                segments: { start: { x: number; y: number }; end: { x: number; y: number } }[];
+                doors: { width: number; offset: number }[];
+                furniture?: {
+                    x: number;
+                    rotation: number;
+                    definitionId: string;
+                    locked?: boolean;
+                }[];
+            },
     );
 
-    // The answers are part of the saved plan.
+/** The toolbar's «Отменить» and «Вернуть». */
+const historyButton = (page: Page, name: "Отменить" | "Вернуть") =>
+    page.locator("[aria-label='Действия чертежа']").getByRole("button", { name, exact: true });
+
+/** Opens the starter door's card from the keyboard. */
+const openStarterDoorCard = async (page: Page) => {
+    await page.locator("[data-draw-room-step='openings']").click();
+    await page.locator("[data-draw-room-opening='door']").first().focus();
+    await page.keyboard.press("Enter");
+    const card = page.locator("[data-draw-room-opening-inspector='door']");
+    await expect(card).toBeVisible();
+    return card;
+};
+
+/** A double bed in the middle of the room, placed on the furniture step. */
+const placeBedInRoom = async (page: Page) => {
+    await openFurnitureEditor(page);
+    await chooseFurniture(page, "double-bed");
+    const room = await page.locator("[data-draw-room-preview='true']").boundingBox();
+    if (!room) throw new Error("The room is not drawn");
+    await page.mouse.move(room.x + room.width / 2, room.y + room.height / 2);
+    await page.mouse.click(room.x + room.width / 2, room.y + room.height / 2);
+    const pieces = page.locator("[data-draw-furniture^='furniture-']");
+    await expect(pieces).toHaveCount(1);
+    return { room, pieces };
+};
+
+test("Ctrl+Z in the door card undoes the plan, and a typed 1200 comes back in one step", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Keyboard undo is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const card = await openStarterDoorCard(page);
+    const door = page.locator("[data-draw-room-opening='door']").first();
+    const width = card.getByLabel("Ширина, мм");
+    await expect(width).toHaveValue("900");
+
+    // 1, 12 and 120 are narrower than any door: they wait on screen
+    // instead of springing back to 900 under the fingers.
+    await width.click();
+    await width.press("ControlOrMeta+a");
+    await width.pressSequentially("1200", { delay: 50 });
+    await expect(width).toHaveValue("1200");
+    await expect(door).toHaveAttribute("data-door-width-mm", "1200");
+
+    // The focus stays in the field; Ctrl+Z is the plan's, and one is enough.
+    await expect(width).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(door).toHaveAttribute("data-door-width-mm", "900");
+    await expect(width).toHaveValue("900");
+    await expect(width).toBeFocused();
+    await expect(page.locator("[data-draw-room-notice='true']")).toContainText(
+        "Последнее действие отменено",
+    );
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect(door).toHaveAttribute("data-door-width-mm", "1200");
+    await expect(width).toHaveValue("1200");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(width).toHaveValue("900");
+
+    // A beginning the plan never took goes first, as text undo would.
+    await width.press("ControlOrMeta+a");
+    await width.pressSequentially("1", { delay: 50 });
+    await expect(width).toHaveValue("1");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(width).toHaveValue("900");
+    await expect(door).toHaveAttribute("data-door-width-mm", "900");
+
+    // Spinner steps in a row are one step as well.
+    for (let step = 0; step < 4; step += 1) await width.press("ArrowUp");
+    await expect(door).toHaveAttribute("data-door-width-mm", "940");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(door).toHaveAttribute("data-door-width-mm", "900");
+    await expect(width).toHaveValue("900");
+});
+
+test("undo reaches the plan on the openings, rooms and furniture steps", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Keyboard undo is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+
+    // Openings: a typed offset commits clamped values on the way; one Ctrl+Z.
+    const card = await openStarterDoorCard(page);
+    const offset = card.getByLabel("От начала стены, мм");
+    const startOffset = (await savedPlan(page)).doors[0].offset;
+    await offset.click();
+    await offset.press("ControlOrMeta+a");
+    await offset.pressSequentially("1500", { delay: 50 });
+    await expect.poll(async () => (await savedPlan(page)).doors[0].offset).toBe(1500);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await savedPlan(page)).doors[0].offset).toBe(startOffset);
+    await expect(offset).toHaveValue(String(startOffset));
+    await card.getByRole("button", { name: "Закрыть параметры проёма" }).click();
+
+    // Rooms: a typed name is one step, and the field shows the old name again.
+    await page.locator("[data-draw-room-step='rooms']").click();
+    const item = page.locator("[data-draw-room-region-item]").first();
+    const name = item.locator("input");
+    await expect(name).toHaveValue("Помещение 1");
+    await name.click();
+    await name.press("ControlOrMeta+a");
+    await name.pressSequentially("Спальня родителей", { delay: 20 });
+    // The space between the words stays while typing.
+    await expect(name).toHaveValue("Спальня родителей");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(name).toHaveValue("Помещение 1");
+    await expect(name).toBeFocused();
+    const kind = item.locator("select");
+    await kind.selectOption("bedroom");
+    await expect(kind).toHaveValue("bedroom");
+    await kind.focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(kind).toHaveValue("");
+
+    // Furniture: arrow nudges in a row are one step.
+    const { room, pieces } = await placeBedInRoom(page);
+    const placedX = (await savedPlan(page)).furniture?.[0].x ?? 0;
+    for (let step = 0; step < 5; step += 1) await page.keyboard.press("ArrowRight");
+    await expect.poll(async () => (await savedPlan(page)).furniture?.[0].x).toBe(placedX + 50);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await savedPlan(page)).furniture?.[0].x).toBe(placedX);
+    await expect(pieces).toHaveCount(1);
+
+    // A piece held for placing goes back first; only the next Ctrl+Z undoes.
+    await chooseFurniture(page, "armchair");
+    const ghost = page.locator("[data-draw-furniture='preview']");
+    await page.mouse.move(room.x + room.width * 0.25, room.y + room.height * 0.3);
+    await expect(ghost).toHaveCount(1);
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.mouse.move(room.x + room.width * 0.3, room.y + room.height * 0.3);
+    await expect(ghost).toHaveCount(0);
+    await expect(pieces).toHaveCount(1);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(pieces).toHaveCount(0);
+});
+
+test("keys pressed in a dialog never edit the plan behind it", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Keyboard isolation is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const card = await openStarterDoorCard(page);
+    const door = page.locator("[data-draw-room-opening='door']");
+    await card.getByLabel("Ширина, мм").fill("650");
+    const warning = page.getByRole("dialog", { name: "Проём 700 мм или меньше" });
+    await expect(warning).toBeVisible();
+    // The door stays selected behind the warning: Delete would remove it.
+    for (const key of ["Delete", "Backspace", "ControlOrMeta+z"]) await page.keyboard.press(key);
+    await expect(warning).toBeVisible();
+    await expect(door).toHaveCount(1);
+    await expect(door).toHaveAttribute("data-door-width-mm", "650");
+    await warning.getByRole("button", { name: "Понятно" }).click();
+    await expect(warning).toBeHidden();
+    await expect(door).toHaveCount(1);
+    await expect(card).toBeVisible();
+
+    // A chosen piece of furniture is just as safe under the family brief.
+    const { pieces } = await placeBedInRoom(page);
+    await expect(page.locator("[data-draw-furniture][data-selected='true']")).toHaveCount(1);
+    const before = (await savedPlan(page)).furniture;
+    await furnishLogo(page).click();
+    const brief = page.getByRole("dialog", { name: "Расскажите о семье" });
+    await expect(brief).toBeVisible();
+    for (const key of ["Delete", "Backspace", "r", "e", "ArrowRight", "ControlOrMeta+z"])
+        await page.keyboard.press(key);
+    await expect(brief).toBeVisible();
+    await expect(pieces).toHaveCount(1);
+    expect((await savedPlan(page)).furniture).toEqual(before);
+    await brief.getByRole("button", { name: "Отмена" }).click();
+    await expect(brief).toBeHidden();
+    await expect(pieces).toHaveCount(1);
+});
+
+test("a piece clicked after a search takes Delete and Ctrl+Z, and «Отменить» puts a held piece back first", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Keyboard undo is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const { room, pieces } = await placeBedInRoom(page);
+
+    // Pressing a piece starts a drag and keeps the browser from moving the
+    // focus; the search box typed into before must still let go of the keys.
+    const search = page.getByLabel("Поиск мебели");
+    await search.fill("кровать");
+    await search.fill("");
+    await expect(search).toBeFocused();
+    await pieces.first().click();
+    await expect(search).not.toBeFocused();
+    await page.keyboard.press("Delete");
+    await expect(pieces).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(pieces).toHaveCount(1);
+
+    // The toolbar button, like Ctrl+Z, puts a piece held for placing back
+    // first; only the next press undoes the plan.
+    await chooseFurniture(page, "armchair");
+    const ghost = page.locator("[data-draw-furniture='preview']");
+    await page.mouse.move(room.x + room.width * 0.25, room.y + room.height * 0.3);
+    await expect(ghost).toHaveCount(1);
+    await historyButton(page, "Отменить").click();
+    await page.mouse.move(room.x + room.width * 0.3, room.y + room.height * 0.3);
+    await expect(ghost).toHaveCount(0);
+    await expect(pieces).toHaveCount(1);
+    await historyButton(page, "Отменить").click();
+    await expect(pieces).toHaveCount(0);
+});
+
+test("«Отменить» ends a wall being drawn, and Space presses a history button reached with Tab", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Keyboard undo is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const segments = async () => (await savedPlan(page)).segments.length;
+    const before = await segments();
+    const ys = (await savedPlan(page)).segments.flatMap((wall) => [wall.start.y, wall.end.y]);
+    const xs = (await savedPlan(page)).segments.flatMap((wall) => [wall.start.x, wall.end.x]);
+    // A free wall below the room, drawn click by click: the chain then
+    // goes on from the end of the wall it just drew.
+    const y = Math.max(...ys) + 1000;
+    await page.locator("[data-draw-room-step='walls']").click();
+    await page.locator("[data-draw-room-tool='wall']").click();
+    const start = await getBoardScreenPoint(page, Math.min(...xs), y);
+    const end = await getBoardScreenPoint(page, Math.min(...xs) + 2000, y);
+    await page.mouse.click(start.x, start.y);
+    await page.mouse.move(end.x, end.y, { steps: 6 });
+    await page.mouse.click(end.x, end.y);
+    await expect.poll(segments).toBe(before + 1);
+    await expect(page.locator("[data-draw-room-wall-live-preview]")).toHaveCount(1);
+
+    // Undoing that wall leaves nothing to continue from: the chain ends.
+    await historyButton(page, "Отменить").click();
+    await expect.poll(segments).toBe(before);
+    const further = await getBoardScreenPoint(page, Math.min(...xs) + 2000, y + 1500);
+    await page.mouse.move(further.x, further.y, { steps: 6 });
+    await expect(page.locator("[data-draw-room-wall-live-preview]")).toHaveCount(0);
+
+    // A keyboard reaches «Вернуть» with Tab and presses it with Space; the
+    // board does not switch to panning.
+    await historyButton(page, "Отменить").focus();
+    await page.keyboard.press("Tab");
+    await expect(historyButton(page, "Вернуть")).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect.poll(segments).toBe(before + 1);
+    await expect(page.locator("[data-draw-room-notice='true']")).not.toContainText(
+        "Режим перемещения",
+    );
+});
+
+test("undo and redo keep 44 px touch targets in a phone's header", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-chromium", "The phone header is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    for (const name of ["Отменить", "Вернуть"] as const) {
+        const box = await historyButton(page, name).boundingBox();
+        expect(box?.width).toBeGreaterThanOrEqual(44);
+        expect(box?.height).toBeGreaterThanOrEqual(44);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        await page.evaluate(() => window.innerWidth),
+    );
+
+    // Phones have no Ctrl+Z: the buttons are the way back and forth.
+    await historyButton(page, "Отменить").tap();
+    await expect(page.locator("[data-draw-room-preview='true']")).toHaveCount(0);
+    await historyButton(page, "Вернуть").tap();
+    await expect(page.locator("[data-draw-room-preview='true']")).toHaveCount(1);
+});
+
+/** The room's clear faces, from a saved rectangle's wall centre lines. */
+const innerFaces = async (page: Page) => {
+    const plan = await savedPlan(page);
+    const xs = plan.segments.flatMap((wall) => [wall.start.x, wall.end.x]);
+    const ys = plan.segments.flatMap((wall) => [wall.start.y, wall.end.y]);
+    // The drawing's 100 mm walls: each clear face is 50 mm in from the centre line.
+    return {
+        left: Math.min(...xs) + 50,
+        right: Math.max(...xs) - 50,
+        top: Math.min(...ys) + 50,
+        bottom: Math.max(...ys) - 50,
+    };
+};
+
+type SavedExtras = {
+    radiators?: { id: string; offset: number; width: number }[];
+    windows?: { id: string; offset: number; width: number }[];
+    furniture?: { id: string; x: number; y: number; width: number; depth: number }[];
+    /** The family test as the plan keeps it. */
+    brief?: { adults?: number; children?: number };
+};
+const savedExtras = (page: Page) =>
+    page.evaluate(
+        () =>
+            JSON.parse(
+                localStorage.getItem("stylefinder:draw-room-editor:v1") ?? "{}",
+            ) as SavedExtras,
+    );
+
+/** Drags a selection frame between two plan points with the left button. */
+const frameOnBoard = async (
+    page: Page,
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+) => {
+    const start = await getBoardScreenPoint(page, from.x, from.y);
+    const end = await getBoardScreenPoint(page, to.x, to.y);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 10 });
+    await page.mouse.up();
+};
+
+/** Two armchairs side by side in the middle of a 5 × 4 m room, on the furniture step. */
+const placeTwoArmchairs = async (page: Page) => {
+    const { left, top } = await innerFaces(page);
+    await openFurnitureEditor(page);
+    for (const x of [left + 2000, left + 3400]) {
+        await chooseFurniture(page, "armchair");
+        const point = await getBoardScreenPoint(page, x, top + 1800);
+        await page.mouse.move(point.x, point.y, { steps: 4 });
+        await page.mouse.click(point.x, point.y);
+        await page.keyboard.press("Escape");
+    }
+    await expect(page.locator("[data-draw-furniture^='furniture-']")).toHaveCount(2);
+};
+
+test("«Привязки» centre a door on its wall and stay switched off after a reload", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Pointer magnets are covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const { left, bottom } = await innerFaces(page);
+    const snap = page.getByRole("button", { name: "Привязки", exact: true });
+    await expect(snap).toHaveAttribute("aria-pressed", "true");
+
+    // A 900 mm door aimed 40 mm off the 5 m wall's middle is pulled onto it.
+    await page.locator("[data-draw-room-door-kind='room']").click();
+    const aim = await getBoardScreenPoint(page, left + 2500 + 40, bottom);
+    await page.mouse.move(aim.x, aim.y, { steps: 3 });
+    const ghost = page.locator("[data-draw-room-opening-preview='door']");
+    await expect(ghost).toHaveAttribute("data-draw-room-opening-offset", "2050");
+    await expect(page.locator("[data-draw-room-opening-snap='centre']")).toHaveCount(1);
+
+    // The starter door (500–1400 mm on this wall) is a neighbour too: aimed
+    // 60 mm past its edge plus the 50 mm gap, the new door keeps that gap.
+    const nearNeighbour = await getBoardScreenPoint(page, left + 1450 + 60 + 450, bottom);
+    await page.mouse.move(nearNeighbour.x, nearNeighbour.y, { steps: 3 });
+    await expect(ghost).toHaveAttribute("data-draw-room-opening-offset", "1450");
+    await expect(page.locator("[data-draw-room-opening-snap='neighbour']")).toHaveCount(1);
+    await page.mouse.move(aim.x, aim.y, { steps: 3 });
+    await expect(ghost).toHaveAttribute("data-draw-room-opening-offset", "2050");
+
+    // Switched off, the same aim keeps to the plain 10 mm grid, with no guide.
+    await snap.click();
+    await expect(snap).toHaveAttribute("aria-pressed", "false");
+    await page.mouse.move(aim.x, aim.y + 1);
+    await expect(page.locator("[data-draw-room-opening-snap]")).toHaveCount(0);
+    const loose = Number(await ghost.getAttribute("data-draw-room-opening-offset"));
+    expect(loose).not.toBe(2050);
+    expect(loose % 10).toBe(0);
+    expect(Math.abs(loose - 2090)).toBeLessThanOrEqual(10);
+    await page.mouse.click(aim.x, aim.y);
+    await expect
+        .poll(async () => (await savedPlan(page)).doors.map((door) => door.offset))
+        .toContain(loose);
+
+    // A browser preference, kept apart from the plan and its undo.
+    expect(await page.evaluate(() => localStorage.getItem("stylefinder:snap-enabled"))).toBe("off");
     await page.reload();
-    await page.locator("[data-draw-room-step='furniture']").click();
-    await page.locator("[data-furniture-auto-layout]").click();
+    await expect(page.getByRole("button", { name: "Привязки", exact: true })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+    );
+    await page.getByText("Вид", { exact: true }).click();
+    const viewSnap = page.locator("[data-view-snap]");
+    await expect(viewSnap).not.toBeChecked();
+    await viewSnap.check();
+    await expect(page.getByRole("button", { name: "Привязки", exact: true })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+    );
+});
+
+test("a frame takes two pieces and a radiator; Delete removes them in one step, Ctrl+Z brings them back", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Frame selection is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const { left, right, top, bottom } = await innerFaces(page);
+    // A radiator by the bottom wall, clear of the door at its left end. The
+    // template's window came with the other one, outside the frame below.
+    await page.locator("[data-draw-room-tool='radiator']").click();
+    const radiatorAt = await getBoardScreenPoint(page, left + 3500, bottom);
+    await page.mouse.click(radiatorAt.x, radiatorAt.y);
+    await expect.poll(async () => (await savedExtras(page)).radiators?.length ?? 0).toBe(2);
+    await placeTwoArmchairs(page);
+
+    // From inside the room down past the bottom wall: both chairs and the
+    // radiator lie wholly inside; the walls and the door do not.
+    await frameOnBoard(page, { x: left + 1300, y: top + 900 }, { x: right - 100, y: bottom + 900 });
+    const bar = page.locator("[data-plan-selection-bar='true']");
+    await expect(bar).toContainText("Выбрано: 3");
+    await expect(page.locator("[data-plan-selected^='furniture:']")).toHaveCount(2);
+    await expect(page.locator("[data-plan-selected^='radiator:']")).toHaveCount(1);
+    // The drag drew a frame, not a page text selection across the dimension numbers.
+    expect(await page.evaluate(() => String(window.getSelection() ?? ""))).toBe("");
+
+    await page.keyboard.press("Delete");
+    await expect(page.locator("[data-draw-furniture^='furniture-']")).toHaveCount(0);
+    // The window's radiator was not framed and stays.
+    await expect.poll(async () => (await savedExtras(page)).radiators?.length ?? 0).toBe(1);
+    await expect(bar).toHaveCount(0);
+    expect((await savedPlan(page)).doors).toHaveLength(1);
+
+    // One step: a single undo puts all three back.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.locator("[data-draw-furniture^='furniture-']")).toHaveCount(2);
+    await expect.poll(async () => (await savedExtras(page)).radiators?.length ?? 0).toBe(2);
+
+    // Esc while the frame is still being dragged drops it, on the furniture
+    // step as on the others: the release then chooses nothing.
+    const marquee = page.locator("[data-draw-room-marquee='true']");
+    const dragFrom = await getBoardScreenPoint(page, left + 1300, top + 900);
+    const dragTo = await getBoardScreenPoint(page, right - 100, bottom + 900);
+    await page.mouse.move(dragFrom.x, dragFrom.y);
+    await page.mouse.down();
+    await page.mouse.move(dragTo.x, dragTo.y, { steps: 10 });
+    await expect(marquee).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(marquee).toHaveCount(0);
+    await page.mouse.up();
+    await expect(bar).toHaveCount(0);
+
+    // A chosen piece stays chosen under a Shift frame, which adds the other
+    // chair to it.
+    const leftChair = await getBoardScreenPoint(page, left + 2000, top + 1800);
+    await page.mouse.click(leftChair.x, leftChair.y);
+    await expect(page.locator("[data-draw-furniture][data-selected='true']")).toHaveCount(1);
+    await page.keyboard.down("Shift");
+    await frameOnBoard(page, { x: left + 2750, y: top + 1100 }, { x: left + 4300, y: top + 2500 });
+    await page.keyboard.up("Shift");
+    await expect(bar).toContainText("Выбрано: 2");
+    await expect(page.locator("[data-plan-selected^='furniture:']")).toHaveCount(2);
+    await page.keyboard.press("Escape");
+    await expect(bar).toHaveCount(0);
+
+    // The bar's «Удалить» pressed from the keyboard: the bar goes, the focus
+    // stays on the plan rather than falling back to the page.
+    await frameOnBoard(page, { x: left + 1300, y: top + 900 }, { x: right - 100, y: bottom + 900 });
+    await expect(bar).toContainText("Выбрано: 3");
+    await bar.getByRole("button", { name: "Удалить", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-draw-furniture^='furniture-']")).toHaveCount(0);
+    await expect(page.locator("[data-draw-room-board='true']")).toBeFocused();
+});
+
+test("the room template's window brings its radiator, and a deleted wall takes both along", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Template radiators are covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const { left, top } = await innerFaces(page);
+    const window = page.locator("[data-draw-room-opening='window']");
+    const radiator = page.locator("[data-draw-room-radiator]");
+    const notice = page.locator("[data-draw-room-notice='true']");
+    // The 1,8 m window at 1600–3400 mm of the 5 m wall gets the 850 × 80 mm
+    // radiator centred under it, on the drawing's 10 mm step, as a window
+    // put with «Окно» does.
+    await expect(notice).toContainText("под окном — радиатор");
+    await expect(radiator).toHaveCount(1);
+    expect((await savedExtras(page)).radiators).toEqual([
+        expect.objectContaining({ wall: "top", offset: 2080, width: 850, depth: 80 }),
+    ]);
+    await window.focus();
+    await page.keyboard.press("Enter");
+    const card = page.locator("[data-draw-room-opening-inspector='window']");
+    await expect(card.locator("[data-draw-room-window-radiator]")).toContainText("850 × 80 мм");
+
+    // Without the top wall the window goes, and its radiator with it, also
+    // from the saved plan: left there, it came back alone once a room was
+    // closed on that wall again.
+    const topWall = await getBoardScreenPoint(page, left + 600, top - 50);
+    await page.mouse.click(topWall.x, topWall.y);
+    await page
+        .locator("[data-draw-room-wall-inspector='true']")
+        .getByRole("button", { name: "Удалить стену" })
+        .click();
+    await expect(window).toHaveCount(0);
+    await expect(notice).toContainText("проёмами: 1 и радиаторами: 1");
+    await expect.poll(async () => (await savedExtras(page)).radiators ?? []).toEqual([]);
+    await historyButton(page, "Отменить").click();
+    await expect(window).toHaveCount(1);
+    await expect(radiator).toHaveCount(1);
+});
+
+test("the radiator tool puts a radiator under the template's window, with or without «Привязки»", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Radiator placement is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const { left, top } = await innerFaces(page);
+    const window = page.locator("[data-draw-room-opening='window']");
+    const radiator = page.locator("[data-draw-room-radiator]");
+    const card = page.locator("[data-draw-room-opening-inspector='window']");
+    const radiatorCard = page.locator("[data-draw-room-radiator-inspector='true']");
+    const removeWindowRadiator = async () => {
+        await window.focus();
+        await page.keyboard.press("Enter");
+        // From the keyboard: the radiator's card takes the window card's
+        // place and the focus with it, instead of leaving it on the page.
+        await card.getByRole("button", { name: "Изменить радиатор" }).focus();
+        await page.keyboard.press("Enter");
+        await expect(card).toHaveCount(0);
+        await expect(radiatorCard).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(
+            radiatorCard.getByRole("button", { name: "Снять выделение радиатора" }),
+        ).toBeFocused();
+        await radiatorCard.getByRole("button", { name: "Удалить радиатор" }).click();
+        await expect(radiator).toHaveCount(0);
+    };
+    // Aimed at the middle of the window (1600–3400 mm on the top wall).
+    const underWindow = await getBoardScreenPoint(page, left + 2500, top - 50);
+
+    // «Привязки» off: the radiator stands where it is clicked, which here is
+    // wholly under the window. The template's window names only its wall,
+    // the radiator the room's segment of it; both are the top wall.
+    await removeWindowRadiator();
+    const snap = page.getByRole("button", { name: "Привязки", exact: true });
+    await snap.click();
+    await expect(snap).toHaveAttribute("aria-pressed", "false");
+    await page.locator("[data-draw-room-tool='radiator']").click();
+    await page.mouse.click(underWindow.x, underWindow.y);
+    await expect(radiator).toHaveCount(1);
+    const [loose] = (await savedExtras(page)).radiators ?? [];
+    expect(loose).toMatchObject({ segmentId: "rect-top", width: 850 });
+    expect(loose.offset).toBeGreaterThanOrEqual(1600);
+    expect(loose.offset + loose.width).toBeLessThanOrEqual(3400);
+    await radiatorCard.getByRole("button", { name: "Удалить радиатор" }).click();
+    await expect(radiator).toHaveCount(0);
+
+    // «Привязки» on, under a window narrower than the 850 mm panel: the
+    // radiator takes the window's width instead of sticking out past it.
+    await snap.click();
+    await expect(snap).toHaveAttribute("aria-pressed", "true");
+    await window.focus();
+    await page.keyboard.press("Enter");
+    await card.getByLabel("Ширина, мм").fill("700");
+    await expect.poll(async () => (await savedExtras(page)).windows?.[0]?.width).toBe(700);
+    const narrowed = (await savedExtras(page)).windows![0];
+    await page.locator("[data-draw-room-tool='radiator']").click();
+    const nearWindow = await getBoardScreenPoint(
+        page,
+        left + narrowed.offset + narrowed.width / 2 + 120,
+        top - 50,
+    );
+    await page.mouse.click(nearWindow.x, nearWindow.y);
+    await expect(radiator).toHaveCount(1);
+    await expect(page.locator("[data-draw-room-notice='true']")).toContainText(
+        "Радиатор 700 × 80 мм добавлен по центру под окном",
+    );
+    expect((await savedExtras(page)).radiators).toEqual([
+        expect.objectContaining({ offset: narrowed.offset, width: 700 }),
+    ]);
+});
+
+test("a saved radiator under its window shows when the two name different walls of the room", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Saved radiators are covered once");
+    // Two rectangles drawn apart and joined into one room: the window keeps
+    // the wall of the building it was put in, a radiator added afterwards
+    // names the joined room's first wall. Both stand in this one room.
+    const scene = {
+        wallThickness: 100,
+        segments: [
+            { id: "wall-1", start: { x: 3000, y: 2000 }, end: { x: 8100, y: 2000 } },
+            { id: "wall-2", start: { x: 8100, y: 2000 }, end: { x: 8100, y: 6100 } },
+            { id: "wall-3", start: { x: 8100, y: 6100 }, end: { x: 3000, y: 6100 } },
+            { id: "wall-4", start: { x: 3000, y: 6100 }, end: { x: 3000, y: 2000 } },
+        ],
+        doors: [],
+        windows: [
+            {
+                id: "window-1",
+                drawingHostId: "wall-3",
+                wall: "top",
+                segmentId: "rect-top",
+                offset: 1600,
+                width: 1800,
+            },
+        ],
+        radiators: [
+            {
+                id: "radiator-1",
+                drawingHostId: "wall-1",
+                wall: "top",
+                segmentId: "rect-top",
+                offset: 2080,
+                width: 850,
+                depth: 80,
+                clearanceDepth: 300,
+            },
+        ],
+    };
+    await page.addInitScript((serialized) => {
+        try {
+            localStorage.setItem("stylefinder:draw-room-editor:v1", serialized);
+        } catch {
+            // about:blank before the first navigation has no storage.
+        }
+    }, JSON.stringify(scene));
+    await page.goto("/planner/draw", { waitUntil: "networkidle" });
+    await expect(page.locator("[data-draw-room-preview='true']")).toBeVisible();
+    const radiator = page.locator("[data-draw-room-radiator]");
+    await expect(radiator).toHaveCount(1);
+
+    await page.locator("[data-draw-room-step='openings']").click();
+    await page.locator("[data-draw-room-opening='window']").focus();
+    await page.keyboard.press("Enter");
+    const card = page.locator("[data-draw-room-opening-inspector='window']");
+    await expect(card.locator("[data-draw-room-window-radiator]")).toContainText("850 × 80 мм");
+    // It is the window's radiator: it keeps under the window as it slides.
+    await card.getByLabel("От начала стены, мм").fill("1000");
+    await expect.poll(async () => (await savedExtras(page)).radiators?.[0]?.offset).toBe(1480);
+    await expect(radiator).toHaveCount(1);
+});
+
+test("a framed piece is copied and pasted, and two pieces are cut and pasted back", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Clipboard keys are covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const { left, top } = await innerFaces(page);
+    await placeTwoArmchairs(page);
+    const pieces = page.locator("[data-draw-furniture^='furniture-']");
+
+    // Copy: one chair in a frame, Ctrl+C, Ctrl+V, a click places the copy.
+    await frameOnBoard(page, { x: left + 1300, y: top + 1100 }, { x: left + 2700, y: top + 2500 });
+    await expect(page.locator("[data-plan-selection-bar='true']")).toContainText("Выбрано: 1");
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect(page.locator("[data-draw-room-notice='true']")).toContainText("Скопировано");
+    await page.keyboard.press("ControlOrMeta+v");
+    // Up by the top wall, clear of the window's radiator and the air in front of it.
+    const copyAt = await getBoardScreenPoint(page, left + 1000, top + 700);
+    await page.mouse.move(copyAt.x, copyAt.y, { steps: 4 });
+    await expect(page.locator("[data-draw-furniture='preview']")).toHaveCount(1);
+    await page.mouse.click(copyAt.x, copyAt.y);
+    await expect(pieces).toHaveCount(3);
+    await page.keyboard.press("Escape");
+
+    // Cut: the two lower chairs leave in one step and follow the pointer back in.
+    await frameOnBoard(page, { x: left + 1300, y: top + 1100 }, { x: left + 4300, y: top + 2500 });
+    await expect(page.locator("[data-plan-selection-bar='true']")).toContainText("Выбрано: 2");
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect(pieces).toHaveCount(1);
+    await page.keyboard.press("ControlOrMeta+v");
+    const pasteAt = await getBoardScreenPoint(page, left + 2700, top + 2800);
+    await page.mouse.move(pasteAt.x, pasteAt.y, { steps: 4 });
+    await expect(page.locator("[data-plan-paste-ghost='valid']")).toHaveCount(1);
+    await page.mouse.click(pasteAt.x, pasteAt.y);
+    await expect(pieces).toHaveCount(3);
+    // The pasted pair stays chosen, ready to move on or to be deleted.
+    await expect(page.locator("[data-plan-selection-bar='true']")).toContainText("Выбрано: 2");
+    await page.keyboard.press("Escape");
+
+    // A frame round the whole room takes its walls, door and window as well.
+    // «Вырезать» takes only what Ctrl+V can put back: the walls and openings
+    // stay on the plan, still chosen, instead of going for good.
+    const { right, bottom } = await innerFaces(page);
+    const before = await savedPlan(page);
+    await frameOnBoard(page, { x: left - 600, y: top - 600 }, { x: right + 600, y: bottom + 600 });
+    const bar = page.locator("[data-plan-selection-bar='true']");
+    await expect(page.locator("[data-plan-selected^='furniture:']")).toHaveCount(3);
+    await expect(page.locator("[data-plan-selected^='segment:']")).not.toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect(pieces).toHaveCount(0);
+    await expect.poll(async () => (await savedExtras(page)).radiators ?? []).toEqual([]);
+    const after = await savedPlan(page);
+    expect(after.segments).toEqual(before.segments);
+    expect(after.doors).toEqual(before.doors);
+    expect((await savedExtras(page)).windows).toHaveLength(1);
+    await expect(page.locator("[data-draw-room-notice='true']")).toContainText(
+        "Стены и проёмы остались на плане",
+    );
+    await expect(page.locator("[data-plan-selected^='furniture:']")).toHaveCount(0);
+    await expect(page.locator("[data-plan-selected^='segment:']")).not.toHaveCount(0);
+    await expect(bar).toBeVisible();
+    // One step brings the chairs and the radiator back.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(pieces).toHaveCount(3);
+});
+
+test("a wall's length and a window's place change by clicking their dimensions", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Dimension editing is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "4", "3");
+    const field = page.locator("[data-dimension-editor='true'] input");
+    const depth = async () => {
+        const plan = await savedPlan(page);
+        const ys = plan.segments.flatMap((wall) => [wall.start.y, wall.end.y]);
+        return Math.max(...ys) - Math.min(...ys);
+    };
+    expect(await depth()).toBe(3100);
+
+    // Each label says what it measures: the two 3200 mm sides are the right
+    // and the left wall, the window's pieces name the window and its wall.
+    const targets = page.locator("[data-draw-room-dimension-targets] [role='button']");
+    const names = await targets.evaluateAll((items) =>
+        items.map((item) => item.getAttribute("aria-label") ?? ""),
+    );
+    expect(names.filter((name) => name.includes("Изменить размер"))).toEqual([]);
+    for (const name of [
+        "Изменить длину правой стены снаружи: 3200 мм",
+        "Изменить длину левой стены снаружи: 3200 мм",
+        "Изменить длину правой стены внутри: 3000 мм",
+        "Изменить ширину окна на верхней стене: 1800 мм",
+        "Изменить расстояние от угла до окна на верхней стене внутри: 1100 мм",
+        "Изменить ширину двери на нижней стене: 900 мм",
+    ])
+        expect(names, name).toContain(name);
+    // The sides of the room, inside and out, are never two of a kind.
+    const sides = names.filter((name) => name.startsWith("Изменить длину"));
+    expect(new Set(sides).size).toBe(sides.length);
+
+    // The 3200 mm outer side: typed as 3500 the far wall moves out by 300 mm.
+    const side = page.locator("[data-dimension-edit='contour'][data-dimension-edit-value='3200']");
+    await side.first().click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("3200");
+    await expect(field).toHaveAccessibleName(/^Длина (правой|левой) стены снаружи, мм$/);
+    // Ctrl+Z first takes back what was typed, not a step of the plan.
+    await field.fill("3500");
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue("3200");
+    await expect(field).toBeFocused();
+    expect(await depth()).toBe(3100);
+    await expect(page.locator("[data-draw-room-notice='true']")).not.toContainText(
+        "Последнее действие отменено",
+    );
+    await field.fill("3500");
+    await field.press("Enter");
+    await expect(field).toHaveCount(0);
+    await expect.poll(depth).toBe(3400);
     await expect(
-        page.locator("[data-apartment-furnish='true'] [data-apartment-brief-summary]"),
-    ).toContainText("2 взрослых, 1 ребёнок");
+        page.locator("[data-dimension-edit='contour'][data-dimension-edit-value='3500']"),
+    ).toHaveCount(2);
+    // One undo step.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(depth).toBe(3100);
+
+    // The window's chain on the clear face reads 1100 | 1800 | 1100. Typing
+    // 800 into the first gap moves the window; its width stays.
+    const gap = page.locator(
+        "[data-dimension-edit-key='chain:inner-0-cut-0'][data-dimension-edit='opening-offset']",
+    );
+    await expect(gap).toHaveAttribute("data-dimension-edit-value", "1100");
+    await gap.click();
+    await field.fill("800");
+    await field.press("Enter");
+    await expect
+        .poll(async () =>
+            (await savedExtras(page)).windows?.map(({ offset, width }) => [offset, width]),
+        )
+        .toEqual([[800, 1800]]);
+    await expect(gap).toHaveAttribute("data-dimension-edit-value", "800");
+
+    // A width the window cannot take is refused in place; Esc leaves it as it was.
+    await page
+        .locator(
+            "[data-dimension-edit-key='chain:inner-0-cut-1'][data-dimension-edit='opening-width']",
+        )
+        .click();
+    await field.fill("9000");
+    await field.press("Enter");
+    await expect(page.locator("[data-dimension-editor='true'] [role='alert']")).toContainText(
+        "недопустима",
+    );
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    expect((await savedExtras(page)).windows?.[0].width).toBe(1800);
+
+    // The door's own piece is its width. Typed down to 650 mm it warns about
+    // a narrow doorway; once the notice is closed the keyboard is back on
+    // the label it started from.
+    const doorWidth = page.locator(
+        "[data-dimension-edit-key='chain:inner-2-cut-1'][data-dimension-edit='opening-width']",
+    );
+    await expect(doorWidth).toHaveAttribute("data-dimension-edit-value", "900");
+    await doorWidth.focus();
+    await page.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+    await field.fill("650");
+    await field.press("Enter");
+    const narrow = page.getByRole("dialog", { name: "Проём 700 мм или меньше" });
+    await expect(narrow).toBeVisible();
+    expect((await savedPlan(page)).doors.map((door) => door.width)).toEqual([650]);
+    await narrow.getByRole("button", { name: "Понятно" }).click();
+    await expect(narrow).toHaveCount(0);
+    await expect(doorWidth).toBeFocused();
+});
+
+test("a chosen piece shows its distances to the walls, and typing one moves it", async ({
+    page,
+}, testInfo) => {
+    test.skip(
+        testInfo.project.name !== "desktop-chromium",
+        "Furniture dimensions are covered once",
+    );
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const { left, top } = await innerFaces(page);
+    await openFurnitureEditor(page);
+    await chooseFurniture(page, "armchair");
+    const at = await getBoardScreenPoint(page, left + 2500, top + 2000);
+    await page.mouse.move(at.x, at.y, { steps: 4 });
+    await page.mouse.click(at.x, at.y);
+    await expect(page.locator("[data-draw-furniture^='furniture-']")).toHaveCount(1);
+
+    // The new piece is chosen: a dimension line runs to each wall around it.
+    const lines = page.locator("[data-furniture-wall-distance]");
+    await expect(lines).toHaveCount(4);
+    await expect(page.locator("[data-furniture-wall-distance='left']")).toHaveAttribute(
+        "data-furniture-wall-distance-mm",
+        "2050",
+    );
+    const leftGap = page.locator("[data-furniture-wall-distance='left'] [role='button']");
+    await expect(leftGap).toHaveAttribute(
+        "aria-label",
+        "Изменить расстояние до стены слева: 2050 мм",
+    );
+    await leftGap.click();
+    const field = page.locator("[data-dimension-editor='true'] input");
+    await field.fill("600");
+    await field.press("Enter");
+    await expect
+        .poll(async () => ((await savedExtras(page)).furniture?.[0].x ?? 0) - left)
+        .toBe(600);
+    await expect(page.locator("[data-furniture-wall-distance='left']")).toHaveAttribute(
+        "data-furniture-wall-distance-mm",
+        "600",
+    );
+
+    // Its size label takes a typed size too.
+    await page.locator("[data-furniture-size-edit='width']").click();
+    await field.fill("1000");
+    await field.press("Enter");
+    await expect.poll(async () => (await savedExtras(page)).furniture?.[0].width).toBe(1000);
+
+    // Nothing chosen, no lines; «Размеры до стен» in «Вид» shows them for every piece.
+    await page.keyboard.press("Escape");
+    await expect(lines).toHaveCount(0);
+    await page.getByText("Вид", { exact: true }).click();
+    await page.locator("[data-view-furniture-distances]").check();
+    await expect(lines).toHaveCount(4);
+});
+
+test("a sofa against a wall keeps its size label on the furniture step", async ({
+    page,
+}, testInfo) => {
+    test.skip(
+        testInfo.project.name !== "desktop-chromium",
+        "Furniture dimensions are covered once",
+    );
+    await page.goto("/planner");
+    await buildRectRoom(page, "5", "4");
+    const { left, bottom } = await innerFaces(page);
+    await openFurnitureEditor(page);
+    // Right of the door, aimed just off the bottom wall: the magnet sets it flush.
+    await chooseFurniture(page, "sofa-three");
+    const at = await getBoardScreenPoint(page, left + 3000, bottom - 560);
+    await page.mouse.move(at.x, at.y, { steps: 4 });
+    await page.mouse.click(at.x, at.y);
+    await expect(page.locator("[data-draw-furniture^='furniture-']")).toHaveCount(1);
+    await expect(page.locator("[data-furniture-wall-distance='bottom']")).toHaveCount(0);
+
+    // Its width label sits on the wall's wide grab band; on «Мебель» the
+    // label, not the wall, takes the click.
+    const width = page.locator("[data-furniture-size-edit='width']");
+    await expect(width).toHaveAttribute("aria-label", "Изменить ширину предмета: 2200 мм");
+    await width.click();
+    const field = page.locator("[data-dimension-editor='true'] input");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAccessibleName("Ширина предмета, мм");
+    await expect(furnitureManual(page)).toHaveAttribute("aria-current", "step");
+    await field.fill("2000");
+    await field.press("Enter");
+    await expect
+        .poll(async () => (await savedExtras(page)).furniture?.map((piece) => piece.width))
+        .toEqual([2000]);
+    // The keyboard is back on the label, which now reads the new size.
+    await expect(width).toBeFocused();
+    await expect(width).toHaveAttribute("aria-label", "Изменить ширину предмета: 2000 мм");
+});
+
+test("«Вернуться к исходнику» keeps the family's answers, with or without a drawing", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Desktop reset flow is covered once");
+    // The test page's answers wait in the planner for a room.
+    await page.goto("/questionnaire");
+    await page
+        .getByRole("group", { name: /детей от 3 лет/i })
+        .getByRole("radio", { name: "1", exact: true })
+        .check();
+    await page.getByRole("button", { name: "Расставить мебель" }).click();
+    await expect(page).toHaveURL(/\/planner(\?|$)/);
+    await expect.poll(async () => (await savedExtras(page)).brief?.children).toBe(1);
+    const resetButton = page.getByRole("button", { name: "Вернуться к исходнику" });
+    const dialog = page.locator("[data-draw-room-reset-dialog='true']");
+    const notice = page.locator("[data-draw-room-notice='true']");
+
+    // Nothing drawn: no dialog, and the answers are not what a click wipes.
+    await resetButton.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(notice).toContainText("Ответы о семье сохранены");
+    await expect.poll(async () => (await savedExtras(page)).brief?.children).toBe(1);
+
+    // A room drawn: the dialog says the answers stay, and they do.
+    await buildRectRoom(page, "3,6", "4,4");
+    await resetButton.click();
+    await expect(dialog).toContainText("Ответы о семье останутся.");
+    await dialog.getByRole("button", { name: "Удалить всё" }).click();
+    await expect(page.locator("[data-draw-room-preview='true']")).toHaveCount(0);
+    await expect.poll(async () => (await savedPlan(page)).segments.length).toBe(0);
+    expect((await savedExtras(page)).brief?.children).toBe(1);
+    await page.reload();
+    await expect(page.locator("[data-draw-room-board='true']")).toBeVisible();
+    expect((await savedExtras(page)).brief?.children).toBe(1);
+});
+
+test("Ctrl+Z in the coordinates entry is the text's, not a step of the plan", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium", "Keyboard undo is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page, "6", "4,6");
+    const room = page.locator("[data-draw-room-preview='true']");
+    await page.locator("[data-draw-room-board='true']").focus();
+    await page.keyboard.press("Alt+k");
+    const panel = page.locator("[data-draw-room-keyboard-entry='true']");
+    await expect(panel).toBeVisible();
+    const endX = panel.getByLabel("Конец X, мм");
+    await endX.fill("7000");
+    await endX.press("ControlOrMeta+z");
+    // The wall typed here is not on the plan yet: the room stays.
+    await expect(room).toHaveCount(1);
+    await expect(page.locator("[data-draw-room-notice='true']")).not.toContainText(
+        "Последнее действие отменено",
+    );
+    expect((await savedPlan(page)).segments).toHaveLength(4);
+    await panel.getByRole("button", { name: "Закрыть ввод по координатам" }).click();
+    await expect(panel).toBeHidden();
+});
+
+test("a refused size's note stays inside a phone's canvas at every dimension", async ({
+    page,
+}, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-chromium", "The phone canvas is covered once");
+    await page.goto("/planner");
+    await buildRectRoom(page);
+    const targets = page.locator("[data-draw-room-dimension-targets] [role='button']");
+    await expect(targets.first()).toBeAttached();
+    const keys = await targets.evaluateAll((items) =>
+        items.map((item) => item.getAttribute("data-dimension-edit-key") ?? ""),
+    );
+    expect(keys.length).toBeGreaterThan(4);
+    const canvas = await page
+        .locator("[data-draw-room-board='true']")
+        .evaluate((board) => board.parentElement!.getBoundingClientRect().toJSON());
+    const field = page.locator("[data-dimension-editor='true'] input");
+    const note = page.locator("[data-dimension-editor='true'] [role='alert']");
+    for (const key of keys) {
+        await page.locator(`[data-dimension-edit-key="${key}"]`).focus();
+        await page.keyboard.press("Enter");
+        await expect(field).toBeFocused();
+        await field.fill("x");
+        await field.press("Enter");
+        await expect(note).toBeVisible();
+        const box = (await note.boundingBox())!;
+        // The canvas clips what sticks out: every edge of the note is inside it.
+        expect(box.x, key).toBeGreaterThanOrEqual(canvas.left);
+        expect(box.x + box.width, key).toBeLessThanOrEqual(canvas.right);
+        expect(box.y, key).toBeGreaterThanOrEqual(canvas.top);
+        expect(box.y + box.height, key).toBeLessThanOrEqual(canvas.bottom);
+        await field.press("Escape");
+        await expect(field).toHaveCount(0);
+    }
+});
+
+test("the planner's heading is not cut short on a desktop, the new header buttons included", async ({
+    page,
+}, testInfo) => {
+    test.skip(
+        testInfo.project.name !== "desktop-chromium",
+        "Desktop header widths are covered once",
+    );
+    await page.goto("/planner");
+    await buildRectRoom(page);
+    const heading = page.getByRole("heading", { level: 1, name: "Планировщик квартиры" });
+    // The template button and «Привязки» spelled out cut it to «Планиров…» at
+    // 1440–1599 px; the crumb and the button words now give way first.
+    for (const width of [1000, 1280, 1366, 1440, 1536, 1600, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect
+            .poll(() => heading.evaluate((element) => element.scrollWidth - element.clientWidth), {
+                message: `${width} px`,
+            })
+            .toBeLessThanOrEqual(0);
+    }
 });

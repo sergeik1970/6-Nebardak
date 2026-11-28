@@ -20,6 +20,46 @@ export const buildRectRoom = async (page: Page, width = "6", depth = "4,6") => {
     await expect(page.getByRole("button", { name: "К итогу" })).toBeEnabled();
 };
 
+/** Step 4 has no tab: the StilFanya logo furnishes the plan from the test. */
+export const furnishLogo = (page: Page) =>
+    page.getByRole("button", { name: "Стильфаня: расставить мебель по тесту" });
+
+/** «Мебель вручную», the pencil beside the logo: the furniture editor and its catalogue. */
+export const furnitureManual = (page: Page) => page.locator("[data-furniture-manual='true']");
+
+/** Opens the furniture editing mode by hand, the way the «Мебель» tab used to. */
+export const openFurnitureEditor = async (page: Page) => {
+    await furnitureManual(page).click();
+    await expect(page.locator("[aria-label='Мебель на чертеже']")).toBeVisible();
+};
+
+/**
+ * The logo with an ordinary family on the first run: waits for the variants
+ * and leaves «Не всё поместилось» as it is when it comes up.
+ */
+export const furnishWithOrdinaryFamily = async (page: Page) => {
+    await furnishLogo(page).click();
+    const brief = page.getByRole("dialog", { name: "Расскажите о семье" });
+    await brief.getByRole("button", { name: "Обычная семья — подберите сами" }).click();
+    await expect(brief).toBeHidden();
+    return waitForVariants(page);
+};
+
+/** The variants bar once the variants are in; «Не всё поместилось» is left as it is. */
+export const waitForVariants = async (page: Page) => {
+    const bar = page.locator("[data-furnish-variants='true']");
+    await expect(bar.getByRole("tab", { name: /Вариант 1/ })).toBeVisible({ timeout: 60_000 });
+    // The bar says in the same render as its tabs whether the dialog is
+    // coming; the dialog itself opens a moment later.
+    if ((await bar.getAttribute("data-shortfall-open")) === "true") {
+        const shortfall = page.getByRole("dialog", { name: "Не всё поместилось" });
+        await expect(shortfall).toBeVisible();
+        await shortfall.getByRole("button", { name: "Оставить как есть" }).click();
+        await expect(shortfall).toBeHidden();
+    }
+    return bar;
+};
+
 /**
  * «Авторасстановка» arranges what stands in the room: put a double bed in the
  * middle of the drawing by hand, then open the rail's last row.

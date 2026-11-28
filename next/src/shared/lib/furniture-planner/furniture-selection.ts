@@ -13,6 +13,7 @@ import {
     getSegmentSpanRect,
     rectInsideRoomGeometry,
 } from "./room-geometry";
+import { getLayoutStructureSignature } from "./layout-identity";
 import {
     solveFromMainPieceWithArmchairs,
     solveRoom,
@@ -210,6 +211,40 @@ const LADDERS: Record<FurnishableRoomKind, Move[]> = {
             definitionId: "dresser",
             reason: "комоду не хватает места",
         },
+        // A studio's living corner gives way before the bed or the wardrobe does;
+        // an ordinary bedroom holds none of these, so the moves never apply there.
+        {
+            kind: "less",
+            concern: "living",
+            definitionId: "coffee-table",
+            reason: "журнальному столику не хватает места",
+        },
+        {
+            kind: "swap",
+            concern: "living",
+            definitionId: "sofa-four",
+            to: "sofa-three",
+            reason: "диван на 4 места не помещается",
+        },
+        {
+            kind: "swap",
+            concern: "living",
+            definitionId: "sofa-three",
+            to: "sofa-two",
+            reason: "диван на 3 места не помещается",
+        },
+        {
+            kind: "less",
+            concern: "living",
+            definitionId: "sofa-two",
+            reason: "дивану не хватает места рядом с кроватью",
+        },
+        {
+            kind: "less",
+            concern: "tv",
+            definitionId: "tv-console",
+            reason: "тумбе под ТВ не хватает места, телевизор — на стену",
+        },
         {
             kind: "swap",
             concern: "storage",
@@ -223,6 +258,12 @@ const LADDERS: Record<FurnishableRoomKind, Move[]> = {
             definitionId: "wardrobe-medium",
             to: "wardrobe-small",
             reason: "средний шкаф не помещается",
+        },
+        {
+            kind: "less",
+            concern: "tv",
+            definitionId: "tv",
+            reason: "телевизору не хватает стены напротив кровати",
         },
         {
             kind: "size",
@@ -263,6 +304,13 @@ const LADDERS: Record<FurnishableRoomKind, Move[]> = {
             definitionId: "cradle",
             reason: "детской кроватке не хватает места",
         },
+        // The apartment brief gives babies this cot; it gives way where the cradle did.
+        {
+            kind: "less",
+            concern: "bed",
+            definitionId: "baby-cot",
+            reason: "детской кроватке не хватает места",
+        },
         {
             kind: "swap",
             concern: "bed",
@@ -300,6 +348,14 @@ const LADDERS: Record<FurnishableRoomKind, Move[]> = {
             kind: "swap",
             concern: "living",
             definitionId: "sofa-four-left",
+            to: "sofa-three",
+            reason: "диван на 4 места не помещается",
+        },
+        // «4+» in the apartment brief asks for the straight sofa; it steps down the same way.
+        {
+            kind: "swap",
+            concern: "living",
+            definitionId: "sofa-four",
             to: "sofa-three",
             reason: "диван на 4 места не помещается",
         },
@@ -572,7 +628,22 @@ export interface FurnishResult {
     unplaced: FurnitureInstance[];
     /** A kitchen-living room's reserved kitchen, or null when no wall can take it. */
     kitchenZone?: KitchenZone | null;
+    /**
+     * With {@link FurnishOptions.alternatives}: plans from the next rungs, each
+     * giving up a little more, where the main piece stands elsewhere.
+     */
+    alternatives?: FurnishAlternative[];
 }
+
+/** A plan from a later rung: its set says what it gives up beyond the result's own. */
+export interface FurnishAlternative {
+    step: SelectionStep;
+    rung: number;
+    variant: LayoutVariant;
+}
+
+/** Later rungs searched for alternatives, so a crowded room stays fast. */
+const ALTERNATIVE_RUNGS = 4;
 
 /** The kitchen of a kitchen-living room: a run of units and the space to work at it. */
 export interface KitchenZone {
@@ -672,6 +743,35 @@ export const withKitchenZone = (room: Room, zone: KitchenZone): Room => ({
 const preferencesFor = (kind: FurnishableRoomKind): LayoutPreferences =>
     kind === "living" || kind === "kitchen-living" ? { tvTargetCategory: "living" } : {};
 
+/** A set chosen elsewhere, e.g. by the apartment brief, and the person's ranking. */
+export interface FurnishOptions {
+    pieces?: SelectedPiece[];
+    priorities?: readonly BriefPriority[];
+    /**
+     * Plans already shown for this room, in the room's own frame: the search
+     * looks past them, so «Сгенерировать ещё» brings something new.
+     */
+    excludedLayouts?: Placement[][];
+    /**
+     * Only this rung of the ladder, e.g. the one the shown plans came from: a
+     * new plan of the same set, never a poorer set passed off as a new one.
+     * When nothing new fits, the result has no variants and no fallback plan.
+     */
+    rung?: number;
+    /**
+     * Fewer than three plans on the rung that fits: look a few rungs further
+     * for plans with the main piece elsewhere, so a crowded room still offers
+     * a choice, each plan saying what more it gives up.
+     */
+    alternatives?: boolean;
+    /**
+     * The main piece already stands here, pinned by the person, in the room's
+     * own frame: every plan is built around it, and it is never made smaller
+     * or swapped. Plans include it at this spot.
+     */
+    mainAt?: Placement;
+}
+
 /**
  * Picks the set for an empty room and lays it out: the first rung that fits in
  * full wins. A rung whose main piece cannot stand alone is skipped without a
@@ -679,12 +779,6 @@ const preferencesFor = (kind: FurnishableRoomKind): LayoutPreferences =>
  * reserves its kitchen, trying a few walls and keeping the one that leaves the
  * living part best furnished.
  */
-/** A set chosen elsewhere, e.g. by the apartment brief, and the person's ranking. */
-export interface FurnishOptions {
-    pieces?: SelectedPiece[];
-    priorities?: readonly BriefPriority[];
-}
-
 export const furnishRoom = (
     room: Room,
     kind: FurnishableRoomKind,
@@ -711,6 +805,15 @@ export const furnishRoom = (
         ),
         kitchenZone: zone,
     });
+    // More plans of a set that already fits: any kitchen wall may give them.
+    if (options.rung !== undefined) {
+        let last = furnishAround(zones[0]);
+        for (const zone of zones.slice(1)) {
+            if (last.status === "furnished" || last.alternatives?.length) break;
+            last = furnishAround(zone);
+        }
+        return last;
+    }
     // Each wall gets one try with the full set; only if none holds it does the
     // first wall walk the whole ladder. Walking it on every wall is what is slow.
     for (const zone of zones) {
@@ -729,46 +832,138 @@ const furnishWithin = (
     /** Stop after this rung, without the partial fallback. */
     lastRung?: number,
 ): FurnishResult => {
+    const { mainAt } = options;
+    // A pinned main piece keeps its size and its kind: rungs that would change it are not offered.
     const fullLadder = selectionLadderFrom(
         kind,
         options.pieces ?? fullFurnitureSet(kind, areaMm2 / 1_000_000, brief),
         options.priorities,
+    ).filter(
+        (step) =>
+            !mainAt ||
+            (step.pieces[0]?.definitionId === mainAt.definitionId &&
+                !step.changes.some((change) => change.definitionId === mainAt.definitionId)),
     );
+    if (!fullLadder.length)
+        return {
+            status: "partial",
+            step: { pieces: [], changes: [] },
+            rung: 0,
+            variants: [],
+            placements: [],
+            unplaced: [],
+        };
     const ladder = lastRung === undefined ? fullLadder : fullLadder.slice(0, lastRung + 1);
     const preferences = preferencesFor(kind);
     const mainFits = new Map<string, boolean>();
+    const exactRung =
+        options.rung === undefined
+            ? undefined
+            : Math.max(0, Math.min(options.rung, fullLadder.length - 1));
+    const firstRung = exactRung ?? 0;
+    const endRung =
+        exactRung === undefined ? ladder.length : Math.min(ladder.length, exactRung + 1);
+    const mainCanStand = (instances: FurnitureInstance[]) => {
+        const main = instances.find((instance) => instance.priority === "required");
+        // A pinned main piece already stands: the person put it there.
+        if (!main || mainAt) return true;
+        const key = `${main.definitionId}:${main.width ?? ""}x${main.depth ?? ""}`;
+        if (!mainFits.has(key)) {
+            mainFits.set(key, solveRoom(room, [main], preferences).status === "success");
+        }
+        return mainFits.get(key) === true;
+    };
+    // Where the main piece stands is what tells one plan from another for the person.
+    const mainSpot = (placements: Placement[], definitionId: string) => {
+        const main = placements.find((placement) => placement.definitionId === definitionId);
+        return main ? getLayoutStructureSignature(room, [main]) : "";
+    };
+    // Two plans of different rungs compared on the pieces both hold.
+    const differsOnCommon = (first: Placement[], second: Placement[]) => {
+        const common = (layout: Placement[], other: Placement[]) =>
+            layout.filter((item) =>
+                other.some((piece) => piece.definitionId === item.definitionId),
+            );
+        return (
+            getLayoutStructureSignature(room, common(first, second)) !==
+            getLayoutStructureSignature(room, common(second, first))
+        );
+    };
+    const alternativesAfter = (from: number, have: Placement[][]): FurnishAlternative[] => {
+        if (!options.alternatives || lastRung !== undefined) return [];
+        const mainId = fullLadder[from].pieces[0]?.definitionId ?? "";
+        const excluded = [...(options.excludedLayouts ?? []), ...have];
+        const spots = new Set(excluded.map((layout) => mainSpot(layout, mainId)));
+        const found: FurnishAlternative[] = [];
+        // New in structure but with the main piece where it stood: used only
+        // when no plan moves the main piece, the room then still offers a choice.
+        const spare: FurnishAlternative[] = [];
+        const end = Math.min(fullLadder.length, from + 1 + ALTERNATIVE_RUNGS);
+        for (let rung = from + 1; rung < end && have.length + found.length < 3; rung += 1) {
+            const step = fullLadder[rung];
+            const instances = selectionInstances(step.pieces);
+            if (!mainCanStand(instances)) continue;
+            const { result } = solveFromMainPieceWithArmchairs(
+                room,
+                instances,
+                preferences,
+                3,
+                excluded,
+                mainAt,
+            );
+            if (result.status !== "success") continue;
+            for (const variant of result.variants) {
+                const spot = mainSpot(variant.placements, step.pieces[0]?.definitionId ?? "");
+                if (spots.has(spot)) {
+                    // A plan that only lacks a piece of one shown is no choice at all.
+                    const kept = [...excluded, ...spare.map((item) => item.variant.placements)];
+                    if (kept.every((layout) => differsOnCommon(layout, variant.placements)))
+                        spare.push({ step, rung, variant });
+                    continue;
+                }
+                spots.add(spot);
+                excluded.push(variant.placements);
+                found.push({ step, rung, variant });
+                if (have.length + found.length >= 3) break;
+            }
+        }
+        return [...found, ...spare].slice(0, Math.max(0, 3 - have.length));
+    };
+    const withAlternatives = (result: FurnishResult): FurnishResult => {
+        if (result.variants.length >= 3) return result;
+        const alternatives = alternativesAfter(
+            result.rung,
+            result.variants.map((variant) => variant.placements),
+        );
+        return alternatives.length ? { ...result, alternatives } : result;
+    };
 
-    for (let rung = 0; rung < ladder.length; rung += 1) {
+    for (let rung = firstRung; rung < endRung; rung += 1) {
         const step = ladder[rung];
         const instances = selectionInstances(step.pieces);
-        const main = instances.find((instance) => instance.priority === "required");
-        if (main) {
-            const key = `${main.definitionId}:${main.width ?? ""}x${main.depth ?? ""}`;
-            if (!mainFits.has(key)) {
-                mainFits.set(key, solveRoom(room, [main], preferences).status === "success");
-            }
-            if (!mainFits.get(key)) continue;
-        }
+        if (!mainCanStand(instances)) continue;
         const { result, withoutArmchairs } = solveFromMainPieceWithArmchairs(
             room,
             instances,
             preferences,
             3,
+            options.excludedLayouts,
+            mainAt,
         );
         if (result.status === "success") {
-            return {
+            return withAlternatives({
                 status: "furnished",
                 step,
                 rung,
                 variants: result.variants,
                 placements: result.variants[0].placements,
                 unplaced: [],
-            };
+            });
         }
         // No room for the armchairs at the coffee table: the plan goes without them, said so.
         if (withoutArmchairs?.status === "success") {
             const armchairs = instances.filter((instance) => instance.definitionId === "armchair");
-            return {
+            return withAlternatives({
                 status: "furnished",
                 step: {
                     pieces: step.pieces.filter((item) => item.definitionId !== "armchair"),
@@ -786,17 +981,27 @@ const furnishWithin = (
                 variants: withoutArmchairs.variants,
                 placements: withoutArmchairs.variants[0].placements,
                 unplaced: [],
-            };
+            });
         }
     }
 
     // Nothing fits in full: show what the most modest rung can place, and name the rest.
-    const rung = ladder.length - 1;
-    const step = ladder[rung];
+    const rung = exactRung ?? ladder.length - 1;
+    const step = fullLadder[rung];
     const instances = selectionInstances(step.pieces);
-    // A trial of a few rungs only: the caller walks the ladder elsewhere.
-    if (lastRung !== undefined) {
-        return { status: "partial", step, rung, variants: [], placements: [], unplaced: instances };
+    // A trial of a few rungs only, or of one rung for more plans: the caller decides.
+    // The partial fallback knows nothing of a pinned main piece and would add a second one.
+    if (lastRung !== undefined || exactRung !== undefined || mainAt) {
+        const alternatives = exactRung === undefined ? [] : alternativesAfter(exactRung, []);
+        return {
+            status: "partial",
+            step,
+            rung,
+            variants: [],
+            placements: [],
+            unplaced: instances,
+            ...(alternatives.length ? { alternatives } : {}),
+        };
     }
     const fallback = solveWithPreferredPlacementFallback(room, instances, preferences);
     const placements = fallback.result.placements;

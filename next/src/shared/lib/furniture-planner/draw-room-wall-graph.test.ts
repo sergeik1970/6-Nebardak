@@ -90,6 +90,39 @@ describe("free draw-wall graph", () => {
         ]);
     });
 
+    it("keeps a split wall's type and own thickness on both pieces", () => {
+        const source: DrawWallSegment[] = [
+            { id: "a", start: { x: 1000, y: 1000 }, end: { x: 5000, y: 1000 }, loadBearing: false },
+            {
+                id: "p",
+                start: { x: 1000, y: 3000 },
+                end: { x: 5000, y: 3000 },
+                loadBearing: true,
+                thickness: 200,
+            },
+        ];
+
+        const joined = add(source, [3000, 1000], [3000, 3000]);
+
+        expect(joined.filter((segment) => segment.id.startsWith("a"))).toEqual([
+            expect.objectContaining({ id: "a", end: { x: 3000, y: 1000 }, loadBearing: false }),
+            expect.objectContaining({ id: "a-split-2", start: { x: 3000, y: 1000 } }),
+        ]);
+        expect(joined.find((segment) => segment.id === "a-split-2")?.loadBearing).toBe(false);
+        expect(
+            joined
+                .filter((segment) => segment.id.startsWith("p"))
+                .map(({ loadBearing, thickness }) => ({ loadBearing, thickness })),
+        ).toEqual([
+            { loadBearing: true, thickness: 200 },
+            { loadBearing: true, thickness: 200 },
+        ]);
+        // The new wall takes neither.
+        expect(joined.find((segment) => segment.start.x === segment.end.x)).not.toHaveProperty(
+            "thickness",
+        );
+    });
+
     it("keeps split wall IDs unique when a saved graph already uses a split suffix", () => {
         const source: DrawWallSegment[] = [
             {

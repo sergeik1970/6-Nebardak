@@ -8,7 +8,11 @@ import { validateLayout, validateRoomGeometry } from "./geometry";
 import type { FurniturePriority } from "./handoff";
 import type { PlacementHistory } from "./placement-history";
 import { buildFurnitureInstancesExcludingRemoved, validateRemovalRecords } from "./removal";
-import { getRoomSegment, validateOrthogonalRoomGeometry } from "./room-geometry";
+import {
+    getRoomBoundarySegments,
+    getRoomSegment,
+    validateOrthogonalRoomGeometry,
+} from "./room-geometry";
 import { normalizeRoomRegionsState } from "./room-regions";
 import type {
     FurnitureInstance,
@@ -40,6 +44,10 @@ const LEGACY_PROJECT_DRAFT_STORAGE_KEYS = [
 const MIN_ROOM_MM = 2400;
 const MAX_ROOM_MM = MAX_DRAWN_CONTOUR_MM;
 const MAX_LAYOUT_VARIANTS = 3;
+// A drawn apartment hands over as one room, so its windows and the radiator
+// added under each are counted together; a large flat has more than two.
+const MAX_ROOM_WINDOWS = 12;
+const MAX_ROOM_RADIATORS = 12;
 const MAX_HISTORY_SNAPSHOTS = 50;
 const MAX_LAYOUT_NOTES = 32;
 const MAX_NOTE_LENGTH = 500;
@@ -355,8 +363,8 @@ const normalizeRoom = (input: unknown, allowDrawingWithoutDoor = false): Room | 
         (input.partitions !== undefined && !Array.isArray(input.partitions)) ||
         (input.radiators !== undefined && !Array.isArray(input.radiators)) ||
         (!allowDrawingWithoutDoor && input.doors.length < 1) ||
-        input.windows.length > 2 ||
-        ((input.radiators as unknown[] | undefined)?.length ?? 0) > 2
+        input.windows.length > MAX_ROOM_WINDOWS ||
+        ((input.radiators as unknown[] | undefined)?.length ?? 0) > MAX_ROOM_RADIATORS
     ) {
         return null;
     }
@@ -406,6 +414,9 @@ const normalizeRoom = (input: unknown, allowDrawingWithoutDoor = false): Room | 
             start: { x: partition.start.x as number, y: partition.start.y as number },
             end: { x: partition.end.x as number, y: partition.end.y as number },
             thickness: partition.thickness as number,
+            // A label for the drawing: anything but an explicit yes is the
+            // partition default, so a damaged flag never costs the room.
+            ...(partition.loadBearing === true ? { loadBearing: true } : {}),
         });
     }
 
@@ -566,7 +577,20 @@ const normalizeRoom = (input: unknown, allowDrawingWithoutDoor = false): Room | 
         });
         if (!anchored) return null;
     }
-    return validateOrthogonalRoomGeometry(room) === null ? room : null;
+    if (validateOrthogonalRoomGeometry(room) !== null) return null;
+    // Which outer walls do not bear is a label for the drawing; a name that
+    // matches no side of this room is dropped instead of the room.
+    const sides = new Set(getRoomBoundarySegments(room).map((side) => side.id));
+    const nonBearingWalls = Array.isArray(input.nonBearingWalls)
+        ? Array.from(
+              new Set(
+                  input.nonBearingWalls.filter(
+                      (id): id is string => typeof id === "string" && sides.has(id),
+                  ),
+              ),
+          )
+        : [];
+    return nonBearingWalls.length ? { ...room, nonBearingWalls } : room;
 };
 
 const normalizeSelection = (input: unknown): Record<string, number> | null => {
