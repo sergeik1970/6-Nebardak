@@ -97,11 +97,14 @@ test("the 404 card fits a 320 px phone", async ({ page }, testInfo) => {
 test("home offers direct planning alongside the style-detection path", async ({ page }) => {
     await page.goto("/", { waitUntil: "networkidle" });
 
-    const plannerCta = page.getByRole("link", { name: "Спланировать комнату", exact: true });
+    const plannerCta = page.getByRole("link", {
+        name: "Перейти в планировщик комнаты",
+        exact: true,
+    });
     await expect(plannerCta).toBeVisible();
     await expect(plannerCta).toHaveAttribute("href", "/planner");
 
-    const styleCta = page.getByRole("link", { name: "Определить стиль", exact: true });
+    const styleCta = page.getByRole("link", { name: "Начать тестирование", exact: true });
     await expect(styleCta).toBeVisible();
     await expect(styleCta).toHaveAttribute("href", "/test");
 });

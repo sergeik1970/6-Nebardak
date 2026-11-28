@@ -1,0 +1,259 @@
+@use "../../landing" as *;
+
+.compare {
+    position: relative;
+    overflow: hidden;
+    background: $orange;
+    color: $white;
+    font-family: $font;
+}
+
+.slide {
+    @include slide;
+}
+
+.visuallyHidden {
+    @include visually-hidden;
+}
+
+.nowrap {
+    white-space: nowrap;
+}
+
+.usTitle,
+.studioTitle {
+    margin: 0;
+    font-family: $font-light;
+    font-weight: 300;
+    line-height: 1.05;
+    text-transform: uppercase;
+}
+
+.terms {
+    display: grid;
+    margin: 0;
+}
+
+.term {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+
+    dt {
+        display: flex;
+    }
+
+    dd {
+        margin: 0;
+    }
+}
+
+.icon {
+    display: block;
+}
+
+.gets {
+    margin: 0;
+    font-weight: 700;
+}
+
+.list {
+    margin: 0;
+    padding-left: 1.2em;
+
+    li::marker {
+        font-size: 0.9em;
+    }
+}
+
+// Orange on cream: a deeper tone for the copy, the brand tone for the icons.
+.studio {
+    color: $orange-on-cream;
+
+    dt {
+        color: $orange;
+    }
+}
+
+.studioTitle {
+    color: $orange-title-on-cream;
+}
+
+.room {
+    display: grid;
+    place-content: center;
+    margin: 0;
+    border-radius: 50%;
+    background: $peach;
+    color: $orange-on-peach;
+    font-family: $font-light;
+    font-weight: 300;
+    line-height: 1.15;
+    text-align: center;
+    text-transform: uppercase;
+}
+
+// ---------- Phone ----------
+@include phone {
+    .creamField {
+        display: none;
+    }
+
+    .us {
+        @include column;
+        padding-top: 48px;
+        padding-bottom: 88px;
+    }
+
+    .usTitle {
+        font-size: clamp(56px, 18vw, 84px);
+        text-align: center;
+    }
+
+    .studioTitle {
+        font-size: clamp(34px, 11vw, 52px);
+        text-align: center;
+    }
+
+    .usBody,
+    .studioBody {
+        margin-top: 28px;
+        line-height: 1.35;
+    }
+
+    // White on orange is set large; the deep orange on cream reads at body size.
+    .usBody {
+        font-size: $large-text;
+    }
+
+    .studioBody {
+        font-size: clamp(18px, 5vw, 21px);
+    }
+
+    .terms {
+        gap: 18px;
+    }
+
+    .term {
+        column-gap: 16px;
+    }
+
+    .icon {
+        width: 36px;
+        height: 36px;
+    }
+
+    .gets {
+        margin-top: 26px;
+    }
+
+    .list {
+        margin-top: 12px;
+
+        li + li {
+            margin-top: 6px;
+        }
+    }
+
+    .room {
+        position: relative;
+        z-index: 1;
+        width: 168px;
+        height: 168px;
+        margin: -84px auto -84px;
+        font-size: 22px;
+    }
+
+    .studio {
+        @include column;
+        padding-top: 112px;
+        padding-bottom: 56px;
+        border-radius: 50% 50% 0 0 / 96px 96px 0 0;
+        background: $cream;
+    }
+}
+
+// ---------- Desktop: slide four ----------
+@include desktop {
+    .creamField {
+        position: absolute;
+        top: -6.2cqw;
+        left: 50.5%;
+        width: 70.7cqw;
+        height: 71.4cqw;
+        border-radius: 50%;
+        background: $cream;
+    }
+
+    .usTitle,
+    .studioTitle,
+    .usBody,
+    .studioBody,
+    .room {
+        position: absolute;
+    }
+
+    .usTitle {
+        top: 2.7cqw;
+        left: 15.6%;
+        font-size: 7.93cqw;
+    }
+
+    .studioTitle {
+        top: 2.3cqw;
+        left: 72.2%;
+        font-size: 4.88cqw;
+        line-height: 1.2;
+    }
+
+    .usBody,
+    .studioBody {
+        top: 13.6cqw;
+        font-size: max($large-text, 1.8cqw);
+        line-height: 1.3;
+    }
+
+    .usBody {
+        left: 3.4%;
+        width: 33cqw;
+    }
+
+    .studioBody {
+        left: 65.9%;
+        width: 31cqw;
+    }
+
+    .terms {
+        gap: 1.9cqw;
+    }
+
+    .term {
+        column-gap: 2.2cqw;
+    }
+
+    .icon {
+        width: 3.1cqw;
+        height: 3.1cqw;
+    }
+
+    .gets {
+        margin-top: 2.4cqw;
+    }
+
+    .list {
+        margin-top: 2.2cqw;
+        padding-left: 2.5cqw;
+
+        li + li {
+            margin-top: 0.3cqw;
+        }
+    }
+
+    .room {
+        top: 21cqw;
+        left: 42.1%;
+        width: 14.8cqw;
+        height: 14.8cqw;
+        font-size: 2.4cqw;
+    }
+}

@@ -37,11 +37,11 @@
             "id": "home-static",
             "path": "Home",
             "excludePrefixes": ["Home/test-images.20260716-v1", "Home/style-results.20260827-v1"],
-            "expectedFileCount": 21,
-            "contentDigestSha256": "10feeeb7a2ed0c7b2cae2d9e7c67a770fe34f710057fee5605a433d47264ed9c",
+            "expectedFileCount": 35,
+            "contentDigestSha256": "25ce928c9bd11ac4a3c63e138c735ac8b3548eacea286fed1a199d9a5d5a87f9",
             "source": "designer-supplied",
             "rightsStatus": "cleared",
-            "rightsEvidence": "record:docs/image-rights/2026-10-20-owner-attestation"
+            "rightsEvidence": "record:docs/image-rights/2026-11-28-owner-attestation"
         },
         {
             "id": "planner-furniture-photos",

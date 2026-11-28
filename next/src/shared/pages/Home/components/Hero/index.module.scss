@@ -1,0 +1,213 @@
+@use "../../landing" as *;
+
+.hero {
+    position: relative;
+    // The logo hangs over the next section, which must stay underneath it.
+    z-index: 2;
+    background: $orange;
+    color: $white;
+    font-family: $font-light;
+    font-weight: 300;
+}
+
+.slide {
+    @include slide;
+}
+
+.visuallyHidden {
+    @include visually-hidden;
+}
+
+.claims {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.claim {
+    line-height: 1.25;
+    text-transform: uppercase;
+}
+
+.cta {
+    @include pill;
+    @include focus-ring;
+}
+
+.logo {
+    margin: 0;
+    line-height: 0;
+}
+
+.logoImage {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+
+// ---------- Phone: one column ----------
+@include phone {
+    .slide {
+        display: flex;
+        flex-direction: column;
+        padding-bottom: 28px;
+    }
+
+    .nav {
+        order: 1;
+    }
+
+    // Short enough that the first two promises and the button share the first screen.
+    .stage {
+        position: relative;
+        order: 2;
+        height: min(66vw, 460px);
+        overflow: hidden;
+    }
+
+    .marble {
+        @include marble;
+        position: absolute;
+        inset: 0;
+    }
+
+    .bunny {
+        position: absolute;
+        bottom: -4%;
+        left: 50%;
+        width: auto;
+        height: 104%;
+        transform: translateX(-50%);
+    }
+
+    .claims {
+        @include column;
+        order: 3;
+        display: grid;
+        gap: 22px;
+        padding-top: 26px;
+        font-size: $large-text;
+    }
+
+    .cta {
+        order: 4;
+        align-self: center;
+        width: min(calc(100% - 40px), 720px);
+        min-height: 64px;
+        margin-top: 26px;
+        padding: 0 16px;
+        font-size: clamp($large-text, 6.4vw, 32px);
+        border-width: 4px;
+    }
+
+    .claimsAfter {
+        order: 5;
+        padding-top: 30px;
+    }
+
+    .logo {
+        order: 6;
+        margin: 34px auto 0;
+        width: min(calc(100% - 32px), 760px);
+    }
+}
+
+@media (min-width: 640px) and (max-width: ($desktop - 0.02px)) {
+    .claims {
+        grid-template-columns: 1fr 1fr;
+        column-gap: 28px;
+    }
+}
+
+// ---------- Desktop: the comp's first slide ----------
+@include desktop {
+    .stage {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 52%;
+        overflow: hidden;
+    }
+
+    .marble {
+        @include marble;
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: calc(44 / 52 * 100%);
+    }
+
+    .bunny {
+        position: absolute;
+        top: 0;
+        left: 0.6cqw;
+        width: 47cqw;
+        height: auto;
+    }
+
+    // Anchored to the right edge and as wide as its words, so a wider fallback
+    // face grows the bar leftwards into the empty band instead of off-screen.
+    .nav {
+        position: absolute;
+        top: 1.5cqw;
+        right: 2.6%;
+        width: max-content;
+    }
+
+    .claim {
+        position: absolute;
+        font-size: 2.44cqw;
+    }
+
+    .repair {
+        top: 6.8cqw;
+        left: 51.2%;
+        font-size: max($large-text, 2.04cqw);
+        line-height: 1.21;
+
+        .indent {
+            padding-left: 0.9cqw;
+        }
+    }
+
+    .fast {
+        top: 10.2cqw;
+        left: 75.6%;
+    }
+
+    .style {
+        top: 31.6cqw;
+        left: 48.8%;
+
+        .indent {
+            padding-left: 2.7cqw;
+        }
+    }
+
+    .layout {
+        top: 37.3cqw;
+        left: 79%;
+    }
+
+    .planning {
+        padding-left: 0.4cqw;
+    }
+
+    .cta {
+        position: absolute;
+        top: 22.7cqw;
+        left: 48.6%;
+        width: 47.1cqw;
+        height: 7.65cqw;
+        border-width: 0.7cqw;
+        font-size: 3.84cqw;
+        letter-spacing: 0.01em;
+    }
+
+    .logo {
+        position: absolute;
+        top: 43.3cqw;
+        left: 17.1%;
+        z-index: 3;
+        width: 69.7cqw;
+        pointer-events: none;
+    }
+}

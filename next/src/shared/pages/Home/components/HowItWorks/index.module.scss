@@ -1,0 +1,424 @@
+@use "../../landing" as *;
+
+// One marble ground under both slides, so the stone runs on without a seam.
+// In the one-column layout this ground is several screens tall: the stone
+// repeats down it at its own scale instead of being blown up to cover it.
+.how {
+    @include marble;
+    position: relative;
+
+    @include phone {
+        background-image: $marble-tile;
+        background-repeat: repeat-y;
+        background-size: max(100%, 577px) auto;
+    }
+    z-index: 1;
+    color: $white;
+    font-family: $font;
+    font-weight: 400;
+}
+
+.slideA,
+.slideB {
+    @include slide;
+}
+
+.visuallyHidden {
+    @include visually-hidden;
+}
+
+.blob {
+    display: none;
+    fill: $orange;
+}
+
+.steps {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.headline {
+    margin: 0;
+    font-weight: 400;
+    text-transform: uppercase;
+}
+
+.yours {
+    font-size: 1.83em;
+    line-height: 0.8;
+}
+
+.time {
+    display: block;
+    width: fit-content;
+    margin-left: auto;
+    text-align: center;
+}
+
+.figure {
+    display: block;
+    font-family: $font;
+    line-height: 1;
+}
+
+.text1,
+.text2,
+.text3,
+.text4,
+.text5,
+.text6 {
+    margin: 0;
+    text-transform: uppercase;
+}
+
+.text1,
+.text2,
+.text3,
+.text4,
+.figure1,
+.figure2,
+.figure3,
+.figure4 {
+    @include on-marble;
+}
+
+.go {
+    @include pill;
+    @include focus-ring;
+}
+
+.go1,
+.go2,
+.go3 {
+    @include on-marble;
+}
+
+.swatches,
+.bed,
+.plan,
+.arrow {
+    display: block;
+    height: auto;
+}
+
+.plan {
+    box-shadow: 0 12px 28px rgb(110 40 0 / 30%);
+}
+
+.interior {
+    display: block;
+    height: auto;
+    border-radius: 50%;
+    object-fit: cover;
+    aspect-ratio: 1;
+}
+
+// ---------- Phone: the six steps in one column ----------
+@include phone {
+    .slideA {
+        @include column;
+        padding-top: 56px;
+        padding-bottom: 40px;
+    }
+
+    .slideB {
+        padding: 0;
+    }
+
+    .headline {
+        padding: 40px 24px 36px;
+        border-radius: 44% 56% 52% 48% / 22% 28% 72% 78%;
+        background: $orange;
+        font-size: clamp($large-text, 6.4vw, 32px);
+        line-height: 1.5;
+        text-align: right;
+    }
+
+    .time {
+        margin-top: 10px;
+        font-size: 3.2em;
+        line-height: 0.95;
+    }
+
+    .steps {
+        display: grid;
+        gap: 44px;
+        margin-top: 44px;
+    }
+
+    .marbleBand {
+        @include column;
+        margin-top: 0;
+        padding-top: 48px;
+        padding-bottom: 56px;
+    }
+
+    .orangeBand {
+        @include column;
+        margin-top: 0;
+        padding-top: 56px;
+        padding-bottom: 64px;
+        border-radius: 46% 54% 0 0 / 48px 64px 0 0;
+        background: $orange;
+    }
+
+    .step1,
+    .step2,
+    .step3,
+    .step4,
+    .step5,
+    .step6 {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        align-items: center;
+        column-gap: 18px;
+        row-gap: 20px;
+    }
+
+    .figure {
+        grid-row: 1;
+        align-self: start;
+        font-size: clamp(76px, 22vw, 112px);
+    }
+
+    .text1,
+    .text2,
+    .text3,
+    .text4,
+    .text5,
+    .text6 {
+        grid-row: 1;
+        font-size: $large-text;
+        line-height: 1.4;
+
+        // The slide's line breaks; a column this narrow wraps on its own.
+        br {
+            display: none;
+        }
+    }
+
+    .swatches,
+    .bed,
+    .plan,
+    .interior,
+    .arrow {
+        grid-column: 1 / -1;
+        justify-self: center;
+    }
+
+    .swatches {
+        width: min(44vw, 200px);
+        transform: rotate(84deg);
+    }
+
+    .bed {
+        width: min(46vw, 220px);
+        margin: 10px 0;
+        transform: rotate(-125deg);
+    }
+
+    .plan {
+        width: min(82vw, 380px);
+        transform: rotate(-6deg);
+    }
+
+    .interior {
+        width: min(64vw, 280px);
+    }
+
+    .arrow {
+        display: none;
+    }
+
+    .go {
+        grid-column: 1 / -1;
+        justify-self: start;
+        min-height: 56px;
+        padding: 0 34px;
+        font-size: clamp($large-text, 6.4vw, 30px);
+        border-width: 3px;
+    }
+
+    .step3 .go3 {
+        grid-row: 2;
+    }
+}
+
+// ---------- Desktop: slides two and three of the comp ----------
+@include desktop {
+    .blob {
+        position: absolute;
+        inset: 0;
+        display: block;
+        width: 100%;
+        height: 100%;
+    }
+
+    .headline,
+    .figure,
+    .text1,
+    .text2,
+    .text3,
+    .text4,
+    .text5,
+    .text6,
+    .swatches,
+    .bed,
+    .plan,
+    .interior,
+    .arrow,
+    .go {
+        position: absolute;
+    }
+
+    // Slide two
+    .headline {
+        top: 6.6cqw;
+        right: 4.6%;
+        font-size: 3cqw;
+        line-height: 2.16;
+        text-align: right;
+    }
+
+    .time {
+        margin-top: 0.8cqw;
+        margin-right: -1.4cqw;
+        font-size: 3.05em;
+        line-height: 0.82;
+    }
+
+    .figure {
+        font-size: 9.15cqw;
+    }
+
+    .figure1 {
+        top: 4.6cqw;
+        left: 14.6%;
+    }
+
+    .text1,
+    .text2,
+    .text3,
+    .text4,
+    .text5,
+    .text6 {
+        font-size: max($large-text, 2.05cqw);
+        line-height: 1.75;
+    }
+
+    .text1 {
+        top: 15.2cqw;
+        left: 6.4%;
+    }
+
+    .swatches {
+        top: 16.8cqw;
+        left: 25.8%;
+        width: 10.6cqw;
+        transform: rotate(84deg);
+    }
+
+    .go {
+        width: 22cqw;
+        height: 4.3cqw;
+        border-width: 0.45cqw;
+        font-size: 3.4cqw;
+    }
+
+    .go1 {
+        top: 27.2cqw;
+        left: 5.7%;
+    }
+
+    .figure2 {
+        top: 22.9cqw;
+        left: 42.1%;
+    }
+
+    .text2 {
+        top: 33.9cqw;
+        left: 30.8%;
+    }
+
+    .bed {
+        top: 36.4cqw;
+        left: 14.2%;
+        width: 13.6cqw;
+        transform: rotate(-125deg);
+    }
+
+    .go2 {
+        top: 45.1cqw;
+        left: 32.6%;
+    }
+
+    // Slide three
+    .figure3 {
+        top: -1.6cqw;
+        left: 15.6%;
+    }
+
+    .text3 {
+        top: 1.4cqw;
+        right: 46.3%;
+        text-align: right;
+    }
+
+    .go3 {
+        top: 12.2cqw;
+        left: 24.6%;
+        width: 22.2cqw;
+        height: 4.1cqw;
+    }
+
+    .plan {
+        top: 20.4cqw;
+        left: 29.8%;
+        width: 19.6cqw;
+        transform: rotate(-22deg);
+    }
+
+    .figure4 {
+        top: -0.9cqw;
+        left: 63.9%;
+    }
+
+    .text4 {
+        top: 6.1cqw;
+        right: 2%;
+        text-align: right;
+    }
+
+    .interior {
+        top: 13.2cqw;
+        left: 78.6%;
+        width: 18.6cqw;
+    }
+
+    .figure5 {
+        top: 17.2cqw;
+        left: 11.2%;
+    }
+
+    .text5 {
+        top: 28.6cqw;
+        left: 5.5%;
+    }
+
+    .arrow {
+        top: 43.9cqw;
+        left: 22.7%;
+        width: 6.1cqw;
+    }
+
+    .figure6 {
+        top: 24.8cqw;
+        left: 65.4%;
+    }
+
+    .text6 {
+        top: 36.2cqw;
+        left: 52.7%;
+    }
+}

@@ -1,0 +1,126 @@
+// The landing comp: brand orange, the orange marble, cream and peach, set in
+// Candara. On wide screens every section is the comp's 16:9 slide and its
+// parts sit where the slide puts them, sized in `cqw` of that slide; below
+// $desktop the same content flows in one column.
+
+$orange: #e76700;
+$orange-deep: #b94f00;
+$marble: #ff8225;
+$cream: #fcf2ea;
+$peach: #ffb899;
+$white: #ffffff;
+
+// White on the brand orange is 3.3:1: enough for WCAG large text only, so no
+// white copy on it is set below 24px. Orange copy on cream and peach takes a
+// deeper tone of the same orange to reach 4.5:1 (body) or 3:1 (headings).
+$large-text: 24px;
+$orange-on-cream: #b44a00;
+$orange-title-on-cream: #d35c00;
+$orange-on-peach: #8a3500;
+
+// The slide composition needs this width before every caption on it reaches
+// $large-text; narrower screens get the one-column layout.
+$desktop: 1180px;
+
+// Candara ships with Windows; elsewhere a size-matched Inter stands in.
+$font-light: "Candara Light", Candara, "Candara Fallback", sans-serif;
+$font: Candara, "Candara Fallback", sans-serif;
+
+$marble-image: url("/images/Home/landing-marble.7ffab56c7019.webp");
+$marble-image-small: url("/images/Home/landing-marble-sm.07ccdf5bae31.webp");
+// The stone mirrored top to bottom: repeats down a tall column without a seam.
+$marble-tile: url("/images/Home/landing-marble-tile.6fa4c5be73ee.webp");
+
+@mixin desktop {
+    @media (min-width: $desktop) {
+        @content;
+    }
+}
+
+@mixin phone {
+    @media (max-width: ($desktop - 0.02px)) {
+        @content;
+    }
+}
+
+/** The one-column layout's measure: 20px gutters, at most 720px of content. */
+@mixin column {
+    padding-inline: max(20px, calc((100% - 720px) / 2));
+}
+
+/** One slide of the comp: its children are placed in % and sized in cqw. */
+@mixin slide {
+    @include desktop {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        container-type: inline-size;
+    }
+}
+
+@mixin marble {
+    background-color: $marble;
+    background-image: $marble-image-small;
+    background-position: center top;
+    background-size: cover;
+
+    @include desktop {
+        background-image: $marble-image;
+    }
+}
+
+/** White copy on the marble keeps a soft burnt-orange halo to stay legible. */
+@mixin on-marble {
+    text-shadow:
+        0 1px 2px rgb(150 52 0 / 45%),
+        0 0 12px rgb(150 52 0 / 25%);
+}
+
+@mixin visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/** The comp's buttons: a thick white ring around light capitals. */
+@mixin pill($ring: 0.5cqw) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    border: max(3px, $ring) solid $white;
+    border-radius: 999px;
+    color: $white;
+    font-family: $font-light;
+    font-weight: 300;
+    line-height: 1;
+    text-decoration: none;
+    text-transform: uppercase;
+    white-space: nowrap;
+    transition:
+        background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+        color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+        transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+
+    &:hover {
+        background-color: $white;
+        color: $orange;
+        text-shadow: none;
+    }
+
+    &:active {
+        transform: scale(0.98);
+    }
+}
+
+/** Keyboard focus on orange and marble: a white ring with a dark edge. */
+@mixin focus-ring {
+    &:focus-visible {
+        outline: 3px solid $white;
+        outline-offset: 4px;
+        box-shadow: 0 0 0 7px rgb(110 40 0 / 55%);
+    }
+}
