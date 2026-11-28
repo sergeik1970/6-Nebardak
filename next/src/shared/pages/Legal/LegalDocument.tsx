@@ -14,8 +14,8 @@ interface LegalDocumentProps {
 const LegalDocument: React.FC<LegalDocumentProps> = ({ title, edition, children }) => (
     <div className={styles.page}>
         <Head>
-            <title>{`${title} · StyleFinder`}</title>
-            <meta name="description" content={`${title} StyleFinder.`} />
+            <title>{`${title} · StilFanya`}</title>
+            <meta name="description" content={`${title} StilFanya.`} />
         </Head>
         <Navigation />
         <main id="main-content" className={styles.main} tabIndex={-1}>

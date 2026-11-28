@@ -411,7 +411,7 @@ const Projects: React.FC = () => {
     return (
         <div className={styles.page}>
             <Head>
-                <title>Мои проекты · StyleFinder</title>
+                <title>Мои проекты · StilFanya</title>
                 <meta name="robots" content="noindex, nofollow" />
             </Head>
             <Navigation />

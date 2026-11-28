@@ -347,7 +347,7 @@ const Account: React.FC = () => {
                 <section className={styles.section} aria-live="polite">
                     <h2>Аккаунт удалён</h2>
                     <p className={styles.text}>
-                        Мы удалили аккаунт и все проекты. Спасибо, что пользовались StyleFinder.
+                        Мы удалили аккаунт и все проекты. Спасибо, что пользовались StilFanya.
                     </p>
                     <div className={styles.actions}>
                         <Link className={styles.primary} href="/">
@@ -385,7 +385,7 @@ const Account: React.FC = () => {
     return (
         <div className={styles.page}>
             <Head>
-                <title>Личный кабинет · StyleFinder</title>
+                <title>Личный кабинет · StilFanya</title>
                 <meta name="robots" content="noindex, nofollow" />
             </Head>
             <Navigation />

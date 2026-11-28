@@ -29,10 +29,17 @@ test("home: every button of the comp leads to a working page", async ({ page }, 
     );
 
     const main = page.getByRole("main");
+    // The StilFanya logo names the page, with the hidden words after it.
+    await expect(
+        main.getByRole("heading", {
+            level: 1,
+            name: "StilFanya — дизайн-проект комнаты: стиль интерьера и планировка мебели",
+        }),
+    ).toBeVisible();
     for (const [name, href] of [
         ["Начать тестирование", "/test"],
         ["Перейти к тесту стиля", "/test"],
-        ["Перейти к анкете о вещах", "/questionnaire"],
+        ["Перейти к тесту о вещах", "/questionnaire"],
         ["Перейти в планировщик комнаты", "/planner"],
     ]) {
         await expect(main.getByRole("link", { name, exact: true })).toHaveAttribute("href", href);
@@ -87,4 +94,24 @@ test("home keeps the comp's slide proportions on a wide screen", async ({ page }
         const slides = index === 1 ? 2 : 1;
         expect(Math.abs(size.height - (size.width * 9 * slides) / 16)).toBeLessThanOrEqual(2);
     });
+
+    // The logo hangs across the seam into the steps without touching step 1.
+    const box = async (selector: string) => {
+        const found = await page.locator(selector).first().boundingBox();
+        expect(found, selector).not.toBeNull();
+        return found!;
+    };
+    const logo = await box("#hero-title");
+    const hero = await box("main > section");
+    expect(logo.y).toBeLessThan(hero.y + hero.height);
+    expect(logo.y + logo.height).toBeGreaterThan(hero.y + hero.height);
+    for (const part of ["#how li:first-child > span", "#how li:first-child > p"]) {
+        const step = await box(part);
+        const apart =
+            logo.x + logo.width <= step.x ||
+            step.x + step.width <= logo.x ||
+            logo.y + logo.height <= step.y ||
+            step.y + step.height <= logo.y;
+        expect(apart, `the logo overlaps ${part}`).toBe(true);
+    }
 });

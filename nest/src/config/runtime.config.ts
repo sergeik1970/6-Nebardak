@@ -32,7 +32,7 @@ export interface MailRuntimeConfig {
     secure: boolean;
     username?: string;
     password?: string;
-    /** RFC 5322 sender, e.g. `StyleFinder <no-reply@example.com>`. */
+    /** RFC 5322 sender, e.g. `StilFanya <no-reply@example.com>`. */
     from: string;
     /** Certificate name to verify when `host` is a TCP relay, not the provider itself. */
     tlsServername?: string;
@@ -211,7 +211,7 @@ function parseMailConfig(
     );
     const from = parseBlankableString(
         "SMTP_FROM",
-        "StyleFinder <no-reply@stylefinder.local>",
+        "StilFanya <no-reply@stylefinder.local>",
         requireForAccounts,
     )!;
     if (!/^[^<>@]*<[^<>@\s]+@[^<>@\s]+>$|^[^<>@\s]+@[^<>@\s]+$/.test(from)) {
