@@ -38,7 +38,6 @@
 .name {
     margin: 0;
     line-height: 1.2;
-    text-transform: uppercase;
 }
 
 .arrow {
@@ -50,7 +49,6 @@
 .paragraph {
     margin: 0;
     font-weight: 300;
-    text-transform: uppercase;
 }
 
 // ---------- Phone ----------
@@ -94,6 +92,12 @@
         border-width: 5px;
     }
 
+    .name,
+    .title,
+    .paragraph {
+        text-transform: uppercase;
+    }
+
     .name {
         font-size: $large-text;
     }
@@ -106,10 +110,18 @@
         margin-top: 18px;
         font-size: $large-text;
         line-height: 1.4;
+
+        // The slide's line breaks give way to the phone's own.
+        :global(span[aria-hidden]) > span {
+            display: inline;
+        }
     }
 }
 
 // ---------- Desktop: slide five ----------
+// Measured off the comp (a 328 x 184 pt page): x and sizes in % of the slide
+// width, y in cqw from the slide's top; a text block's `top` puts its first
+// baseline where the comp has it.
 @include desktop {
     .photo,
     .name,
@@ -118,87 +130,106 @@
         position: absolute;
     }
 
-    .member .photo {
-        width: 19cqw;
+    .name,
+    .title,
+    .paragraph {
+        @include small-caps;
+    }
+
+    // The ring is part of the comp's circle.
+    .photo {
+        box-sizing: border-box;
+        border-width: 0.5cqw;
     }
 
     .maria-r .photo {
-        top: 1.5cqw;
-        left: 24.2%;
+        top: 5.65cqw;
+        left: 27.62%;
+        width: 17.04cqw;
     }
 
     .gleb .photo {
-        top: 13.9cqw;
-        left: 6.9%;
-        width: 19.1cqw;
+        top: 16.54cqw;
+        left: 12.41%;
+        width: 17.06cqw;
     }
 
     .maria-t .photo {
-        top: 20cqw;
-        left: 35.3%;
-        width: 18.3cqw;
+        top: 21.73cqw;
+        left: 37.42%;
+        width: 16.44cqw;
     }
 
     .sergey .photo {
-        top: 32.3cqw;
-        left: 17.7%;
-        width: 19.2cqw;
+        top: 32.37cqw;
+        left: 22.01%;
+        width: 17.16cqw;
     }
 
     .name {
-        font-size: 2.44cqw;
-        line-height: 1.32;
+        font-size: 2.15cqw;
     }
 
     .largeSurname .surname {
         font-size: 1.2em;
     }
 
+    // The comp draws these two names' initials as large small capitals.
+    .gleb .initial,
+    .sergey .initial {
+        text-transform: lowercase;
+    }
+
+    // Each name's own line pitch, as the comp spaces them.
     .maria-r .name {
-        top: 2.9cqw;
-        left: 44.3%;
+        top: 9.13cqw;
+        left: 45.18%;
+        line-height: 2.09;
     }
 
     .maria-t .name {
-        top: 23.2cqw;
-        left: 54.6%;
+        top: 27.1cqw;
+        left: 54.27%;
+        line-height: 1.93;
     }
 
     .gleb .name {
-        top: 27.4cqw;
-        left: 1.5%;
-        font-size: max($large-text, 2.12cqw);
+        top: 30.76cqw;
+        left: 7.94%;
+        line-height: 1.767;
     }
 
     .sergey .name {
-        top: 40.3cqw;
-        left: 40%;
+        top: 39.58cqw;
+        left: 40.42%;
+        line-height: 1.772;
     }
 
     .arrow {
-        top: 3.8cqw;
-        left: 59.6%;
-        width: 11.1cqw;
+        top: 5.43cqw;
+        left: 59.02%;
+        width: 14.47cqw;
     }
 
     .story {
-        top: 4.9cqw;
-        left: 73.8%;
-        width: 25.2cqw;
+        top: 11.18cqw;
+        left: 74.49%;
+        width: 25cqw;
     }
 
-    .title {
-        font-size: 2.44cqw;
-        line-height: 1.32;
-    }
-
+    .title,
     .paragraph {
-        margin-top: 2.6cqw;
-        font-size: 2.44cqw;
-        line-height: 1.24;
+        font-size: 2.15cqw;
+        line-height: 1.2;
+    }
+
+    // The story's lines start a little right of «Это мы».
+    .paragraph {
+        margin-top: 5.79cqw;
+        margin-left: 1.02cqw;
 
         & + & {
-            margin-top: 1.2cqw;
+            margin-top: 3.23cqw;
         }
     }
 }

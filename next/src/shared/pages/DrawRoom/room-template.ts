@@ -6,7 +6,11 @@ import type {
     WindowOpening,
 } from "@/shared/lib/furniture-planner";
 import { createDefaultRoom } from "@/shared/lib/furniture-planner/room";
-import { DRAW_ROOM_WALL_LANE_MM } from "@/shared/lib/furniture-planner/draw-room-grid";
+import {
+    DRAW_ROOM_GRID_SNAP_MM,
+    DRAW_ROOM_WALL_LANE_MM,
+} from "@/shared/lib/furniture-planner/draw-room-grid";
+import { planRadiatorUnderWindow } from "@/shared/lib/furniture-planner/geometry";
 import {
     deriveDrawWallGraphRoom,
     type DrawWallSegment,
@@ -126,13 +130,28 @@ export const roomToDrawingScene = (
 
 /**
  * A rectangular room with the planner's starter entrance door and window,
- * sized to the 50 mm planner grid. Both openings can be moved afterwards.
+ * sized to the 50 mm planner grid. The window comes with its radiator, as
+ * every window placed on the drawing does, by the same rule and snapped to
+ * the drawing's step. All three can be moved afterwards.
  */
 export const createRectTemplateRoom = (
     width: number,
     depth: number,
     wallThickness: Room["wallThickness"],
-): Room => ({
-    ...createDefaultRoom(width, depth),
-    ...(wallThickness ? { wallThickness } : {}),
-});
+    snapMm: number = DRAW_ROOM_GRID_SNAP_MM,
+): Room => {
+    const room: Room = {
+        ...createDefaultRoom(width, depth),
+        ...(wallThickness ? { wallThickness } : {}),
+    };
+    const radiators = room.windows.reduce<RadiatorObstacle[]>((placed, window) => {
+        const planned = planRadiatorUnderWindow(
+            window,
+            { ...room, radiators: placed },
+            placed,
+            snapMm,
+        );
+        return "radiator" in planned ? [...placed, planned.radiator] : placed;
+    }, []);
+    return { ...room, radiators };
+};

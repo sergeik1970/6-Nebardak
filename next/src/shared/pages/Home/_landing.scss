@@ -11,25 +11,34 @@ $peach: #ffb899;
 $white: #ffffff;
 
 // White on the brand orange is 3.3:1: enough for WCAG large text only, so no
-// white copy on it is set below 24px. Orange copy on cream and peach takes a
+// white copy on it is set below 24px. The slides follow the comp's own sizes
+// (the team asked for the comp to the letter); only the smallest white copy
+// stops at 24px, see $slide-text-floor. Orange copy on cream and peach takes a
 // deeper tone of the same orange to reach 4.5:1 (body) or 3:1 (headings).
 $large-text: 24px;
+
+// The smallest white copy on the slides: the top bar, «Косметический ремонт»
+// and the studio's terms. In the comp's sizes they drop under 24px on screens
+// narrower than about 1650px, where white on orange stops being readable
+// enough (and the axe check in e2e/public-routes.spec.ts fails). From ~1650px
+// up they are exactly the comp's. 0px would follow the comp everywhere.
+$slide-text-floor: $large-text;
 $orange-on-cream: #b44a00;
 $orange-title-on-cream: #d35c00;
 $orange-on-peach: #8a3500;
 
-// The slide composition needs this width before every caption on it reaches
-// $large-text; narrower screens get the one-column layout.
+// Below this width the slide composition gets too small to read; narrower
+// screens get the one-column layout.
 $desktop: 1180px;
 
 // Candara ships with Windows; elsewhere a size-matched Inter stands in.
 $font-light: "Candara Light", Candara, "Candara Fallback", sans-serif;
 $font: Candara, "Candara Fallback", sans-serif;
 
-$marble-image: url("/images/Home/landing-marble.7ffab56c7019.webp");
-$marble-image-small: url("/images/Home/landing-marble-sm.07ccdf5bae31.webp");
+$marble-image: url("/images/Home/landing-marble.85d5449550ac.webp");
+$marble-image-small: url("/images/Home/landing-marble-sm.57f5919bef4a.webp");
 // The stone mirrored top to bottom: repeats down a tall column without a seam.
-$marble-tile: url("/images/Home/landing-marble-tile.6fa4c5be73ee.webp");
+$marble-tile: url("/images/Home/landing-marble-tile.29299eb69684.webp");
 
 @mixin desktop {
     @media (min-width: $desktop) {
@@ -78,6 +87,16 @@ $marble-tile: url("/images/Home/landing-marble-tile.6fa4c5be73ee.webp");
     text-shadow:
         0 1px 1.5px rgb(110 38 0 / 40%),
         0 0 4px rgb(110 38 0 / 22%);
+}
+
+/**
+ * The comp's small capitals: Candara's own small-cap letters for lower case,
+ * capitals where the copy has them. Only on the slides; the one-column layout
+ * keeps plain capitals, which read better at phone sizes.
+ */
+@mixin small-caps {
+    font-variant-caps: small-caps;
+    text-transform: none;
 }
 
 @mixin visually-hidden {

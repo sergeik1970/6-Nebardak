@@ -244,6 +244,8 @@ const splitSegment = (
         const preferredId = index === 0 ? segment.id : `${segment.id}-split-${index + 1}`;
         const id = usedIds ? getUniqueSegmentId(preferredId, usedIds) : preferredId;
         usedIds?.add(id);
+        // Every piece is still the same wall: it keeps its type and its own
+        // thickness when another wall joins it in the middle.
         return {
             ...segment,
             id,

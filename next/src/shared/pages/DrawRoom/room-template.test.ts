@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { Room } from "@/shared/lib/furniture-planner";
 import { deriveDrawWallGraphRoom } from "@/shared/lib/furniture-planner/draw-room-wall-graph";
 import {
+    getRadiatorSpanUnderWindow,
+    isRadiatorUnderWindow,
+    RADIATOR_DEFAULT_DEPTH_MM,
+    RADIATOR_DEFAULT_WIDTH_MM,
+    validateRoomGeometry,
+} from "@/shared/lib/furniture-planner/geometry";
+import {
     createLRoomGeometry,
     getRoomBoundarySegments,
 } from "@/shared/lib/furniture-planner/room-geometry";
@@ -34,6 +41,33 @@ describe("room template", () => {
             });
             // The editor accepts it as a regular drawing file.
             expect(parseDrawingProject(serializeDrawingProject(scene!)).segments).toHaveLength(4);
+        },
+    );
+
+    it.each([
+        [2400, 3000, 50],
+        [3600, 4200, 50],
+        [10_000, 6000, 10],
+    ] as const)(
+        "puts a radiator under the starter window as the «Окно» tool would (%p × %p mm)",
+        (width, depth, snapMm) => {
+            const room = createRectTemplateRoom(width, depth, undefined, snapMm);
+            const [window] = room.windows;
+            expect(room.radiators).toHaveLength(1);
+            const [radiator] = room.radiators!;
+            // The same helper as every other window's radiator, so the same span.
+            expect(radiator).toMatchObject({
+                wall: window.wall,
+                ...getRadiatorSpanUnderWindow(window, RADIATOR_DEFAULT_WIDTH_MM, snapMm),
+                depth: RADIATOR_DEFAULT_DEPTH_MM,
+            });
+            expect(radiator.offset % snapMm).toBe(0);
+            expect(isRadiatorUnderWindow(radiator, window)).toBe(true);
+            expect(validateRoomGeometry(room)).toBeNull();
+            // It reaches the drawing under its window.
+            const scene = roomToDrawingScene(room)!;
+            expect(scene.radiators).toHaveLength(1);
+            expect(isRadiatorUnderWindow(scene.radiators![0], scene.windows[0])).toBe(true);
         },
     );
 

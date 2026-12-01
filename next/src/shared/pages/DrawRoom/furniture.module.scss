@@ -797,116 +797,59 @@
         display: none;
     }
 }
-.apartmentFurnish {
-    display: grid;
-    gap: 8px;
-    padding: 12px 15px;
-    border-bottom: 1px solid #34424a;
-    font-size: 12px;
-    line-height: 1.45;
-    color: #edf2f1;
-    p {
-        margin: 0;
-        padding: 0;
-        color: #c9d3d5;
-    }
-    button {
-        font: inherit;
+
+// A piece in the planner's frame selection.
+.item[data-grouped="true"] {
+    stroke: #d16b2e;
+    fill: #fff0da;
+}
+
+// Dimension lines from a piece to the walls around it, as doors have.
+.wallGap {
+    line {
+        stroke: #7a4a1d;
+        stroke-width: 1;
+        vector-effect: non-scaling-stroke;
     }
 }
-.apartmentFurnishOption {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: #edf2f1;
+.wallGapLabel {
     cursor: pointer;
-}
-.furnishField {
-    display: grid;
-    gap: 4px;
-    select {
-        min-width: 0;
-        width: 100%;
-        min-height: 36px;
-        padding: 4px 8px;
-        border: 1px solid #56646c;
-        border-radius: 4px;
-        background: #253139;
-        color: #edf2f1;
-        font: inherit;
+    text {
+        fill: #5c3410;
+        font-weight: 800;
+        pointer-events: none;
     }
 }
-.roomFurnishOptions {
-    display: grid;
-    gap: 8px;
+.wallGapHit {
+    fill: transparent;
 }
-.apartmentFurnish .autoLayoutSolve:disabled {
-    opacity: 0.55;
-    cursor: default;
+.wallGapKnockout {
+    fill: #fffdfa;
+    stroke: #c99a6b;
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
 }
-.apartmentFurnishProgress {
-    display: grid;
-    gap: 6px;
-    progress {
-        width: 100%;
-        accent-color: var(--draw-orange-strong);
-    }
-    button {
-        justify-self: start;
-        border: 1px solid #46525a;
-        padding: 6px 12px;
-        color: #edf2f1;
-        background: transparent;
-        cursor: pointer;
-    }
+.wallGapLabel[role="button"]:hover .wallGapKnockout,
+.wallGapLabel[role="button"]:focus-visible .wallGapKnockout {
+    fill: #fff0da;
+    stroke: #ad5000;
+    stroke-width: 2;
 }
-.choiceInventory {
-    display: block;
-    font-weight: normal;
+.wallGapLabel:focus-visible {
+    outline: none;
 }
 
-.apartmentLayoutChoices {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-
-    button[aria-pressed="true"] {
-        font-weight: 700;
-        text-decoration: underline;
-    }
+// The chosen piece's size labels: a click types a new size, a drag still moves it.
+.sizeTarget {
+    fill: transparent;
+    cursor: pointer;
+    touch-action: none;
+    outline: none;
 }
-
-.apartmentFurnishOutcomes {
-    display: grid;
-    gap: 2px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    li {
-        display: grid;
-        gap: 2px;
-        border-bottom: 1px solid #34424a;
-        padding: 6px 0;
-    }
-    small {
-        color: #c9d3d5;
-    }
-}
-.apartmentFurnishBrief {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 8px;
-    button {
-        border: 0;
-        padding: 0;
-        color: #ffb36b;
-        background: transparent;
-        text-decoration: underline;
-        cursor: pointer;
-    }
-    button:disabled {
-        opacity: 0.6;
-        cursor: progress;
-    }
+.sizeTarget:hover,
+.sizeTarget:focus-visible {
+    fill: rgb(209 107 46 / 14%);
+    stroke: #ad5000;
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
 }

@@ -629,7 +629,15 @@ const suppliedFurniture: [string, string, number, number, FurnitureCategory, str
     ["child-bed", "Детская кровать", 800, 1600, "children", "fabric"],
     ["dressing-table", "Туалетный столик", 900, 400, "work", "wood"],
     ["sofa-bed", "Диван-кровать", 2000, 1000, "living", "fabric"],
+    // The family test's baby cot and straight sofa for four.
+    ["baby-cot", "Детская кроватка", 1250, 650, "children", "nursery"],
+    ["sofa-four", "Диван на четверых", 2800, 1000, "living", "fabric"],
 ];
+const SUPPLIED_REMOVAL_PRIORITY: Record<string, number> = {
+    "child-bed": 80,
+    "baby-cot": 88,
+    "sofa-four": 74,
+};
 for (const [id, label, width, depth, category, visualKind] of suppliedFurniture) {
     BODY_MANIFEST[id] = [{ x: 0, y: 0, width, depth }];
     WALL_EDGE_MANIFEST[id] = ["back", "right", "left"];
@@ -642,17 +650,40 @@ for (const [id, label, width, depth, category, visualKind] of suppliedFurniture)
           ].map((rect) => ({ ...rect, label: "Проход у стола", requirement: "hard" }))
         : id === "sofa-bed"
           ? [{ x: 0, y: depth, width, depth, label: "Зона раскладывания", requirement: "hard" }]
-          : [{ x: 0, y: depth, width, depth: 600, label: "Зона доступа", requirement: "hard" }];
+          : id === "baby-cot"
+            ? [
+                  {
+                      x: 0,
+                      y: depth,
+                      width,
+                      depth: 700,
+                      label: "Доступ к кроватке",
+                      requirement: "hard",
+                  },
+              ]
+            : id === "sofa-four"
+              ? [
+                    {
+                        x: 0,
+                        y: depth,
+                        width,
+                        depth: 700,
+                        label: "Проход перед диваном",
+                        requirement: "hard",
+                        allows: SOFA_FRONT,
+                    },
+                ]
+              : [{ x: 0, y: depth, width, depth: 600, label: "Зона доступа", requirement: "hard" }];
     DEFINITION_METADATA_MANIFEST[id] = {
         label,
         shortLabel: label,
         category,
         centerAllowed: true,
         requiredWallContact: false,
-        removalPriority: id === "child-bed" ? 80 : 25,
+        removalPriority: SUPPLIED_REMOVAL_PRIORITY[id] ?? 25,
     };
     RELATION_MANIFEST[id] = [];
-    MAX_COUNT_MANIFEST[id] = id === "child-bed" ? 2 : 1;
+    MAX_COUNT_MANIFEST[id] = ["child-bed", "baby-cot"].includes(id) ? 2 : 1;
     VISUAL_KIND_MANIFEST[id] = visualKind;
 }
 
@@ -880,6 +911,14 @@ const SIZE_MANIFEST: Record<string, [number, number][]> = {
     "sofa-bed": [
         [1400, 1000],
         [2000, 1000],
+    ],
+    "baby-cot": [
+        [1250, 650],
+        [1300, 700],
+    ],
+    "sofa-four": [
+        [2800, 1000],
+        [3000, 1050],
     ],
     desk: [
         [1200, 1100],

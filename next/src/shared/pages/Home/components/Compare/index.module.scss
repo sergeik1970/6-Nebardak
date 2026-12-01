@@ -23,10 +23,18 @@
 .usTitle,
 .studioTitle {
     margin: 0;
-    font-family: $font-light;
-    font-weight: 300;
+    font-weight: 400;
     line-height: 1.05;
+}
+
+.studioTitle {
     text-transform: uppercase;
+}
+
+// The comp sets the terms in a plain sans-serif, unlike the lettered titles.
+.usBody,
+.studioBody {
+    font-family: var(--font-primary);
 }
 
 .terms {
@@ -41,6 +49,7 @@
 
     dt {
         display: flex;
+        justify-content: center;
     }
 
     dd {
@@ -50,6 +59,7 @@
 
 .icon {
     display: block;
+    flex: none;
 }
 
 .gets {
@@ -59,15 +69,22 @@
 
 .list {
     margin: 0;
-    padding-left: 1.2em;
+    padding: 0;
+    list-style: none;
 
-    li::marker {
-        font-size: 0.9em;
+    li {
+        position: relative;
+    }
+
+    li::before {
+        content: "•";
+        position: absolute;
     }
 }
 
-// Orange on cream: a deeper tone for the copy, the brand tone for the icons.
-.studio {
+// Orange on cream: the deeper tones of the brand orange keep the copy and the
+// title readable; the icons keep the brand tone itself.
+.us {
     color: $orange-on-cream;
 
     dt {
@@ -75,7 +92,7 @@
     }
 }
 
-.studioTitle {
+.usTitle {
     color: $orange-title-on-cream;
 }
 
@@ -85,15 +102,15 @@
     margin: 0;
     border-radius: 50%;
     background: $peach;
+    // The comp writes white on the peach, which no reader could make out.
     color: $orange-on-peach;
-    font-family: $font-light;
-    font-weight: 300;
+    font-family: $font;
+    font-weight: 400;
     line-height: 1.15;
     text-align: center;
-    text-transform: uppercase;
 }
 
-// ---------- Phone ----------
+// ---------- Phone: us on cream, the room on the seam, the studio on orange ----------
 @include phone {
     .creamField {
         display: none;
@@ -102,12 +119,15 @@
     .us {
         @include column;
         padding-top: 48px;
-        padding-bottom: 88px;
+        padding-bottom: 112px;
+        border-radius: 0 0 50% 50% / 0 0 96px 96px;
+        background: $cream;
     }
 
     .usTitle {
-        font-size: clamp(56px, 18vw, 84px);
+        font-size: clamp(40px, 12.5vw, 60px);
         text-align: center;
+        text-transform: uppercase;
     }
 
     .studioTitle {
@@ -118,16 +138,16 @@
     .usBody,
     .studioBody {
         margin-top: 28px;
-        line-height: 1.35;
+        line-height: 1.4;
     }
 
-    // White on orange is set large; the deep orange on cream reads at body size.
+    // The deep orange on cream reads at body size; white on orange is set large.
     .usBody {
-        font-size: $large-text;
+        font-size: clamp(18px, 5vw, 21px);
     }
 
     .studioBody {
-        font-size: clamp(18px, 5vw, 21px);
+        font-size: $large-text;
     }
 
     .terms {
@@ -135,12 +155,18 @@
     }
 
     .term {
+        grid-template-columns: 40px 1fr;
         column-gap: 16px;
     }
 
     .icon {
-        width: 36px;
-        height: 36px;
+        width: 34px;
+        height: 34px;
+    }
+
+    .clock {
+        width: 38px;
+        height: 38px;
     }
 
     .gets {
@@ -149,6 +175,14 @@
 
     .list {
         margin-top: 12px;
+
+        li {
+            padding-left: 1.2em;
+        }
+
+        li::before {
+            left: 0.2em;
+        }
 
         li + li {
             margin-top: 6px;
@@ -162,25 +196,26 @@
         height: 168px;
         margin: -84px auto -84px;
         font-size: 22px;
+        text-transform: uppercase;
     }
 
     .studio {
         @include column;
         padding-top: 112px;
         padding-bottom: 56px;
-        border-radius: 50% 50% 0 0 / 96px 96px 0 0;
-        background: $cream;
     }
 }
 
 // ---------- Desktop: slide four ----------
+// Measured off the comp (a 328 x 184 pt page): x and sizes in % of the slide
+// width, y in cqw from the slide's top.
 @include desktop {
     .creamField {
         position: absolute;
-        top: -6.2cqw;
-        left: 50.5%;
-        width: 70.7cqw;
-        height: 71.4cqw;
+        top: 0.09cqw;
+        left: -2.75%;
+        width: 55.46cqw;
+        height: 55.46cqw;
         border-radius: 50%;
         background: $cream;
     }
@@ -194,66 +229,141 @@
     }
 
     .usTitle {
-        top: 2.7cqw;
-        left: 15.6%;
-        font-size: 7.93cqw;
+        @include small-caps;
+        top: 6.76cqw;
+        left: 11.05%;
+        font-size: 5.49cqw;
+        line-height: 1;
     }
 
     .studioTitle {
-        top: 2.3cqw;
-        left: 72.2%;
-        font-size: 4.88cqw;
+        top: 2.59cqw;
+        left: 69.13%;
+        font-size: 4.33cqw;
         line-height: 1.2;
     }
 
     .usBody,
     .studioBody {
-        top: 13.6cqw;
-        font-size: max($large-text, 1.8cqw);
+        font-size: 1.77cqw;
         line-height: 1.3;
     }
 
+    // Each side's own column for the icons and its own row spacing, as drawn.
     .usBody {
-        left: 3.4%;
-        width: 33cqw;
+        --dt: 2.88cqw;
+        --gap: 2.06cqw;
+        --row2: 1.61cqw;
+        --row3: 0.94cqw;
+        --gets: 1.39cqw;
+        --list: 2.28cqw;
+        top: 14.31cqw;
+        left: 9.56%;
+        width: 34.5cqw;
     }
 
     .studioBody {
-        left: 65.9%;
-        width: 31cqw;
-    }
-
-    .terms {
-        gap: 1.9cqw;
+        font-size: max($slide-text-floor, 1.77cqw);
+        --dt: 3.56cqw;
+        --gap: 1.94cqw;
+        --row2: 0.23cqw;
+        --row3: 2.02cqw;
+        --gets: 2.27cqw;
+        --list: 2.3cqw;
+        top: 15.2cqw;
+        left: 63.2%;
+        width: 34cqw;
     }
 
     .term {
-        column-gap: 2.2cqw;
+        grid-template-columns: var(--dt) 1fr;
+        column-gap: var(--gap);
     }
 
-    .icon {
-        width: 3.1cqw;
-        height: 3.1cqw;
-    }
+    // The studio's two-line price hangs from its icon instead of centring on it.
+    .studio .term:first-child {
+        align-items: start;
 
-    .gets {
-        margin-top: 2.4cqw;
-    }
-
-    .list {
-        margin-top: 2.2cqw;
-        padding-left: 2.5cqw;
-
-        li + li {
-            margin-top: 0.3cqw;
+        dt {
+            align-items: center;
+            height: calc(1.3 * 1.77cqw);
         }
     }
 
+    .term:nth-child(2) {
+        margin-top: var(--row2);
+    }
+
+    .term:nth-child(3) {
+        margin-top: var(--row3);
+    }
+
+    .ruble {
+        width: 3.54cqw;
+        height: 3.54cqw;
+    }
+
+    .clock {
+        width: 4.26cqw;
+        height: 4.26cqw;
+    }
+
+    .plus {
+        width: 3.85cqw;
+        height: 3.85cqw;
+    }
+
+    // The comp sets a few icons a little off their line's centre.
+    .us .ruble {
+        transform: translateY(-0.26cqw);
+    }
+
+    .us .plus {
+        transform: translateY(-0.3cqw);
+    }
+
+    .studio .clock {
+        transform: translateY(0.37cqw);
+    }
+
+    .gets {
+        margin-top: var(--gets);
+        font-size: calc(1.82 / 1.77 * 1em);
+    }
+
+    .list {
+        margin-top: var(--list);
+        line-height: 1.305;
+
+        li {
+            padding-left: 2.36cqw;
+        }
+
+        // The comp's bullet is a size smaller than the text.
+        li::before {
+            left: -0.1cqw;
+            font-size: 0.81em;
+            line-height: calc(1.305 / 0.81);
+        }
+    }
+
+    .dash {
+        margin-left: 0.16cqw;
+    }
+
     .room {
-        top: 21cqw;
-        left: 42.1%;
-        width: 14.8cqw;
-        height: 14.8cqw;
-        font-size: 2.4cqw;
+        @include small-caps;
+        top: 21.82cqw;
+        left: 45.78%;
+        width: 13.96cqw;
+        height: 12.97cqw;
+        padding-top: 0.56cqw;
+        box-sizing: border-box;
+        font-size: 3.05cqw;
+        line-height: 1.2;
+
+        .initial {
+            font-size: 1em;
+        }
     }
 }

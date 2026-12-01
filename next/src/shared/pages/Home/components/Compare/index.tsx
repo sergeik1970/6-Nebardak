@@ -1,4 +1,5 @@
 import React from "react";
+import { BRAND_NAME_RU } from "@/shared/components/BrandLogo";
 import { Big, Lettering, Line } from "../../Lettering";
 import { ClockIcon, PlusIcon, RubleIcon } from "../../icons";
 import styles from "./index.module.scss";
@@ -48,21 +49,21 @@ const Terms: React.FC<{ offer: Offer }> = ({ offer }) => (
         <dl className={styles.terms}>
             <div className={styles.term}>
                 <dt>
-                    <RubleIcon className={styles.icon} />
+                    <RubleIcon className={`${styles.icon} ${styles.ruble}`} />
                     <span className={styles.visuallyHidden}>Стоимость</span>
                 </dt>
                 <dd>{offer.price}</dd>
             </div>
             <div className={styles.term}>
                 <dt>
-                    <ClockIcon className={styles.icon} />
+                    <ClockIcon className={`${styles.icon} ${styles.clock}`} />
                     <span className={styles.visuallyHidden}>Срок</span>
                 </dt>
                 <dd>{offer.time}</dd>
             </div>
             <div className={styles.term}>
                 <dt>
-                    <PlusIcon className={styles.icon} />
+                    <PlusIcon className={`${styles.icon} ${styles.plus}`} />
                     <span className={styles.visuallyHidden}>Подход</span>
                 </dt>
                 <dd>{offer.approach}</dd>
@@ -77,17 +78,20 @@ const Terms: React.FC<{ offer: Offer }> = ({ offer }) => (
     </>
 );
 
-/** Screen four: the price and time of a 15 m² room with us and with a studio. */
+/**
+ * Screen four: a 15 m² room with us (orange on the cream circle) and with a
+ * studio (white on the orange), the room's peach circle on the seam.
+ */
 const Compare: React.FC = () => (
     <section aria-labelledby="compare-title" className={styles.compare} id="compare">
         <div className={styles.slide}>
             <h2 className={styles.visuallyHidden} id="compare-title">
-                Дизайн-проект с StyleFinder и в дизайн-студии
+                Дизайн-проект: {BRAND_NAME_RU} и дизайн-студия
             </h2>
             <div aria-hidden="true" className={styles.creamField} />
 
             <div className={styles.us}>
-                <h3 className={styles.usTitle}>Мы</h3>
+                <h3 className={styles.usTitle}>{BRAND_NAME_RU}</h3>
                 <div className={styles.usBody}>
                     <Terms offer={US} />
                 </div>
@@ -95,17 +99,19 @@ const Compare: React.FC = () => (
 
             <Lettering as="p" className={styles.room} text="Для комнаты 15 м²">
                 <Line>
-                    <Big scale={1.44}>К</Big>омната
+                    <Big className={styles.initial} scale={1.44}>
+                        К
+                    </Big>
+                    омната
                 </Line>
                 <Line>15 м²</Line>
             </Lettering>
 
             <div className={styles.studio}>
-                <h3 className={styles.studioTitle}>
-                    Дизайн
-                    <br />
-                    -студия
-                </h3>
+                <Lettering as="h3" className={styles.studioTitle} text="Дизайн-студия">
+                    <Line>Дизайн</Line>
+                    <Line className={styles.dash}>-студия</Line>
+                </Lettering>
                 <div className={styles.studioBody}>
                     <Terms offer={STUDIO} />
                 </div>

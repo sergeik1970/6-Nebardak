@@ -84,3 +84,108 @@
         }
     }
 }
+
+// Opt-in parts below (size="wide", closeLabel): the default dialog is unchanged.
+
+.header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sf-space-3);
+    margin: 0 0 var(--sf-space-3);
+
+    .title {
+        margin: 0;
+        padding-top: 6px;
+    }
+}
+
+.close {
+    flex: 0 0 auto;
+    width: 40px;
+    height: 40px;
+    display: inline-grid;
+    place-items: center;
+    margin: -4px -8px 0 0;
+    border: 1px solid transparent;
+    border-radius: var(--sf-radius-md);
+    background: transparent;
+    color: var(--sf-color-ink-muted);
+    cursor: pointer;
+
+    svg {
+        width: 20px;
+        height: 20px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+    }
+
+    // Touch screens keep :hover after a tap; only a real pointer gets it.
+    @media (hover: hover) {
+        &:hover {
+            background: var(--sf-color-surface-strong);
+            color: var(--sf-color-ink);
+        }
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
+
+    // A finger gets the full 44 px.
+    @media (pointer: coarse) {
+        width: 44px;
+        height: 44px;
+    }
+}
+
+.wide {
+    width: min(calc(100vw - 32px), 54rem);
+    max-width: none;
+    max-height: min(calc(100dvh - 32px), 46rem);
+    padding: var(--sf-space-5) var(--sf-space-6);
+
+    // `display` only while open: a closed <dialog> must keep the UA's display: none.
+    &[open] {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+
+    .actions {
+        flex: 0 0 auto;
+        margin-top: var(--sf-space-4);
+        padding-top: var(--sf-space-4);
+        border-top: 1px solid var(--sf-color-line);
+    }
+
+    // On a phone the dialog rises from the bottom edge like a sheet, so the
+    // thumb reaches the pager and the whole width goes to the illustration.
+    @media (max-width: 640px) {
+        width: 100%;
+        max-height: 92dvh;
+        margin: auto 0 0;
+        padding: var(--sf-space-4) var(--sf-space-4)
+            calc(var(--sf-space-3) + env(safe-area-inset-bottom, 0px));
+        border-width: 1px 0 0;
+        border-radius: var(--sf-radius-lg) var(--sf-radius-lg) 0 0;
+
+        .title {
+            font-size: 19px;
+        }
+
+        .actions {
+            margin-top: var(--sf-space-3);
+            padding-top: var(--sf-space-3);
+        }
+    }
+}

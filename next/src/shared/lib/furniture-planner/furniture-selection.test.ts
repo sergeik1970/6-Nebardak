@@ -20,6 +20,7 @@ import {
 } from "./geometry";
 import { allocateApartmentBrief, wardrobesFor } from "./apartment-brief";
 import { getRoomArea, rectInsideRoomGeometry } from "./room-geometry";
+import { areLayoutsNoticeablyDifferent, areLayoutsStructurallyDifferent } from "./layout-identity";
 import { createDefaultRoom } from "./room";
 import type { Room } from "./types";
 import { ROOM_LAB_GENERATED_CASES } from "./room-lab";
@@ -292,6 +293,53 @@ describe("furniture selection", () => {
 
         expect(result).toMatchObject({ status: "furnished", rung: 0 });
         expect(result.step.changes).toEqual([]);
+    });
+
+    it("looks past the plans already shown, on the rung they came from", () => {
+        const room = generatedRoom("GEN-bedroom-3300x3900-side-door");
+        const first = furnishRoom(room, "bedroom");
+        const shown = first.variants.map((variant) => variant.placements);
+
+        const more = furnishRoom(room, "bedroom", {}, { excludedLayouts: shown, rung: first.rung });
+
+        expect(more.rung).toBe(first.rung);
+        expect(more.step).toEqual(first.step);
+        for (const variant of more.variants)
+            for (const layout of shown) {
+                expect(areLayoutsNoticeablyDifferent(layout, variant.placements)).toBe(true);
+                expect(areLayoutsStructurallyDifferent(room, layout, variant.placements)).toBe(
+                    true,
+                );
+            }
+        // Nothing new is said plainly: no fallback plan poses as a new one.
+        if (!more.variants.length) expect(more.placements).toEqual([]);
+        // Asking with every plan of the rung shown leaves nothing on that rung.
+        const all = [...shown, ...more.variants.map((variant) => variant.placements)];
+        const after = furnishRoom(room, "bedroom", {}, { excludedLayouts: all, rung: first.rung });
+        for (const variant of after.variants)
+            for (const layout of all)
+                expect(areLayoutsStructurallyDifferent(room, layout, variant.placements)).toBe(
+                    true,
+                );
+    });
+
+    it("offers plans of the next rungs when the fitting rung has fewer than three", () => {
+        const room = generatedRoom("GEN-bedroom-3300x3900-side-door");
+        const plain = furnishRoom(room, "bedroom");
+
+        const result = furnishRoom(room, "bedroom", {}, { alternatives: true });
+
+        expect(result.variants).toEqual(plain.variants);
+        expect(plain.alternatives).toBeUndefined();
+        const alternatives = result.alternatives ?? [];
+        expect(result.variants.length + alternatives.length).toBeLessThanOrEqual(3);
+        if (result.variants.length < 3) expect(alternatives.length).toBeGreaterThan(0);
+        for (const alternative of alternatives) {
+            expect(alternative.rung).toBeGreaterThan(result.rung);
+            // Each says what more it gives up.
+            expect(alternative.step.changes.length).toBeGreaterThan(result.step.changes.length);
+            expect(validateLayout(room, alternative.variant.placements).valid).toBe(true);
+        }
     });
 
     describe("kitchen-living room", () => {

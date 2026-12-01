@@ -198,6 +198,8 @@
     }
 }
 
+// The comp's top bar: small capitals and two pale outline icons, each word
+// where the comp puts it (the gaps between them are not even).
 @include desktop {
     .menuToggle {
         display: none;
@@ -205,37 +207,50 @@
 
     .nav {
         gap: 0;
-        font-size: max($large-text, 1.62cqw);
-        letter-spacing: 0.02em;
+        font-size: max($slide-text-floor, 1.46cqw);
+        line-height: 1;
     }
 
     .links {
         display: flex;
-        gap: 2.1cqw;
     }
 
     .link {
-        padding: 0.4cqw 0;
+        padding: 0.5cqw 0;
+        text-transform: lowercase;
+        font-variant-caps: small-caps;
+    }
+
+    .links li:nth-child(2) {
+        margin-left: 1.99cqw;
+    }
+
+    .links li:nth-child(3) {
+        margin-left: 1.89cqw;
+    }
+
+    .links li:nth-child(4) {
+        margin-left: 1.21cqw;
     }
 
     .tools {
-        gap: 0.3cqw;
-        padding-left: 3cqw;
+        gap: 0;
+        padding-left: 3.28cqw;
     }
 
     // Pointer-sized on a wide screen; the comp's bar has no room for 44px pads.
     .icon {
-        min-width: max(32px, 2.8cqw);
-        min-height: max(32px, 2.8cqw);
+        min-width: max(32px, 2.7cqw);
+        min-height: max(32px, 2.7cqw);
     }
 
     .basket {
-        width: 2.4cqw;
-        height: 2.1cqw;
+        width: 2.01cqw;
+        height: 1.72cqw;
     }
 
     .person {
-        width: 1.9cqw;
-        height: 1.9cqw;
+        width: 1.78cqw;
+        height: 1.78cqw;
     }
 }

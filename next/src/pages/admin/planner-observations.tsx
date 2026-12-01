@@ -5,7 +5,7 @@ import AdminPlannerObservations from "@/shared/pages/AdminPlannerObservations";
 const AdminPlannerObservationsPage: React.FC = () => (
     <>
         <Head>
-            <title>Разбор расстановок · StyleFinder</title>
+            <title>Разбор расстановок · StilFanya</title>
             <meta
                 content="Закрытая очередь проверки сохранённых расстановок мебели."
                 name="description"

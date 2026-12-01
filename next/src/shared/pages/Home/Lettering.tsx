@@ -29,13 +29,18 @@ export const Line: React.FC<{ children: React.ReactNode; className?: string }> =
     className,
 }) => <span className={className ? `${styles.line} ${className}` : styles.line}>{children}</span>;
 
-/** A tall letter: `scale` is its size against the small capitals around it. */
-export const Big: React.FC<{ children: React.ReactNode; scale?: number }> = ({
+/**
+ * A tall letter: `scale` is its size against the small capitals around it.
+ * `className` lets a section undo the enlargement where the comp sets the
+ * letter as a plain capital among small capitals instead.
+ */
+export const Big: React.FC<{ children: React.ReactNode; scale?: number; className?: string }> = ({
     children,
     scale,
+    className,
 }) => (
     <span
-        className={styles.big}
+        className={className ? `${styles.big} ${className}` : styles.big}
         style={scale ? ({ "--big": scale } as React.CSSProperties) : undefined}
     >
         {children}

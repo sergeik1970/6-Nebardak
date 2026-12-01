@@ -1,4 +1,5 @@
 import { drawingBlockingIssues } from "./draw-furniture-handoff";
+import { WALL_THICKNESS_RANGE_MM } from "./draw-room-grid";
 import { validateRoomGeometry, validateLayout } from "./geometry";
 import { normalizeRoomRegionsState } from "./room-regions";
 import { getMaximumFurnitureCount } from "./catalog";
@@ -35,6 +36,7 @@ const cloneRoom = (room: Room): Room => ({
         })) ?? [],
     windows: room.windows.map((window) => ({ ...window })),
     radiators: room.radiators?.map((radiator) => ({ ...radiator })) ?? [],
+    ...(room.nonBearingWalls ? { nonBearingWalls: [...room.nonBearingWalls] } : {}),
     ...(room.regions
         ? {
               regions: {
@@ -45,12 +47,24 @@ const cloneRoom = (room: Room): Room => ({
         : {}),
 });
 
+/** Any thickness the wall card offers; anything else is read as a legacy 50 mm wall. */
+const isDrawnWallThickness = (value: unknown): value is number =>
+    typeof value === "number" &&
+    value >= WALL_THICKNESS_RANGE_MM.minimum &&
+    value <= WALL_THICKNESS_RANGE_MM.maximum;
+
 const normalizeRoomMetadata = (room: Room): Room => {
     const regions = normalizeRoomRegionsState(room.regions);
-    const { regions: _discardedRegions, wallThickness, ...physicalRoom } = room;
+    const { regions: _discardedRegions, wallThickness, nonBearingWalls, ...physicalRoom } = room;
+    // Wall types are labels on the drawing: a damaged list loses the labels,
+    // never the room.
+    const walls = Array.isArray(nonBearingWalls)
+        ? nonBearingWalls.filter((id): id is string => typeof id === "string")
+        : [];
     return {
         ...physicalRoom,
-        ...(wallThickness === 50 || wallThickness === 100 ? { wallThickness } : {}),
+        ...(isDrawnWallThickness(wallThickness) ? { wallThickness } : {}),
+        ...(walls.length ? { nonBearingWalls: walls } : {}),
         ...(regions ? { regions } : {}),
     };
 };

@@ -33,7 +33,7 @@ const TEAM: Member[] = [
     { id: "sergey", first: "Сергей", last: "Кудашев", photo: landingImages.sergey },
 ];
 
-/** Screen five: the four people behind StyleFinder. */
+/** Screen five: the four people behind StilFanya. */
 const Team: React.FC = () => (
     <section aria-labelledby="team-title" className={styles.team} id="about">
         <div className={styles.slide}>
@@ -56,11 +56,11 @@ const Team: React.FC = () => (
                             text={`${member.first} ${member.last}`}
                         >
                             <Line>
-                                <Big>{member.first[0]}</Big>
+                                <Big className={styles.initial}>{member.first[0]}</Big>
                                 {member.first.slice(1)}
                             </Line>
                             <Line className={styles.surname}>
-                                <Big>{member.last[0]}</Big>
+                                <Big className={styles.initial}>{member.last[0]}</Big>
                                 {member.last.slice(1)}
                             </Line>
                         </Lettering>
@@ -76,20 +76,29 @@ const Team: React.FC = () => (
                         <Big>Э</Big>то мы
                     </Line>
                 </Lettering>
+                {/* The comp's line breaks; on a phone the lines run on as one paragraph. */}
                 <Lettering
                     as="p"
                     className={styles.paragraph}
                     text="Молодая команда, которая, как и вы, тоже переезжала, делала ремонт и выдавала максимум со съёмных квартир."
                 >
-                    <Big>М</Big>олодая команда, которая, как и вы, тоже переезжала, делала ремонт и
-                    выдавала максимум со съёмных квартир.
+                    <Line>
+                        <Big>М</Big>олодая
+                    </Line>{" "}
+                    <Line>команда,</Line> <Line>которая, как и вы,</Line>{" "}
+                    <Line>тоже переезжала,</Line> <Line>делала ремонт и</Line>{" "}
+                    <Line>выдавала максимум</Line> <Line>со съёмных квартир.</Line>
                 </Lettering>
                 <Lettering
                     as="p"
                     className={styles.paragraph}
                     text="Мы дизайнеры и программисты нового поколения и знаем, что делать!"
                 >
-                    <Big>М</Big>ы дизайнеры и программисты нового поколения и знаем, что делать!
+                    <Line>
+                        <Big>М</Big>ы дизайнеры и
+                    </Line>{" "}
+                    <Line>программисты нового</Line> <Line>поколения и знаем,</Line>{" "}
+                    <Line>что делать!</Line>
                 </Lettering>
             </div>
         </div>

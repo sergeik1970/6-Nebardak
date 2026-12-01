@@ -34,7 +34,7 @@ export const RubleIcon: React.FC<IconProps> = (props) => (
             {...stroke}
             strokeLinecap="butt"
             strokeWidth={3.4}
-            d="M8 22V3.2h5.6a4.9 4.9 0 0 1 0 9.8H4.8M4.8 17.4h9.4"
+            d="M8 22V3.2h5.9a5.1 5.1 0 0 1 0 10.2H3.6M3.6 17.6h10.2"
         />
     </svg>
 );
@@ -42,7 +42,7 @@ export const RubleIcon: React.FC<IconProps> = (props) => (
 export const ClockIcon: React.FC<IconProps> = (props) => (
     <svg aria-hidden="true" viewBox="0 0 24 24" {...props}>
         <circle {...stroke} strokeWidth={2.2} cx="12" cy="12" r="9.6" />
-        <path {...stroke} strokeWidth={2.2} d="M12 6.6V12H8.2" />
+        <path {...stroke} strokeWidth={2.2} d="M12 6.6V12h3.8" />
     </svg>
 );
 
