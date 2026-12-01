@@ -1,8 +1,8 @@
 import {
     FURNITURE_CATALOG,
     TV_STAND_ID,
-    isTvOverStand,
     getRotatedGeometry,
+    isTvOverStand,
     type ClearanceZone,
     type DrawWallSegment,
     type FurnitureDefinition,
@@ -163,6 +163,41 @@ export const furnitureEditableInRoom = (
     furnitureBelongsToRoom(item, room) ||
     !rooms.some((other) => furnitureBelongsToRoom(item, other));
 
+/** Resolve a tap beside a symbol, keeping neighbouring rooms and clearance zones out of its target. */
+export function pickFurnitureForTouch(
+    items: readonly DrawFurniture[],
+    room: FurnitureRoom,
+    point: { x: number; y: number },
+    minimumSize: number,
+): string | null {
+    let picked: string | null = null;
+    let nearest = Infinity;
+    for (const item of items) {
+        if (!furnitureBelongsToRoom(item, room)) continue;
+        for (const rect of furnitureGeometry(item).bodyRects) {
+            const dx = Math.max(
+                0,
+                Math.abs(point.x - item.x - rect.x - rect.width / 2) - rect.width / 2,
+            );
+            const dy = Math.max(
+                0,
+                Math.abs(point.y - item.y - rect.y - rect.depth / 2) - rect.depth / 2,
+            );
+            if (
+                dx > Math.max(0, minimumSize - rect.width) / 2 ||
+                dy > Math.max(0, minimumSize - rect.depth) / 2
+            )
+                continue;
+            const distance = dx * dx + dy * dy;
+            if (distance <= nearest) {
+                nearest = distance;
+                picked = item.id;
+            }
+        }
+    }
+    return picked;
+}
+
 const asPlacement = (piece: DrawFurniture) => ({
     instanceId: piece.id,
     definitionId: piece.definitionId,
@@ -207,7 +242,6 @@ const wallRect = (wall: DrawWallSegment, drawingThickness: number): Rect => {
         depth: Math.abs(wall.end.y - wall.start.y) + thickness,
     };
 };
-
 
 export function furnitureConflicts(
     item: DrawFurniture,
@@ -319,6 +353,8 @@ export interface FurniturePassage {
     need: number;
     /** Millimetres clear from the piece's face to the nearest obstacle. */
     free: number;
+    /** The shortest crossing, at the actual overlap with the limiting obstacle. */
+    crossing?: { x1: number; y1: number; x2: number; y2: number };
 }
 
 /** Positive-area intersection; pieces that only touch leave the passage open. */
@@ -403,8 +439,40 @@ export function furniturePassages(
                           ? face.left - (hit.x + hit.width)
                           : 0,
             );
-            const free = Math.max(0, Math.min(need, ...gaps));
-            return { itemId: item.id, label, rect, need, free: Math.round(free) };
+            const nearest = Math.min(need, ...gaps);
+            const free = Math.max(0, nearest);
+            const passage: FurniturePassage = {
+                itemId: item.id,
+                label,
+                rect,
+                need,
+                free: Math.round(free),
+            };
+            const hit = hits[gaps.indexOf(nearest)];
+            if (hit && passage.free < need) {
+                const x = hit.x + hit.width / 2;
+                const y = hit.y + hit.depth / 2;
+                if (side === "top" || side === "bottom") {
+                    const start = face[side];
+                    passage.crossing = {
+                        x1: x,
+                        y1: start,
+                        x2: x,
+                        y2: start + (side === "bottom" ? free : -free),
+                    };
+                } else if (side === "left" || side === "right") {
+                    const start = face[side];
+                    passage.crossing = {
+                        x1: start,
+                        y1: y,
+                        x2: start + (side === "right" ? free : -free),
+                        y2: y,
+                    };
+                } else {
+                    passage.crossing = { x1: x, y1: y, x2: x, y2: y };
+                }
+            }
+            return passage;
         };
         const hard = geometry.hardClearanceRects.map((zone) => measure(zone, zone.label));
         const either = geometry.alternativeClearanceRects.map((zone) => measure(zone, zone.label));

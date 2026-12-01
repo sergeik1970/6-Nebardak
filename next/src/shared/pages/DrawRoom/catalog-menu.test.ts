@@ -59,6 +59,7 @@ describe("furniture catalogue menu", () => {
 
     it("searches across every section", () => {
         expect(searchFurnitureMenu("  ")).toEqual([]);
+        expect(searchFurnitureMenu(" ТУМБОЧКА ").map((item) => item.id)).toEqual(["bedside-table"]);
         expect(searchFurnitureMenu("кровать").map((d) => d.id)).toEqual([
             "single-bed",
             "double-bed",

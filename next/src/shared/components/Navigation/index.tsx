@@ -137,6 +137,11 @@ const Navigation: React.FC = () => {
             <Link className={styles["nav-link"]} href="/test">
                 Тест
             </Link>
+            {user?.role === "admin" && (
+                <Link className={styles["nav-link"]} href="/admin/statistics">
+                    Статистика
+                </Link>
+            )}
             {user?.role === "admin" ? (
                 <Link
                     aria-label="Открыть администрирование расстановок"

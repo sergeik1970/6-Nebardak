@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
     getRotatedGeometry,
     type DrawWallSegment,
@@ -28,12 +28,14 @@ import {
 import {
     OFFERED_FURNITURE_MENU,
     furnitureMenuOrder,
+    featuredFurnitureGroups,
     menuGroupDefinitions,
     searchFurnitureMenu,
 } from "./catalog-menu";
 import styles from "./furniture.module.scss";
 import { isBehindModal, releaseFreeTextFocus, revertDraftOnUndo } from "./plan-keys";
 import { byPointer, isTouchFirst } from "./pointer-wording";
+import PassageMeasurements from "./PassageMeasurements";
 import FurnitureSymbol, { FurnitureThumbnail } from "./FurnitureSymbol";
 import { isSchematicFurnitureSource } from "@/shared/lib/furniture-planner/catalog";
 import { magnetsFor } from "./snapping";
@@ -68,7 +70,6 @@ const SHORTCUT_LIST: [string, string][] = [
     ["⌥ / Alt при переносе", "Привязки наоборот: выключить или включить"],
     ["Щелчок по размеру", "Ввести размер или отступ от стены"],
     ["⌘Z / Ctrl+Z", "Отменить"],
-    ["⌘⇧Z / Ctrl+Y", "Вернуть отменённое"],
     ["Esc", "Снять выбор, отменить перенос"],
 ];
 
@@ -88,11 +89,34 @@ export interface FurnitureEditorHandle {
     selectedId: () => string | null;
 }
 
+function sizeCaptionBounds(item: DrawFurniture, unit: number, bounds?: DOMRect): Rect {
+    const geometry = furnitureGeometry(item);
+    const label = `${Math.round(geometry.width)} × ${Math.round(geometry.depth)} мм`;
+    const width = (label.length * 8 + 12) * unit;
+    const left = item.x + (geometry.width - width) / 2;
+    return {
+        x: bounds ? Math.min(bounds.x + bounds.width - width, Math.max(bounds.x, left)) : left,
+        y:
+            bounds && item.y < bounds.y + 25 * unit
+                ? item.y + geometry.depth + 3 * unit
+                : item.y - 24 * unit,
+        width,
+        depth: 20 * unit,
+    };
+}
 export default function FurnitureEditor({
     boardRef,
     handRef,
     active,
+    selectedId,
+    setSelectedId,
     onActivate,
+    onRoomTap,
+    catalogHint,
+    roomSignature,
+    roomChoices,
+    onChooseRoom,
+    onHintChange,
     items,
     walls,
     thickness,
@@ -131,7 +155,15 @@ export default function FurnitureEditor({
     boardRef: React.RefObject<SVGSVGElement>;
     handRef?: React.Ref<FurnitureEditorHandle>;
     active: boolean;
+    selectedId: string | null;
+    setSelectedId: (id: string | null) => void;
     onActivate: () => void;
+    onRoomTap: () => void;
+    catalogHint: string;
+    roomSignature?: string;
+    roomChoices: readonly { signature: string; name: string }[];
+    onChooseRoom: (signature: string) => void;
+    onHintChange: (hint: string) => void;
     items: DrawFurniture[];
     walls: DrawWallSegment[];
     thickness: number;
@@ -144,7 +176,6 @@ export default function FurnitureEditor({
     autoLayout?: React.ReactNode;
     /** Pieces are placed in this room only; others' furniture stays a quiet layer. */
     room: FurnitureRoom | null;
-    /** Every room on the plan: a piece standing in none of them stays editable. */
     rooms: readonly FurnitureRoom[];
     /**
      * `source` names a run of edits that is one undo step, such as
@@ -153,10 +184,11 @@ export default function FurnitureEditor({
     onChange: (items: DrawFurniture[], source?: string) => void;
 }) {
     const [board, setBoard] = useState<SVGSVGElement | null>(null);
-    const [selectedId, setSelectedId] = useState<string | null>(null);
     const [pending, setPending] = useState<DrawFurniture | null>(null);
     const [reposition, setReposition] = useState<DrawFurniture | null>(null);
     const [preview, setPreview] = useState<DrawFurniture | null>(null);
+    const searchInput = useRef<HTMLInputElement>(null);
+    const [searchFocused, setSearchFocused] = useState(false);
     const [query, setQuery] = useState("");
     const [section, setSection] = useState<string | null>(null);
     const [message, setMessage] = useState("");
@@ -189,7 +221,22 @@ export default function FurnitureEditor({
     useEffect(() => {
         setReposition(null);
     }, [selectedId, active]);
+    useEffect(() => {
+        setSection(null);
+        setQuery("");
+        setSearchFocused(false);
+    }, [roomSignature, active]);
     const editing = pending ?? selected;
+    const hint = !active
+        ? ""
+        : pending
+          ? message || byPointer("Укажите место на плане.", "Коснитесь места на плане.")
+          : selected || searchFocused || query.trim()
+            ? ""
+            : catalogHint;
+    useEffect(() => {
+        onHintChange(hint);
+    }, [hint, onHintChange]);
     useEffect(() => {
         setBoard(boardRef.current);
     }, [boardRef]);
@@ -204,7 +251,7 @@ export default function FurnitureEditor({
             setMoving(false);
             drag.current = null;
         }
-    }, [active]);
+    }, [active, setSelectedId]);
     // Undo, auto-layout or a deletion elsewhere took the chosen piece away:
     // nothing may stay chosen that the plan no longer has.
     useEffect(() => {
@@ -308,7 +355,7 @@ export default function FurnitureEditor({
         };
         board.addEventListener("pointerdown", clearSelection, true);
         return () => board.removeEventListener("pointerdown", clearSelection, true);
-    }, [board, active, pending]);
+    }, [board, active, pending, setSelectedId]);
     const point = (clientX: number, clientY: number) => {
         const matrix = board?.getScreenCTM();
         return matrix ? new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse()) : null;
@@ -617,7 +664,8 @@ export default function FurnitureEditor({
         if (event.currentTarget.hasPointerCapture(event.pointerId))
             event.currentTarget.releasePointerCapture(event.pointerId);
         if (!session.moved) {
-            session.onClick?.();
+            if (session.onClick) session.onClick();
+            else if (event.pointerType === "touch") onRoomTap();
             return;
         }
         const { last: next, initial } = session;
@@ -692,6 +740,13 @@ export default function FurnitureEditor({
             },
         });
     };
+    const screenUnit = 1 / (board?.getScreenCTM()?.a || 0.1);
+    const inspected = active ? preview ?? reposition ?? selected : null;
+    const sizedItem =
+        active && selected ? (preview?.id === selected.id ? preview : selected) : null;
+    const caption = sizedItem
+        ? sizeCaptionBounds(sizedItem, screenUnit, board?.viewBox.baseVal)
+        : null;
     const symbol = (item: DrawFurniture, ghost = false) => {
         const geometry = furnitureGeometry(item);
         const definition = furnitureDefinition(item.definitionId)!;
@@ -724,6 +779,7 @@ export default function FurnitureEditor({
                   : item.rotation === 270
                     ? `translate(0 ${item.width}) rotate(270)`
                     : undefined;
+        const emphasizeSize = editable && selectedId === item.id;
         return (
             <g
                 key={ghost ? "preview" : item.id}
@@ -785,12 +841,40 @@ export default function FurnitureEditor({
                         />
                     </g>
                 </g>
-                {active &&
+                {emphasizeSize && caption ? (
+                    <g
+                        className={styles.selectedSize}
+                        aria-hidden="true"
+                        pointerEvents="none"
+                        transform={`translate(${caption.x + caption.width / 2 - item.x} ${caption.y + caption.depth / 2 - item.y})`}
+                    >
+                        <rect
+                            x={-caption.width / 2}
+                            y={-10 * screenUnit}
+                            width={caption.width}
+                            height={20 * screenUnit}
+                            rx={4 * screenUnit}
+                        />
+                        <text textAnchor="middle" y={4 * screenUnit} fontSize={13 * screenUnit}>
+                            <tspan data-furniture-size="width">{Math.round(geometry.width)}</tspan>
+                            {" × "}
+                            <tspan data-furniture-size="depth">{Math.round(geometry.depth)}</tspan>
+                            {" мм"}
+                        </text>
+                    </g>
+                ) : (
+                    active &&
                     own &&
                     // Upper units overlie base units: their sizes show when selected.
                     (definition.mounting !== "upper" || selectedId === item.id || ghost) && (
-                        // Plan sizes in centimetres along the front and the side, as on a drawing.
-                        <g className={styles.sizeLabels} style={{ fontSize: 12 * screenUnit }}>
+                        // Plan dimensions follow the oriented footprint in millimetres.
+                        <g
+                            className={styles.sizeLabels}
+                            data-compact={
+                                Math.min(geometry.width, geometry.depth) < 32 * screenUnit
+                            }
+                            style={{ fontSize: 12 * screenUnit }}
+                        >
                             <text
                                 data-furniture-size="width"
                                 x={geometry.width / 2}
@@ -807,11 +891,11 @@ export default function FurnitureEditor({
                                 {Math.round(geometry.depth)}
                             </text>
                         </g>
-                    )}
+                    )
+                )}
             </g>
         );
     };
-    const inspected = active ? preview ?? reposition ?? selected : null;
     const conflicts = inspected
         ? furnitureConflicts(
               inspected,
@@ -836,32 +920,22 @@ export default function FurnitureEditor({
     ];
     // Passages are a warning, not a ban: shown for the room's every piece.
     const passages = active ? furniturePassages(shown.filter(inRoom), walls, thickness) : [];
+    const blockedPassages = passages.filter(passageBlocked);
     const passageWarnings = inspected
-        ? passages
-              .filter(passageBlocked)
-              .filter(
-                  (passage) =>
-                      passage.itemId === inspected.id ||
-                      furnitureGeometry(inspected).bodyRects.some(
-                          (body) =>
-                              body.x + inspected.x < passage.rect.x + passage.rect.width &&
-                              body.x + inspected.x + body.width > passage.rect.x &&
-                              body.y + inspected.y < passage.rect.y + passage.rect.depth &&
-                              body.y + inspected.y + body.depth > passage.rect.y,
-                      ),
-              )
-              .map((passage) => {
-                  const owner = shown.find((item) => item.id === passage.itemId);
-                  const name = owner ? furnitureDefinition(owner.definitionId)?.label : "";
-                  return `${passage.label}${passage.itemId === inspected.id ? "" : ` у «${name}»`}: свободно ${Math.round(passage.free)} мм из ${Math.round(passage.need)}.`;
-              })
+        ? blockedPassages.map((passage, index) => {
+              const owner = shown.find((item) => item.id === passage.itemId);
+              const name = owner ? furnitureDefinition(owner.definitionId)?.label : "";
+              return {
+                  number: index + 1,
+                  text: `${passage.label}${passage.itemId === inspected.id ? "" : ` у «${name}»`}: свободно ${passage.free} мм из ${passage.need}.`,
+              };
+          })
         : [];
     const distances =
         selected && !pending && !preview && !reposition
             ? furnitureWallDistances(selected, walls, thickness)
             : [];
     const sideLabels = { left: "Слева", right: "Справа", top: "Сверху", bottom: "Снизу" };
-    const screenUnit = 1 / (board?.getScreenCTM()?.a || 0.1);
     // A finger needs a 44 px target; a mouse makes do with the label itself.
     const targetPx = isTouchFirst() ? 44 : 22;
     // Dimension lines from a piece to the walls around it, «like doors have»:
@@ -894,6 +968,7 @@ export default function FurnitureEditor({
     const labelWidth = (value: number) => (String(value).length * 7 + 14) * screenUnit;
     const layerHost =
         board?.querySelector<SVGGElement>("[data-draw-furniture-host='true']") ?? board;
+    const featuredGroup = featuredFurnitureGroups.find((group) => group.featuredIn === room?.kind);
     const openSection = OFFERED_FURNITURE_MENU.find((menuSection) => menuSection.id === section);
     const autoLayoutOpen = section === AUTO_LAYOUT && Boolean(autoLayout);
     const shortcutsOpen = section === SHORTCUTS;
@@ -936,6 +1011,33 @@ export default function FurnitureEditor({
             </button>
         );
     };
+    const roomTitle = <span data-furniture-room>{room?.name ?? "Каталог мебели"}</span>;
+    const roomPicker =
+        roomChoices.length > 1 ? (
+            <label className={styles.roomPicker}>
+                {roomTitle}
+                <span aria-hidden="true">▾</span>
+                <select
+                    aria-label="Выбрать помещение"
+                    value={roomSignature}
+                    onChange={(event) => {
+                        setPending(null);
+                        setPreview(null);
+                        setReposition(null);
+                        setMessage("");
+                        onChooseRoom(event.currentTarget.value);
+                    }}
+                >
+                    {roomChoices.map((choice) => (
+                        <option key={choice.signature} value={choice.signature}>
+                            {choice.name}
+                        </option>
+                    ))}
+                </select>
+            </label>
+        ) : (
+            roomTitle
+        );
     return (
         <>
             {layerHost &&
@@ -1283,6 +1385,17 @@ export default function FurnitureEditor({
                     </g>,
                     layerHost,
                 )}
+            {board &&
+                blockedPassages.length > 0 &&
+                createPortal(
+                    <PassageMeasurements
+                        passages={blockedPassages}
+                        unit={screenUnit}
+                        bounds={board.viewBox.baseVal}
+                        caption={caption}
+                    />,
+                    board.querySelector("[data-passage-measurements-host]") ?? board,
+                )}
             {active && (
                 <aside
                     className={styles.furniture}
@@ -1299,6 +1412,7 @@ export default function FurnitureEditor({
                 >
                     {/* Sections in a dark rail, like the doors and windows step. */}
                     <nav
+                        key={roomSignature}
                         className={styles.rail}
                         aria-label="Разделы каталога"
                         data-open={Boolean(
@@ -1306,7 +1420,7 @@ export default function FurnitureEditor({
                         )}
                     >
                         <div className={styles.railIntro}>
-                            <span data-furniture-room>{room ? room.name : "Каталог мебели"}</span>
+                            {!editing && roomPicker}
                             <button
                                 type="button"
                                 className={styles.railKeys}
@@ -1337,15 +1451,29 @@ export default function FurnitureEditor({
                                 <path d="m16 16 6 6" />
                             </svg>
                             <input
+                                ref={searchInput}
                                 aria-label="Поиск мебели"
                                 placeholder="Найти мебель"
                                 value={query}
+                                onFocus={() => setSearchFocused(true)}
+                                onBlur={() => setSearchFocused(false)}
                                 onChange={(event) => {
                                     setQuery(event.target.value);
                                     setSection(null);
                                 }}
                             />
                         </label>
+                        {featuredGroup && !editing && !flyoutOpen && (
+                            <section
+                                className={styles.featuredGroup}
+                                aria-label={featuredGroup.label}
+                            >
+                                <h3>{featuredGroup.label}</h3>
+                                <div>
+                                    {menuGroupDefinitions(featuredGroup).map(furnitureButton)}
+                                </div>
+                            </section>
+                        )}
                         {furnitureMenuOrder(room?.kind).map((menuSection) => (
                             <button
                                 key={menuSection.id}
@@ -1500,23 +1628,65 @@ export default function FurnitureEditor({
                         <div className={styles.panel} data-plan-fields="true">
                             <header>
                                 <b>{furnitureDefinition(editing.definitionId)?.label}</b>
-                                {/* Done with this piece: the card closes, the catalogue stays. */}
+                                <button onClick={rotate} disabled={Boolean(editing.locked)}>
+                                    Повернуть ↻
+                                </button>
+                                {!pending && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            takeInHand({
+                                                ...editing,
+                                                id: "pending-copy",
+                                                locked: false,
+                                            });
+                                            setSelectedId(null);
+                                            setReposition(null);
+                                            setPreview(null);
+                                            setMessage(
+                                                byPointer(
+                                                    "Копия готова. Укажите свободное место на плане. Esc — отмена.",
+                                                    "Копия готова. Коснитесь свободного места на плане.",
+                                                ),
+                                            );
+                                        }}
+                                    >
+                                        Копировать
+                                    </button>
+                                )}
                                 <button
                                     type="button"
-                                    className={styles.panelClose}
-                                    aria-label="Закрыть"
-                                    title="Готово — снять выбор"
+                                    className={styles.backToCatalogue}
                                     onClick={() => {
-                                        setPending(null);
-                                        setSelectedId(null);
-                                        setReposition(null);
-                                        setPreview(null);
-                                        setMessage("");
+                                        flushSync(() => {
+                                            setPending(null);
+                                            setSelectedId(null);
+                                            setReposition(null);
+                                            setPreview(null);
+                                            setMessage("");
+                                            setQuery("");
+                                            setSection(null);
+                                        });
+                                        searchInput.current?.focus({ preventScroll: true });
                                     }}
                                 >
-                                    ×
+                                    К каталогу
                                 </button>
                             </header>
+                            {roomChoices.length > 1 && roomPicker}
+                            {passageWarnings.length > 0 && (
+                                <ul
+                                    className={styles.passageWarnings}
+                                    data-furniture-passage-warning
+                                >
+                                    {passageWarnings.map((warning) => (
+                                        <li key={warning.number}>
+                                            <span>{warning.number}</span>
+                                            {warning.text}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
                             {editing && (
                                 <section className={styles.properties}>
                                     {isSchematicFurnitureSource(
@@ -1679,9 +1849,6 @@ export default function FurnitureEditor({
                                         </fieldset>
                                     )}
                                     <div className={styles.actions}>
-                                        <button onClick={rotate} disabled={Boolean(editing.locked)}>
-                                            Повернуть ↻
-                                        </button>
                                         <button
                                             onClick={mirror}
                                             disabled={Boolean(editing.locked)}
@@ -1709,26 +1876,6 @@ export default function FurnitureEditor({
                                     </div>
                                     {!pending && (
                                         <div className={styles.actions}>
-                                            <button
-                                                onClick={() => {
-                                                    takeInHand({
-                                                        ...editing,
-                                                        id: "pending-copy",
-                                                        locked: false,
-                                                    });
-                                                    setSelectedId(null);
-                                                    setReposition(null);
-                                                    setPreview(null);
-                                                    setMessage(
-                                                        byPointer(
-                                                            "Копия готова. Укажите свободное место на плане. Esc — отмена.",
-                                                            "Копия готова. Коснитесь свободного места на плане.",
-                                                        ),
-                                                    );
-                                                }}
-                                            >
-                                                Копировать
-                                            </button>
                                             <button
                                                 aria-pressed={Boolean(editing.locked)}
                                                 disabled={Boolean(reposition)}
@@ -1774,16 +1921,6 @@ export default function FurnitureEditor({
                                     Автоповорот к стене
                                 </label>
                             )}
-                            {passageWarnings.length > 0 && (
-                                <ul
-                                    className={styles.passageWarnings}
-                                    data-furniture-passage-warning
-                                >
-                                    {passageWarnings.map((warning) => (
-                                        <li key={warning}>{warning}</li>
-                                    ))}
-                                </ul>
-                            )}
                             <p role="status">
                                 {message ||
                                     (pending
@@ -1805,6 +1942,11 @@ export default function FurnitureEditor({
                             </p>
                         )
                     )}
+                </aside>
+            )}
+            {!active && roomChoices.length > 1 && (
+                <aside className={styles.furniture} aria-label="Выбор помещения">
+                    <div className={styles.unavailablePicker}>{roomPicker}</div>
                 </aside>
             )}
         </>

@@ -613,13 +613,14 @@ const buildSelectionLadder = (
     kind: FurnishableRoomKind,
     pieces: SelectedPiece[],
     priorities?: readonly BriefPriority[],
+    forVariants = false,
 ): SelectionStep[] => {
     const steps: SelectionStep[] = [{ pieces, changes: [] }];
     // A piece's own smaller sizes come first among what touches storage.
     const rules = kind === "kitchen-living" ? LADDERS.living : LADDERS[kind];
     const isWardrobe = (item: SelectedPiece) => item.definitionId.startsWith("wardrobe-");
     const own = pieces.flatMap((item) =>
-        isWardrobe(item) && item.smaller?.length
+        !forVariants && isWardrobe(item) && item.smaller?.length
             ? wardrobeSizeMoves(item)
             : (item.smaller ?? []).map(
                   (rung): Move => ({
@@ -631,11 +632,34 @@ const buildSelectionLadder = (
                   }),
               ),
     );
+    // Variants compare distinct cabinet models. Between-model widths remain available in the full-set search.
+    const variantCabinets: Move[] = [
+        ...(kind === "bedroom"
+            ? [
+                  {
+                      kind: "swap" as const,
+                      concern: "storage" as const,
+                      definitionId: "wardrobe-large",
+                      to: "wardrobe-medium",
+                      reason: "большой шкаф не помещается",
+                  },
+              ]
+            : []),
+        {
+            kind: "swap",
+            concern: "storage",
+            definitionId: "wardrobe-medium",
+            to: "wardrobe-small",
+            reason: "средний шкаф не помещается",
+        },
+    ];
     const moves = rules.flatMap((rule) =>
         rule === "wardrobe-sizes"
-            ? pieces
-                  .filter((item) => isWardrobe(item) && !item.smaller?.length)
-                  .flatMap(wardrobeSizeMoves)
+            ? forVariants
+                ? variantCabinets
+                : pieces
+                      .filter((item) => isWardrobe(item) && !item.smaller?.length)
+                      .flatMap(wardrobeSizeMoves)
             : [rule],
     );
     for (const move of orderedMoves([...own, ...moves], priorities)) {
@@ -802,7 +826,12 @@ export const furnishRoom = (
     brief: RoomBrief = {},
     options: FurnishOptions = {},
 ): FurnishResult => {
-    if (options.rung !== undefined || options.mainAt || options.excludedLayouts?.length)
+    if (
+        options.alternatives ||
+        options.rung !== undefined ||
+        options.mainAt ||
+        options.excludedLayouts?.length
+    )
         return furnishConstrained(room, kind, brief, options);
     const kept = furnishWithOriginalRun(room, kind, brief, options);
     const original = kept.kitchenZone;
@@ -912,12 +941,18 @@ const furnishWithin = (
     lastRung?: number,
 ): FurnishResult => {
     const { mainAt } = options;
+    const variantSearch = Boolean(
+        options.alternatives ||
+            options.rung !== undefined ||
+            mainAt ||
+            options.excludedLayouts?.length,
+    );
     // A pinned main piece keeps its size and its kind: rungs that would change it are not offered.
-    const fullLadder = selectionLadderFrom(
-        kind,
-        options.pieces ?? fullFurnitureSet(kind, areaMm2 / 1_000_000, brief),
-        options.priorities,
-    ).filter(
+    const pieces = options.pieces ?? fullFurnitureSet(kind, areaMm2 / 1_000_000, brief);
+    const steps = variantSearch
+        ? buildSelectionLadder(kind, pieces, options.priorities, true)
+        : selectionLadderFrom(kind, pieces, options.priorities);
+    const fullLadder = steps.filter(
         (step) =>
             !mainAt ||
             (step.pieces[0]?.definitionId === mainAt.definitionId &&
@@ -1033,7 +1068,7 @@ const furnishWithin = (
         // Before omitting the dining area, try a search that can move the sofa
         // away from the main-piece solver's preferred positions.
         if (
-            !mainAt && exactRung === undefined && !options.excludedLayouts?.length &&
+            !variantSearch &&
             result.status !== "success" &&
             fullLadder[rung + 1]?.changes[0]?.definitionId === "dining-rect-four" &&
             instances.some((item) => item.definitionId === "dining-rect-four") &&
@@ -1042,7 +1077,7 @@ const furnishWithin = (
             result = solveRoomVariants(room, instances, preferences, 1);
         }
         let complete = result.variants;
-        if (!mainAt && exactRung === undefined && !options.excludedLayouts?.length && result.status !== "success" && rung === 0 && instances.length > 1) {
+        if (!variantSearch && result.status !== "success" && rung === 0 && instances.length > 1) {
             complete =
                 kind === "kitchen-living" &&
                 instances.some((item) => item.definitionId.startsWith("dining-"))
@@ -1051,8 +1086,12 @@ const furnishWithin = (
                           (v) => !breaksSearchRules(v.placements, { armchairsInSofaGroup: true }),
                       );
         }
-        const variants = complete.filter((v) => hasFurnishingAccess(room, v.placements));
-        if (!mainAt && exactRung === undefined && !options.excludedLayouts?.length && complete.length && !variants.length) {
+        const variants = variantSearch
+            ? result.status === "success"
+                ? result.variants
+                : []
+            : complete.filter((v) => hasFurnishingAccess(room, v.placements));
+        if (!variantSearch && complete.length && !variants.length) {
             const rerouted = searchFullSet(room, instances, preferences);
             if (rerouted)
                 variants.push(fullSetVariant(room, rerouted.placements, rerouted.exploredNodes));
@@ -1068,9 +1107,11 @@ const furnishWithin = (
             });
         }
         // No room for the armchairs at the coffee table: the plan goes without them, said so.
-        const seated = withoutArmchairs?.variants.filter((v) =>
-            hasFurnishingAccess(room, v.placements),
-        );
+        const seated = variantSearch
+            ? withoutArmchairs?.status === "success"
+                ? withoutArmchairs.variants
+                : []
+            : withoutArmchairs?.variants.filter((v) => hasFurnishingAccess(room, v.placements));
         if (seated?.length) {
             const armchairs = instances.filter((instance) => instance.definitionId === "armchair");
             return withAlternatives({
