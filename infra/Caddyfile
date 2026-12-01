@@ -7,6 +7,9 @@
 
 	# Sessions and CSRF checks are bound to the apex origin (PUBLIC_ORIGIN), so
 	# a page served from www could not sign in. Send www to the apex instead.
+	@legacy host stylefinder.online www.stylefinder.online
+	redir @legacy https://stilfanya.ru{uri} 308
+
 	@www header_regexp www Host ^www\.([^:]+)
 	redir @www https://{re.www.1}{uri} permanent
 
