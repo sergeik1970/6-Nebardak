@@ -12,7 +12,7 @@ const AnalyticsConsentText: React.FC = () => (
         edition={CURRENT_ANALYTICS_CONSENT_DATE}
     >
         <p>
-            Нажимая «Разрешить» в уведомлении о cookie на сайте stylefinder.online, я в соответствии
+            Нажимая «Разрешить» в уведомлении о cookie на сайте stilfanya.ru, я в соответствии
             со статьёй 9 Федерального закона от 27.07.2006 № 152-ФЗ «О персональных данных»
             свободно, своей волей и в своём интересе даю согласие оператору {LEGAL_OPERATOR.name} (
             {LEGAL_OPERATOR.registration}, адрес: {LEGAL_OPERATOR.address}) на обработку данных о
