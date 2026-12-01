@@ -37,7 +37,7 @@ Production preflight также отклоняет старые placeholder-зн
 пароли ролей и пароль, совпадающий с именем роли:
 
 ```env
-SITE_ADDRESS=stylefinder.design
+SITE_ADDRESS="stilfanya.ru, www.stilfanya.ru, stylefinder.online, www.stylefinder.online"
 POSTGRES_DB=stylefinder
 POSTGRES_ADMIN_USER=stylefinder_admin
 POSTGRES_ADMIN_PASSWORD=REPLACE_WITH_LONG_RANDOM_ADMIN_PASSWORD
@@ -45,7 +45,7 @@ APP_DB_USER=stylefinder_app
 APP_DB_PASSWORD=REPLACE_WITH_DIFFERENT_APP_PASSWORD
 MIGRATOR_DB_USER=stylefinder_migrator
 MIGRATOR_DB_PASSWORD=REPLACE_WITH_DIFFERENT_MIGRATOR_PASSWORD
-PUBLIC_ORIGIN=https://stylefinder.design
+PUBLIC_ORIGIN=https://stilfanya.ru
 AUTH_ENABLED=false
 AUTH_REGISTRATION_ENABLED=false
 ```
@@ -171,16 +171,16 @@ NEXT_PUBLIC_YM_COUNTER_ID=113737739
 
 - `A`-запись корня домена на IPv4 сервера;
 - `AAAA` только если сервер действительно принимает IPv6;
-- при необходимости `CNAME www -> stylefinder.design` и отдельный адрес в
+- при необходимости `CNAME www -> stilfanya.ru` и отдельный адрес в
   Caddyfile.
 
 Проверьте DNS до запуска:
 
 ```bash
-dig +short A stylefinder.design
+dig +short A stilfanya.ru
 ```
 
-При `SITE_ADDRESS=stylefinder.design` Caddy самостоятельно получает сертификат,
+При `SITE_ADDRESS=stilfanya.ru` Caddy самостоятельно получает сертификат,
 слушает `80/443` и перенаправляет HTTP на HTTPS. Данные ACME сохраняются в
 именованном volume `caddy_data`; volume нельзя удалять при обычном обновлении.
 
@@ -229,9 +229,9 @@ volume. Только затем запускайте `db-roles` и `migrate`. Н
 ```bash
 docker compose --env-file .env.server -f docker-compose.yml ps
 docker compose --env-file .env.server -f docker-compose.yml logs --tail=100 caddy next nest db
-curl -fsS https://stylefinder.design/
-curl -fsS https://stylefinder.design/api/health/live
-curl -fsS https://stylefinder.design/api/health/ready
+curl -fsS https://stilfanya.ru/
+curl -fsS https://stilfanya.ru/api/health/live
+curl -fsS https://stilfanya.ru/api/health/ready
 ```
 
 Временная IP-only проверка:
@@ -505,7 +505,7 @@ npm run assets:rights:release
 Минимальные проверки production:
 
 - UptimeRobot, HTTP(S)-мониторы с интервалом 5 минут на
-  `https://stylefinder.design/`, `/api/health/live` и `/api/health/ready`
+  `https://stilfanya.ru/`, `/api/health/live` и `/api/health/ready`
   (для ready — keyword `"ok"`); у монитора `/` включить SSL-оповещение об
   истечении сертификата;
 - диск (`/`, `/var/lib/docker` от 80 %) и доступная память (меньше 10 %):

@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /planner
 Disallow: /questionnaire
-Sitemap: https://stylefinder.design/sitemap.xml
+Sitemap: https://stilfanya.ru/sitemap.xml
