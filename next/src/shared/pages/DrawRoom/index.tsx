@@ -4921,6 +4921,7 @@ const DrawRoom: React.FC = () => {
     );
     const [autosaveStatus, setAutosaveStatus] = useState<"loading" | "saved" | "error">("loading");
     const [layers, setLayers] = useState(DEFAULT_DRAWING_LAYERS);
+    const [roomDesignNoticeOpen, setRoomDesignNoticeOpen] = useState(false);
     const [furnitureHint, setFurnitureHint] = useState("");
     const [furnitureOnly, setFurnitureOnly] = useState(false);
     const [measuring, setMeasuring] = useState(false);
@@ -6568,6 +6569,7 @@ const DrawRoom: React.FC = () => {
         },
         [
             aimWall,
+            alignmentRadius,
             fitViewBox,
             followAlt,
             openingMagnetRadius,
@@ -8893,7 +8895,6 @@ const DrawRoom: React.FC = () => {
             regionRooms,
             openingDragPreview,
             finishMarquee,
-            pointFromEvent,
             previews,
             rememberWallChainStep,
             scene,
@@ -9870,7 +9871,6 @@ const DrawRoom: React.FC = () => {
               : 0;
     const liveDimensionLayout =
         ghost && liveWallLength > 0 && liveWallDimensions.length < 4 ? "compact" : "full";
-    const [roomDesignNoticeOpen, setRoomDesignNoticeOpen] = useState(false);
     const roomInspectorOpen = activeToolGroup === "rooms" && renderedRoomRegions.length > 0;
     // Room H/S labels would sit on top of the pieces being placed.
     const navigationSteps = [

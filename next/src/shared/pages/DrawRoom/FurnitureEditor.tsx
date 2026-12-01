@@ -256,7 +256,7 @@ export default function FurnitureEditor({
     // nothing may stay chosen that the plan no longer has.
     useEffect(() => {
         if (selectedId && !items.some((item) => item.id === selectedId)) setSelectedId(null);
-    }, [items, selectedId]);
+    }, [items, selectedId, setSelectedId]);
     // «Редактировать» on a furnishing variant: the catalogue opens at the room's
     // first section, with focus on it, once per request.
     const handledCatalogRequest = useRef(catalogRequest);
@@ -335,7 +335,7 @@ export default function FurnitureEditor({
             selectedId: () =>
                 selectedId && items.some((item) => item.id === selectedId) ? selectedId : null,
         }),
-        [items, pending, selectedId],
+        [items, pending, selectedId, setSelectedId],
     );
     useEffect(() => {
         if (!board || !active || pending) return;
