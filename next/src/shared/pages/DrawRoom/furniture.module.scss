@@ -20,10 +20,16 @@
     font-size: 13px;
     header {
         display: flex;
-        justify-content: space-between;
         align-items: center;
+        flex-wrap: wrap;
+        gap: 4px 8px;
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        background: #fffdf9;
     }
     header b {
+        flex: 1 1 7rem;
         font-size: 18px;
     }
     header span,
@@ -92,6 +98,20 @@
     button:last-child:nth-child(odd) {
         grid-column: 1 / -1;
     }
+}
+.item .selectedSize {
+    rect {
+        fill: #713708;
+        stroke: white;
+        stroke-width: 1;
+    }
+    text {
+        fill: white;
+        font-weight: 750;
+    }
+}
+.item .sizeLabels {
+    opacity: 0.55;
 }
 .item .sizeLabels text {
     fill: #1d252c;
@@ -165,9 +185,9 @@
         font-size: 12px;
     }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
     .panel header button {
-        min-height: 32px;
+        min-height: 44px;
         padding: 5px 8px;
     }
 }
@@ -423,6 +443,31 @@
 .rail:not(:hover):not(:focus-within):not([data-open="true"]) .railSearch input {
     opacity: 0;
 }
+.featuredGroup {
+    border-bottom: 1px solid #4a5860;
+    h3 {
+        margin: 0;
+        padding: 7px 15px 0;
+        font-size: 12px;
+        line-height: 16px;
+    }
+}
+@media (min-width: 701px) {
+    .rail:not(:hover):not(:focus-within):not([data-open="true"]) .featuredGroup h3 {
+        display: none;
+    }
+}
+@media (max-width: 700px), (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+    .featuredGroup > div {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .featuredGroup .railButton {
+        gap: 8px;
+        padding: 5px 8px;
+        white-space: normal;
+    }
+}
 .railButton {
     width: 100%;
     min-height: 52px;
@@ -563,7 +608,7 @@
     }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 700px), (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
     // One bottom sheet: the card's head, then the graphite catalogue below it.
     .furniture {
         inset: auto 8px 44px;
@@ -650,6 +695,25 @@
     }
 }
 
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+    .sizeLabels[data-compact="true"] {
+        display: none;
+    }
+    .furniture {
+        inset: 4px 6px 4px auto;
+        width: var(--furniture-sidebar-width);
+        max-height: none;
+        box-sizing: border-box;
+    }
+    .furniture .rail,
+    .furniture .flyout {
+        min-height: 0;
+    }
+    .rail:not(:hover):not(:focus-within):not([data-open="true"]) .featuredGroup h3 {
+        display: block;
+    }
+}
+
 // Passages from the catalogue's clearance zones: a quiet dashed outline, red
 // with how much is left when another piece or a wall stands in the way.
 .passage rect {
@@ -685,24 +749,9 @@
 }
 
 // The card's «×»: done with the chosen piece.
-.panel header .panelClose {
-    flex: none;
-    width: 36px;
-    min-height: 36px;
-    height: 36px;
-    padding: 0;
-    border-color: transparent;
-    background: transparent;
-    color: #617171;
-    font-size: 22px;
-    line-height: 1;
-    text-align: center;
-}
-.panel header .panelClose:hover,
-.panel header .panelClose:focus-visible {
-    border-color: var(--draw-orange);
-    background: #fff0da;
-    color: #273738;
+.panel header .backToCatalogue {
+    color: #874200;
+    font-weight: 650;
 }
 
 // The rail heading carries the room's name and the shortcuts list.
@@ -908,5 +957,116 @@
     button:disabled {
         opacity: 0.6;
         cursor: progress;
+    }
+}
+
+.passageMeasures {
+    path,
+    line,
+    circle {
+        vector-effect: non-scaling-stroke;
+    }
+    path,
+    line {
+        fill: none;
+        stroke: #a52b19;
+        stroke-linecap: round;
+    }
+    path {
+        stroke-width: 2.5;
+    }
+    .rulerOutline {
+        stroke: white;
+        stroke-width: 5;
+    }
+    line {
+        stroke-width: 1.5;
+    }
+    circle {
+        fill: #a52b19;
+        stroke: white;
+        stroke-width: 1.5;
+    }
+    text {
+        fill: white;
+        font-weight: 800;
+    }
+}
+.passageWarnings li {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    span {
+        display: inline-grid;
+        place-items: center;
+        border-radius: 50%;
+        min-width: 16px;
+        height: 16px;
+        background: #a52b19;
+        color: white;
+        font-weight: 750;
+    }
+}
+.panel header b {
+    flex-basis: 100%;
+}
+
+.roomPicker {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    min-height: 36px;
+    color: inherit;
+    font: 700 13px/1.2 var(--font-primary);
+    letter-spacing: normal;
+    span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    select {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        opacity: 0;
+        cursor: pointer;
+    }
+    &:focus-within {
+        outline: 2px solid currentColor;
+        outline-offset: -2px;
+    }
+}
+.railIntro .roomPicker {
+    flex: 1;
+    color: #fffdf9;
+}
+.unavailablePicker {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 0 12px;
+    background: var(--draw-graphite);
+    color: #fffdf9;
+}
+@media (max-width: 700px), (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+    .rail .railIntro:has(.roomPicker) {
+        height: auto;
+        min-height: 46px;
+    }
+    .roomPicker {
+        min-height: 44px;
+    }
+    .unavailablePicker {
+        position: static;
+    }
+    .unavailablePicker .roomPicker {
+        width: 100%;
+    }
+    .furniture:has(.unavailablePicker) {
+        height: fit-content;
     }
 }
