@@ -14,6 +14,5 @@ export const CURRENT_CONSENT_DATE = "1 ноября 2026 г.";
  */
 export const CURRENT_PRIVACY_POLICY_DATE = "1 декабря 2026 г.";
 
-
 /** Edition of the separate web-analytics consent given in the cookie banner. */
 export const CURRENT_ANALYTICS_CONSENT_DATE = "1 ноября 2026 г.";
