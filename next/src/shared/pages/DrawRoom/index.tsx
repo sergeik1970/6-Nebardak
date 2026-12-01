@@ -43,7 +43,6 @@ import {
     RADIATOR_DEFAULT_DEPTH_MM,
     RADIATOR_DEFAULT_WIDTH_MM,
     type DrawingBuildingOf,
-    getPartitionMaterial,
     buildDrawingPlanSpecification,
     getPlanExportFilename,
     buildPlanSheets,
@@ -2486,29 +2485,40 @@ const getWallUnionRect = (segment: DrawWallSegment, thickness: number): WallUnio
  * are applied once to its outside boundary, so connected L/T walls have no
  * internal end caps even though their graph segments stay independent.
  */
-const getOpenWallUnionPath = (segments: DrawWallSegment[], thickness: number): string => {
-    if (!segments.length) return "";
-    const rectangles = segments
-        .filter((segment) => !diagonal(segment))
-        .map((segment) => getWallUnionRect(segment, thickness));
+const getOpenWallUnionPath = (
+    segments: DrawWallSegment[],
+    thickness: number,
+    excludedSegments: DrawWallSegment[] = [],
+): string => {
+    const envelopes = (walls: DrawWallSegment[]) =>
+        walls.filter((wall) => !diagonal(wall)).map((wall) => getWallUnionRect(wall, thickness));
+    const rectangles = envelopes(segments);
+    if (!rectangles.length) return "";
+    // At a mixed junction the partition stops at the face of the bearing wall.
+    const excluded = envelopes(excludedSegments).filter((other) =>
+        rectangles.some(
+            (rect) =>
+                rect.left < other.right &&
+                rect.right > other.left &&
+                rect.top < other.bottom &&
+                rect.bottom > other.top,
+        ),
+    );
+    const boundaries = [...rectangles, ...excluded];
     const xs = Array.from(
-        new Set(rectangles.flatMap((rectangle) => [rectangle.left, rectangle.right])),
+        new Set(boundaries.flatMap((rectangle) => [rectangle.left, rectangle.right])),
     ).sort((first, second) => first - second);
     const ys = Array.from(
-        new Set(rectangles.flatMap((rectangle) => [rectangle.top, rectangle.bottom])),
+        new Set(boundaries.flatMap((rectangle) => [rectangle.top, rectangle.bottom])),
     ).sort((first, second) => first - second);
     const covered = (xIndex: number, yIndex: number) => {
         if (xIndex < 0 || yIndex < 0 || xIndex >= xs.length - 1 || yIndex >= ys.length - 1)
             return false;
         const x = (xs[xIndex] + xs[xIndex + 1]) / 2;
         const y = (ys[yIndex] + ys[yIndex + 1]) / 2;
-        return rectangles.some(
-            (rectangle) =>
-                x > rectangle.left &&
-                x < rectangle.right &&
-                y > rectangle.top &&
-                y < rectangle.bottom,
-        );
+        const contains = (rect: WallUnionRect) =>
+            x > rect.left && x < rect.right && y > rect.top && y < rect.bottom;
+        return rectangles.some(contains) && !excluded.some(contains);
     };
     type Edge = { start: Point; end: Point };
     const edges: Edge[] = [];
@@ -5265,47 +5275,18 @@ const DrawRoom: React.FC = () => {
     // Material thickness is scene-owned: new constructive drawings use 10 cm,
     // while restored pre-constructive drafts keep their original 5 cm faces.
     const renderedWallThickness = getSceneWallThickness(scene);
-    // Walls that do not bear load are laid over the hatched material in the
-    // partition style, so the canvas tells the two apart as the exported
-    // plan's legend does. Outer sides carry an explicit mark; a partition
-    // counts as non-bearing unless marked. A corner stays hatched: it
-    // belongs to both sides.
-    const nonBearingWallPieces = useMemo(
-        () =>
-            previews.flatMap((owner) => {
-                const at = (point: Point) =>
-                    `${point.x + owner.origin.x},${point.y + owner.origin.y}`;
-                const sides = getRoomBoundarySegments(owner.room)
-                    .filter((side) => owner.room.nonBearingWalls?.includes(side.id))
-                    .map((side) => {
-                        const out = (point: Point) => ({
-                            x: point.x - side.inwardNormal.x * renderedWallThickness,
-                            y: point.y - side.inwardNormal.y * renderedWallThickness,
-                        });
-                        return {
-                            id: `${owner.wallIds?.[0]}:${side.id}`,
-                            points: [side.start, side.end, out(side.end), out(side.start)]
-                                .map(at)
-                                .join(" "),
-                        };
-                    });
-                const partitions = getPartitionMaterial(owner.room)
-                    .filter((piece) => !piece.loadBearing)
-                    .map(({ rect }) => ({
-                        id: `${owner.wallIds?.[0]}:${rect.x},${rect.y},${rect.width},${rect.depth}`,
-                        points: [
-                            { x: rect.x, y: rect.y },
-                            { x: rect.x + rect.width, y: rect.y },
-                            { x: rect.x + rect.width, y: rect.y + rect.depth },
-                            { x: rect.x, y: rect.y + rect.depth },
-                        ]
-                            .map(at)
-                            .join(" "),
-                    }));
-                return [...sides, ...partitions];
-            }),
-        [previews, renderedWallThickness],
-    );
+    const nonBearingWallPath = useMemo(() => {
+        const partitionIds = new Set(
+            previews.flatMap(({ room }) => (room.partitions ?? []).map((wall) => wall.id)),
+        );
+        const light: DrawWallSegment[] = [];
+        const bearing: DrawWallSegment[] = [];
+        for (const wall of scene.segments) {
+            const bears = wall.loadBearing ?? !partitionIds.has(`partition-${wall.id}`);
+            (bears ? bearing : light).push(wall);
+        }
+        return getOpenWallUnionPath(light, renderedWallThickness, bearing);
+    }, [previews, renderedWallThickness, scene.segments]);
     const contourWallEditHitRadius = Math.max(
         millimetersPerPixel * 22,
         renderedWallThickness * 0.8,
@@ -12600,20 +12581,15 @@ const DrawRoom: React.FC = () => {
                                             fillRule="evenodd"
                                             mask="url(#wall-opening-mask)"
                                         />
-                                        {nonBearingWallPieces.length > 0 && (
-                                            <g
+                                        {nonBearingWallPath && (
+                                            <path
+                                                className={styles.wallNonBearing}
                                                 data-draw-room-wall-types="true"
+                                                data-draw-room-wall-type="non-bearing"
+                                                d={nonBearingWallPath}
+                                                fillRule="evenodd"
                                                 mask="url(#wall-opening-mask)"
-                                            >
-                                                {nonBearingWallPieces.map((piece) => (
-                                                    <polygon
-                                                        key={piece.id}
-                                                        className={styles.wallNonBearing}
-                                                        data-draw-room-wall-type="non-bearing"
-                                                        points={piece.points}
-                                                    />
-                                                ))}
-                                            </g>
+                                            />
                                         )}
                                         {boundarySegments.map((segment) => (
                                             <g
