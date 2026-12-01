@@ -37,7 +37,7 @@ function layout(input: LayoutInput): MailMessage {
         "",
         ...input.notes,
         "",
-        "— StyleFinder",
+        "— StilFanya",
     ].join("\n");
 
     const html = `<!doctype html>
@@ -49,7 +49,7 @@ function layout(input: LayoutInput): MailMessage {
 <p style="margin:0 0 24px"><a href="${escapeHtml(input.link)}" style="display:inline-block;padding:12px 20px;background:#9b5100;color:#ffffff;font-weight:bold;text-decoration:none">${escapeHtml(input.action)}</a></p>
 <p style="margin:0 0 24px;font-size:13px;line-height:1.5;color:#625b52">Если кнопка не открывается, скопируйте ссылку в браузер:<br>${escapeHtml(input.link)}</p>
 ${input.notes.map((note) => `<p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#625b52">${escapeHtml(note)}</p>`).join("\n")}
-<p style="margin:24px 0 0;font-size:13px;color:#625b52">— StyleFinder</p>
+<p style="margin:24px 0 0;font-size:13px;color:#625b52">— StilFanya</p>
 </div>
 </body>
 </html>`;
@@ -64,8 +64,8 @@ export function verificationEmail(input: {
 }): MailMessage {
     return layout({
         ...input,
-        subject: "Подтвердите почту для StyleFinder",
-        lead: "Вы создали аккаунт в StyleFinder. Подтвердите, что это ваша почта, — тогда проекты будут надёжно привязаны к аккаунту, а пароль можно будет восстановить.",
+        subject: "Подтвердите почту для StilFanya",
+        lead: "Вы создали аккаунт в StilFanya. Подтвердите, что это ваша почта, — тогда проекты будут надёжно привязаны к аккаунту, а пароль можно будет восстановить.",
         action: "Подтвердить почту",
         notes: [
             "Ссылка действует 48 часов.",
@@ -82,7 +82,7 @@ export function passwordResetEmail(input: {
 }): MailMessage {
     return layout({
         ...input,
-        subject: "Восстановление пароля StyleFinder",
+        subject: "Восстановление пароля StilFanya",
         lead: "Мы получили запрос на смену пароля. Чтобы задать новый пароль, откройте ссылку ниже.",
         action: "Задать новый пароль",
         notes: [
@@ -101,7 +101,7 @@ export function adminLoginCodeEmail(input: {
     ttlMinutes: number;
 }): MailMessage {
     // The code stays out of the subject, which lock screens show to anyone nearby.
-    const subject = "Код входа в StyleFinder";
+    const subject = "Код входа в StilFanya";
     const lead =
         "Кто-то ввёл верный пароль от вашего аккаунта администратора. Чтобы завершить вход, введите код:";
     const notes = [
@@ -118,7 +118,7 @@ export function adminLoginCodeEmail(input: {
         "",
         ...notes,
         "",
-        "— StyleFinder",
+        "— StilFanya",
     ].join("\n");
 
     const html = `<!doctype html>
@@ -129,7 +129,7 @@ export function adminLoginCodeEmail(input: {
 <p style="margin:0 0 24px;font-size:16px;line-height:1.5">${escapeHtml(lead)}</p>
 <p style="margin:0 0 24px;font-size:32px;font-weight:bold;letter-spacing:6px;font-family:'Courier New',monospace">${escapeHtml(input.code)}</p>
 ${notes.map((note) => `<p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#625b52">${escapeHtml(note)}</p>`).join("\n")}
-<p style="margin:24px 0 0;font-size:13px;color:#625b52">— StyleFinder</p>
+<p style="margin:24px 0 0;font-size:13px;color:#625b52">— StilFanya</p>
 </div>
 </body>
 </html>`;
