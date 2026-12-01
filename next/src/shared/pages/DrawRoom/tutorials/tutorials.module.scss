@@ -1,0 +1,750 @@
+// The tutorial is mounted inside the planner but the native dialog lives in
+// the top layer, so everything here uses the site tokens from :root rather
+// than the planner's --draw-* variables.
+
+.tutorial {
+    // Steps differ in length; a floor keeps the pager from jumping on desktop.
+    min-height: 21rem;
+    color: var(--sf-color-ink);
+}
+
+.toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sf-space-3);
+    margin-bottom: var(--sf-space-2);
+
+    // Clear of the step bars' taller touch targets below.
+    @media (pointer: coarse) {
+        margin-bottom: var(--sf-space-3);
+    }
+}
+
+.indexButton {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sf-space-2);
+    margin-left: -10px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: var(--sf-radius-md);
+    background: transparent;
+    color: var(--sf-color-brand-hover);
+    font: 700 14px / 1 var(--font-primary);
+    cursor: pointer;
+
+    svg {
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+    }
+
+    // Touch screens keep :hover after a tap; only a real pointer gets it.
+    @media (hover: hover) {
+        &:hover {
+            background: var(--sf-color-brand-soft);
+        }
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
+
+    @media (pointer: coarse) {
+        min-height: 44px;
+    }
+}
+
+// Nested under .tutorial to outrank the Dialog body's `p` margins.
+.tutorial .counter {
+    margin: 0;
+    color: var(--sf-color-ink-muted);
+    font: 600 13px / 1.2 var(--font-primary);
+    white-space: nowrap;
+}
+
+.progress {
+    display: flex;
+    gap: 6px;
+    margin: 0 0 var(--sf-space-4);
+    padding: 0;
+    list-style: none;
+
+    li {
+        flex: 1 1 0;
+    }
+
+    // A 24 px tall target around a 4 px bar.
+    button {
+        width: 100%;
+        height: 24px;
+        display: block;
+        padding: 0;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        cursor: pointer;
+
+        // A finger gets 44 px; the bars keep their place.
+        @media (pointer: coarse) {
+            height: 44px;
+            margin: -10px 0;
+        }
+
+        &::before {
+            content: "";
+            display: block;
+            height: 4px;
+            border-radius: 2px;
+            background: var(--sf-color-line);
+        }
+
+        &[data-done="true"]::before {
+            background: #dfa77a;
+        }
+
+        &[aria-current="step"]::before {
+            background: var(--sf-color-brand);
+        }
+
+        @media (hover: hover) {
+            &:hover::before {
+                background: var(--sf-color-brand-hover);
+            }
+        }
+
+        &:focus-visible {
+            outline: 3px solid var(--sf-color-focus);
+            outline-offset: 1px;
+        }
+    }
+}
+
+.step,
+.stepPlain {
+    display: grid;
+    gap: var(--sf-space-5);
+    align-items: start;
+}
+
+.step {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+}
+
+.stepPlain {
+    max-width: 38rem;
+}
+
+.copy {
+    min-width: 0;
+}
+
+.stepTitle {
+    margin: 0 0 var(--sf-space-3);
+    color: var(--sf-color-ink);
+    font: 700 21px / 1.25 var(--font-primary);
+
+    // Focus lands here so screen readers read the new step; it is not a
+    // control, so it gets no ring.
+    &:focus {
+        outline: none;
+    }
+}
+
+.tutorial .stepText {
+    margin: 0 0 var(--sf-space-3);
+    color: var(--sf-color-ink);
+    font-size: 16px;
+    line-height: 1.6;
+}
+
+.tutorial .note {
+    margin: 0 0 var(--sf-space-3);
+    padding: var(--sf-space-3) var(--sf-space-4);
+    border-left: 4px solid var(--sf-color-brand);
+    border-radius: 0 var(--sf-radius-md) var(--sf-radius-md) 0;
+    background: var(--sf-color-brand-soft);
+    color: var(--sf-color-ink);
+    font-size: 15px;
+    line-height: 1.5;
+
+    &[data-tone="warning"] {
+        border-left-color: var(--sf-color-error);
+        background: var(--sf-color-error-surface);
+
+        b {
+            color: var(--sf-color-error);
+        }
+    }
+}
+
+.related {
+    min-height: 36px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--sf-color-brand-hover);
+    font: 700 15px / 1.3 var(--font-primary);
+    text-align: left;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+
+    @media (hover: hover) {
+        &:hover {
+            color: var(--sf-color-brand-active);
+        }
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+        border-radius: 2px;
+    }
+
+    @media (pointer: coarse) {
+        min-height: 44px;
+    }
+}
+
+.figure {
+    margin: 0;
+    padding: var(--sf-space-3);
+    border: 1px solid var(--sf-color-line);
+    border-radius: var(--sf-radius-md);
+    background: var(--sf-color-paper);
+}
+
+.tutorial .indexHeading {
+    margin: var(--sf-space-4) 0 var(--sf-space-2);
+    color: var(--sf-color-ink-muted);
+    font: 700 12px / 1.2 var(--font-primary);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.index > section:first-child .indexHeading {
+    margin-top: 0;
+}
+
+.topicList {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+    gap: var(--sf-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.topicButton {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    gap: 4px;
+    padding: var(--sf-space-3) var(--sf-space-4);
+    border: 1px solid var(--sf-color-line);
+    border-radius: var(--sf-radius-md);
+    background: var(--sf-color-surface);
+    color: var(--sf-color-ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+
+    b {
+        font: 700 16px / 1.3 var(--font-primary);
+    }
+
+    span {
+        color: var(--sf-color-ink-muted);
+        font-size: 14px;
+        line-height: 1.45;
+    }
+
+    small {
+        color: var(--sf-color-ink-muted);
+        font-size: 12px;
+    }
+
+    @media (hover: hover) {
+        &:hover {
+            border-color: var(--sf-color-line-strong);
+            background: var(--sf-color-surface-strong);
+        }
+    }
+
+    &[aria-current="true"] {
+        border-color: var(--sf-color-brand);
+        background: var(--sf-color-brand-soft);
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
+}
+
+.pager {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sf-space-2);
+
+    button {
+        min-width: 8rem;
+    }
+
+    // «Назад» keeps to the left edge, «Далее» / «Готово» to the right.
+    > button:first-child:not(:last-child) {
+        margin-right: auto;
+    }
+}
+
+@media (max-width: 640px) {
+    .tutorial {
+        min-height: 0;
+    }
+
+    .step {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--sf-space-3);
+    }
+
+    // The picture leads on a phone; the heading still comes first for screen readers.
+    .figure {
+        order: -1;
+        padding: var(--sf-space-2);
+    }
+
+    .stepTitle {
+        font-size: 19px;
+    }
+
+    .tutorial .stepText {
+        font-size: 15px;
+    }
+
+    .pager button {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+
+    .topicList {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+// The «?» next to a tab: 28 px reaches the WCAG 2.2 target minimum beside 30 px tabs.
+.helpButton {
+    width: 28px;
+    height: 28px;
+    display: inline-grid;
+    flex: 0 0 auto;
+    place-items: center;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 50%;
+    background: transparent;
+    color: #40545b;
+    cursor: pointer;
+
+    svg {
+        width: 20px;
+        height: 20px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.5;
+        stroke-linecap: round;
+    }
+
+    @media (hover: hover) {
+        &:hover {
+            border-color: var(--sf-color-brand);
+            background: var(--sf-color-brand-soft);
+            color: var(--sf-color-brand-hover);
+        }
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
+
+    @media (pointer: coarse) {
+        width: 36px;
+        height: 36px;
+    }
+}
+
+.helpDot {
+    fill: currentColor;
+    stroke: none;
+}
+
+.helpLink {
+    padding: 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--sf-color-brand-hover);
+    font: inherit;
+    font-weight: 700;
+    text-align: left;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+
+    @media (hover: hover) {
+        &:hover {
+            color: var(--sf-color-brand-active);
+        }
+    }
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+        border-radius: 2px;
+    }
+}
+
+// ---- Illustrations -------------------------------------------------------
+
+.art {
+    --art-ink: var(--sf-color-ink, #292824);
+    --art-muted: var(--sf-color-ink-muted, #655f56);
+    --art-line: var(--sf-color-line, #c7baa8);
+    // Strokes take the brand orange; text takes the darker hover shade to stay legible.
+    --art-accent: var(--sf-color-brand, #bd590c);
+    --art-accent-text: var(--sf-color-brand-hover, #9c4808);
+    --art-soft: var(--sf-color-brand-soft, #fdeedd);
+    // Wall types as the planner's canvas draws them: load-bearing dark grey
+    // under a dense dark hatch, partitions light grey.
+    --art-wall: #6c7378;
+    --art-wall-hatch: #1d252b;
+    --art-partition: #e2e5e6;
+    --art-blue: #3e89ad;
+    --art-red: #d0342c;
+
+    display: block;
+    width: 100%;
+    height: auto;
+    fill: none;
+    stroke: var(--art-ink);
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    font-family: var(--font-primary);
+    font-size: 11px;
+    font-weight: 600;
+
+    // Root fill is none for line work, so every text class sets its own fill.
+    text {
+        stroke: none;
+    }
+}
+
+.grid {
+    stroke: #e6dfd2;
+    stroke-width: 0.75;
+}
+
+.ink {
+    stroke: var(--art-ink);
+}
+
+.thickInk {
+    stroke: var(--art-ink);
+    stroke-width: 2.5;
+}
+
+.wallLine {
+    stroke: var(--art-ink);
+    stroke-width: 6;
+    stroke-linecap: square;
+}
+
+.muted {
+    stroke: var(--art-muted);
+    stroke-width: 1;
+}
+
+.accent {
+    stroke: var(--art-accent);
+    stroke-width: 2;
+}
+
+.dash {
+    stroke-dasharray: 5 4;
+}
+
+.dim {
+    stroke: var(--art-accent);
+    stroke-width: 1.25;
+
+    text {
+        fill: var(--art-accent-text);
+        font-size: 10.5px;
+        font-weight: 700;
+    }
+}
+
+.vertex {
+    fill: #fff;
+    stroke: var(--art-accent);
+    stroke-width: 2;
+}
+
+.inputBox {
+    fill: #fff;
+    stroke: var(--art-accent);
+    stroke-width: 1.5;
+}
+
+.cursor {
+    fill: var(--art-ink);
+    stroke: #fff;
+    stroke-width: 1;
+}
+
+.wall {
+    fill: var(--art-wall);
+    stroke: var(--art-ink);
+    stroke-width: 1.25;
+}
+
+.hatched {
+    stroke: var(--art-ink);
+    stroke-width: 1.25;
+}
+
+.hatchLine {
+    stroke: var(--art-wall-hatch);
+    stroke-width: 1;
+}
+
+.partition {
+    fill: var(--art-partition);
+    stroke: var(--art-ink);
+    stroke-width: 1.25;
+}
+
+.paper,
+.furniture,
+.tag {
+    fill: #fff;
+    stroke: var(--art-ink);
+    stroke-width: 1.25;
+}
+
+.selected {
+    fill: var(--art-soft);
+    stroke: var(--art-accent);
+    stroke-width: 2;
+}
+
+.marquee {
+    fill: rgb(189 89 12 / 6%);
+    stroke: var(--art-accent);
+    stroke-width: 1.5;
+    stroke-dasharray: 6 4;
+}
+
+.accentSoft,
+.highlight {
+    fill: var(--art-soft);
+    stroke: var(--art-accent);
+    stroke-width: 1.25;
+}
+
+.glass {
+    fill: #eef5f8;
+    stroke: var(--art-ink);
+}
+
+.glassLine {
+    stroke: var(--art-blue);
+}
+
+.radiator {
+    fill: var(--art-red);
+    stroke: #9f1f19;
+    stroke-width: 1;
+}
+
+.brandButton {
+    fill: var(--art-accent);
+    stroke: none;
+}
+
+.onBrand {
+    color: #fff;
+}
+
+.outlineButton,
+.card {
+    fill: #fff;
+    stroke: var(--art-accent);
+    stroke-width: 1.5;
+}
+
+.card {
+    stroke: var(--art-line);
+    stroke-width: 1.25;
+}
+
+.cardActive {
+    fill: #fff;
+    stroke: var(--art-accent);
+    stroke-width: 2.5;
+}
+
+.diagonal {
+    stroke: var(--art-accent);
+    stroke-width: 2;
+    stroke-dasharray: 7 5;
+}
+
+.tapeCase {
+    fill: var(--art-accent);
+    stroke: var(--sf-color-brand-active, #7d3906);
+    stroke-width: 1;
+}
+
+.tape {
+    stroke: var(--art-accent);
+    stroke-width: 2.5;
+}
+
+.hand,
+.handAccent {
+    stroke: var(--art-ink);
+    stroke-width: 1.8;
+}
+
+.handAccent {
+    stroke: var(--art-accent);
+}
+
+.board {
+    fill: #f6f3ec;
+    stroke: var(--art-ink);
+    stroke-width: 1.25;
+}
+
+.brick,
+.concrete,
+.aerated {
+    stroke: var(--art-ink);
+    stroke-width: 1.25;
+}
+
+.brick {
+    fill: #c0634b;
+}
+
+.mortar {
+    stroke: #f3e6dc;
+    stroke-width: 1.5;
+}
+
+.concrete {
+    fill: #b7babd;
+}
+
+.rebar {
+    stroke: #4d5257;
+    stroke-width: 2;
+    stroke-dasharray: 2 4;
+}
+
+.aerated {
+    fill: #f4f1ea;
+}
+
+.pore {
+    stroke: var(--art-muted);
+    stroke-width: 0.9;
+}
+
+.dustBrick {
+    fill: #b5523b;
+    stroke: #7e3423;
+    stroke-width: 1;
+}
+
+.dustConcrete {
+    fill: #8d9196;
+    stroke: #4d5257;
+    stroke-width: 1;
+}
+
+.dustAerated {
+    fill: #fbfaf6;
+    stroke: var(--art-muted);
+    stroke-width: 1;
+}
+
+.label {
+    fill: var(--art-ink);
+}
+
+.mutedLabel {
+    fill: var(--art-muted);
+}
+
+.smallLabel {
+    fill: var(--art-muted);
+    font-size: 9.5px;
+    font-weight: 500;
+}
+
+.accentLabel {
+    fill: var(--art-accent-text);
+    font-weight: 700;
+}
+
+.smallAccent {
+    fill: var(--art-accent-text);
+    font-size: 9.5px;
+}
+
+.buttonText {
+    fill: #fff;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.redText {
+    fill: var(--art-red);
+    font-size: 9px;
+    font-weight: 700;
+}
+
+.tagText {
+    fill: var(--art-ink);
+    font-size: 8.5px;
+    font-weight: 700;
+}
+
+.pillText {
+    fill: var(--art-accent-text);
+    font-size: 10px;
+    font-weight: 700;
+}
+
+// The display face draws digits as letters, so a pencil note is plain italic.
+.handText,
+.handAccentText {
+    fill: var(--art-ink);
+    font-size: 14px;
+    font-style: italic;
+    font-weight: 500;
+}
+
+.handAccentText {
+    fill: var(--art-accent-text);
+    font-size: 12px;
+}

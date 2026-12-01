@@ -37,11 +37,11 @@
             "id": "home-static",
             "path": "Home",
             "excludePrefixes": ["Home/test-images.20260716-v1", "Home/style-results.20260827-v1"],
-            "expectedFileCount": 35,
-            "contentDigestSha256": "25ce928c9bd11ac4a3c63e138c735ac8b3548eacea286fed1a199d9a5d5a87f9",
+            "expectedFileCount": 34,
+            "contentDigestSha256": "a574ae50d6673994a652a3e60da319807df1e79103e7112f5c0e7fb8bfc97156",
             "source": "designer-supplied",
             "rightsStatus": "cleared",
-            "rightsEvidence": "record:docs/image-rights/2026-11-28-owner-attestation"
+            "rightsEvidence": "record:docs/image-rights/2026-11-28-owner-attestation-stilfanya"
         },
         {
             "id": "planner-furniture-photos",

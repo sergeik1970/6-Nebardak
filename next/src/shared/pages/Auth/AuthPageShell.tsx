@@ -15,7 +15,7 @@ interface AuthPageShellProps {
 const AuthPageShell: React.FC<AuthPageShellProps> = ({ title, eyebrow, heading, children }) => (
     <div className={styles.page}>
         <Head>
-            <title>{`${title} · StyleFinder`}</title>
+            <title>{`${title} · StilFanya`}</title>
             <meta name="robots" content="noindex, nofollow" />
             {/* The one-time token must never leak to another site through Referer. */}
             <meta name="referrer" content="no-referrer" />

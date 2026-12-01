@@ -67,4 +67,25 @@ describe("furniture catalogue menu", () => {
             "child-bed",
         ]);
     });
+
+    it("offers the test's baby cot and straight four-seat sofa beside their kin", () => {
+        const group = (sectionId: string, label: string) =>
+            FURNITURE_MENU.find((section) => section.id === sectionId)?.groups.find(
+                (item) => item.label === label,
+            )?.ids;
+
+        expect(group("children", "Кровати")).toEqual(["child-bed", "baby-cot", "cradle"]);
+        expect(group("living-bedroom", "Диваны")).toEqual([
+            "sofa-two",
+            "sofa-three",
+            "sofa-four",
+            "sofa-four-left",
+            "sofa-bed",
+        ]);
+        expect(searchFurnitureMenu("кроватка").map((d) => d.id)).toEqual(["baby-cot"]);
+        expect(searchFurnitureMenu("на четверых").map((d) => d.id)).toEqual([
+            "sofa-four",
+            "sofa-four-left",
+        ]);
+    });
 });

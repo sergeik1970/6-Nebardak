@@ -8,7 +8,7 @@ const TestPage: React.FC = () => {
     return (
         <>
             <Head>
-                <title>Тест визуальных предпочтений · StyleFinder</title>
+                <title>Тест визуальных предпочтений · StilFanya</title>
                 <meta
                     name="description"
                     content="Сравните близкие вам интерьеры и получите несколько визуальных направлений для дальнейшего подбора мебели."

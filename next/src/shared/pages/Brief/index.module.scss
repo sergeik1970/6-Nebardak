@@ -1,0 +1,167 @@
+// The same drafting-paper ground as the style test, the step before this one.
+.shell {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow-x: clip;
+    color: var(--sf-color-ink);
+    background: var(--sf-color-canvas);
+}
+
+.main {
+    flex: 1;
+    width: 100%;
+    padding: clamp(1.5rem, 4vw, 3.5rem) clamp(1rem, 4vw, 3rem) 4rem;
+    background: linear-gradient(rgba(99, 81, 57, 0.045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(99, 81, 57, 0.045) 1px, transparent 1px), var(--sf-color-canvas);
+    background-size: 32px 32px;
+
+    &:focus {
+        outline: none;
+    }
+}
+
+.intro {
+    width: min(100%, 74rem);
+    margin: 0 auto clamp(1.25rem, 3vw, 2rem);
+    max-width: 74rem;
+
+    h1 {
+        margin: 0.35rem 0 0.75rem;
+        color: #29251f;
+        font-family: var(--font-primary);
+        font-size: clamp(2.2rem, 6vw, 4.2rem);
+        font-weight: 800;
+        letter-spacing: -0.04em;
+        line-height: 1;
+    }
+}
+
+.eyebrow {
+    margin: 0;
+    color: var(--sf-color-brand-active);
+    font-size: 0.75rem;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    line-height: 1.45;
+    text-transform: uppercase;
+}
+
+.lead {
+    max-width: 43rem;
+    margin: 0;
+    color: #4f483f;
+    font-size: clamp(1.02rem, 2vw, 1.2rem);
+    line-height: 1.55;
+}
+
+.meta {
+    margin: 0.5rem 0 0;
+    color: var(--sf-color-ink-muted);
+    font-size: 0.95rem;
+    line-height: 1.5;
+}
+
+.layout {
+    width: min(100%, 74rem);
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(1rem, 3vw, 2rem);
+    align-items: start;
+
+    @media (min-width: 1024px) {
+        grid-template-columns: minmax(0, 1fr) 20rem;
+    }
+}
+
+// Below the site navigation, which stays on screen (70 px tall).
+.aside {
+    @media (min-width: 1024px) {
+        position: sticky;
+        top: calc(70px + 1.5rem);
+    }
+}
+
+.recap {
+    display: grid;
+    gap: var(--sf-space-3);
+    padding: var(--sf-space-5);
+    border: 1px solid var(--sf-color-line);
+    border-radius: var(--sf-radius-lg);
+    background: var(--sf-color-surface);
+    box-shadow: var(--sf-shadow-sm);
+
+    p {
+        margin: 0;
+    }
+}
+
+.recapTitle {
+    margin: 0;
+    color: var(--sf-color-ink);
+    font: 700 18px / 1.3 var(--font-primary);
+}
+
+.recapLine {
+    color: var(--sf-color-ink);
+    font-size: 15px;
+    line-height: 1.5;
+}
+
+.note {
+    padding: var(--sf-space-3);
+    border-radius: var(--sf-radius-md);
+    background: var(--sf-color-warning-surface);
+    color: var(--sf-color-warning);
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.actions {
+    display: grid;
+    gap: var(--sf-space-2);
+    margin-top: var(--sf-space-2);
+}
+
+.primary,
+.secondary {
+    min-height: 48px;
+    padding: var(--sf-space-3) var(--sf-space-4);
+    border: 1px solid var(--sf-color-brand);
+    border-radius: var(--sf-radius-md);
+    font: 700 16px / 1.25 var(--font-primary);
+    text-align: center;
+    cursor: pointer;
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
+
+    &:disabled {
+        cursor: progress;
+        opacity: 0.6;
+    }
+}
+
+.primary {
+    background: var(--sf-color-brand);
+    color: #fff;
+
+    &:hover:not(:disabled) {
+        border-color: var(--sf-color-brand-hover);
+        background: var(--sf-color-brand-hover);
+    }
+}
+
+.secondary {
+    border-color: var(--sf-color-line-strong);
+    background: transparent;
+    color: var(--sf-color-ink);
+    font-size: 15px;
+
+    &:hover:not(:disabled) {
+        background: var(--sf-color-surface-strong);
+    }
+}

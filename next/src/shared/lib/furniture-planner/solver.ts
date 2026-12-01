@@ -129,7 +129,8 @@ const canonicalRotations = (definition: FurnitureDefinition): Rotation[] => {
 const bodyArea = (definition: FurnitureDefinition): number =>
     definition.body.rects.reduce((sum, rect) => sum + rect.width * rect.depth, 0);
 
-const LIVING_TV_TARGET_IDS = new Set(["sofa-two", "sofa-three", "sofa-four-left"]);
+// «4 и больше» in the apartment brief asks for the straight four-seater: it faces the TV too.
+const LIVING_TV_TARGET_IDS = new Set(["sofa-two", "sofa-three", "sofa-four-left", "sofa-four"]);
 
 const isTvTargetDefinition = (
     definition: FurnitureDefinition,
@@ -656,6 +657,8 @@ export const getFunctionalBlocks = (
         ...byDefinition("bedside-table"),
         ...byDefinition("dresser"),
         ...byDefinition("cradle"),
+        // The apartment brief's cot stands by the parents' bed, as the cradle did.
+        ...byDefinition("baby-cot"),
         ...(targetCategory === "sleep" ? televisions : []),
     ]);
     addPlan("work", primaryBlockAnchor(workAnchors), [...byDefinition("bookcase")]);
@@ -2771,14 +2774,21 @@ const hasBackAtWall = (room: Room, position: Placement): boolean => {
     );
 };
 
+/**
+ * A bed whose head keeps clear of a window's curtains still stands at that
+ * wall for the person reading the label.
+ */
+const WALL_LABEL_TOLERANCE_MM = NOTICEABLE_VARIANT_TOLERANCE_MM;
+
 /** Where the main piece stands, which is what tells one plan from another. */
 const mainPieceLabel = (room: Room, position: Placement): string => {
     const definition = getFurniture(position.definitionId);
     const geometry = getRotatedGeometry(definition, position.rotation, position);
-    const atTop = position.y === 0;
-    const atBottom = position.y + geometry.depth === room.depth;
-    const atLeft = position.x === 0;
-    const atRight = position.x + geometry.width === room.width;
+    const near = (gap: number) => gap >= 0 && gap <= WALL_LABEL_TOLERANCE_MM;
+    const atTop = near(position.y);
+    const atBottom = near(room.depth - position.y - geometry.depth);
+    const atLeft = near(position.x);
+    const atRight = near(room.width - position.x - geometry.width);
     const vertical = atTop ? "верхнем" : atBottom ? "нижнем" : null;
     const horizontal = atLeft ? "левом" : atRight ? "правом" : null;
     const place =
@@ -2807,9 +2817,34 @@ const searchFromMainPiece = (
     preferences: LayoutPreferences = {},
     limit = 3,
     armchairsInSofaGroup = false,
+    excluded: readonly Placement[][] = [],
+    mainAt?: Placement,
 ): LayoutVariantsResult => {
     const profileId = getVariantProfileIds(room, instances)[1];
-    const positions = mainPiecePositions(room, instances, preferences, profileId);
+    // A main piece the person pinned is the one position: the rest is laid out around it.
+    const pinnedMain =
+        mainAt &&
+        (instances.find(
+            (instance) =>
+                instance.definitionId === mainAt.definitionId && instance.priority === "required",
+        ) ??
+            instances.find((instance) => instance.definitionId === mainAt.definitionId));
+    const positions = mainAt
+        ? pinnedMain
+            ? [{ ...mainAt, instanceId: pinnedMain.instanceId }]
+            : []
+        : mainPiecePositions(room, instances, preferences, profileId);
+    // Plans already shown: every position looks past them, so «more» brings a
+    // new arrangement, not the same plan nudged by a grid step.
+    const excludedSignatures = new Set(
+        excluded.map((layout) => getLayoutStructureSignature(room, layout)),
+    );
+    const isNew = (placements: Placement[]) =>
+        excluded.every(
+            (layout) =>
+                areLayoutsNoticeablyDifferent(layout, placements) &&
+                areLayoutsStructurallyDifferent(room, layout, placements),
+        );
     let exploredNodes = 0;
     const found: { result: LayoutSuccess; position: Placement }[] = [];
     let firstFailure: LayoutFailure | null = null;
@@ -2828,10 +2863,14 @@ const searchFromMainPiece = (
             maxNodesAfterSolution: MAIN_PIECE_NODES_AFTER_SOLUTION,
             seedPlacements: [position],
             armchairsInSofaGroup,
+            ...(excluded.length
+                ? { excludedLayouts: excluded, excludedStructureSignatures: excludedSignatures }
+                : {}),
         });
         exploredNodes += result.exploredNodes;
-        if (result.status === "success") found.push({ result, position });
-        else firstFailure ??= result;
+        if (result.status === "success") {
+            if (isNew(result.placements)) found.push({ result, position });
+        } else firstFailure ??= result;
     }
 
     const variants: LayoutVariant[] = [];
@@ -2878,15 +2917,38 @@ export const solveFromMainPieceWithArmchairs = (
     instances: FurnitureInstance[],
     preferences: LayoutPreferences = {},
     limit = 3,
+    /** Plans already shown for this room: only others come back. */
+    excluded: readonly Placement[][] = [],
+    /** Where the person pinned the main piece: every plan is built around it there. */
+    mainAt?: Placement,
 ): { result: LayoutVariantsResult; withoutArmchairs?: LayoutVariantsResult } => {
     const armchairs = instances.filter((instance) => instance.definitionId === "armchair");
     const sofaGroup =
         instances.some((instance) => instance.definitionId === "coffee-table") &&
         instances.some((instance) => instance.definitionId.startsWith("sofa-"));
     if (!armchairs.length || !sofaGroup)
-        return { result: searchFromMainPiece(room, instances, preferences, limit) };
+        return {
+            result: searchFromMainPiece(
+                room,
+                instances,
+                preferences,
+                limit,
+                false,
+                excluded,
+                mainAt,
+            ),
+        };
     const core = instances.filter((instance) => instance.definitionId !== "armchair");
-    const withoutArmchairs = searchFromMainPiece(room, core, preferences, limit);
+    // The core plan is searched without armchairs, so it is compared without them.
+    const withoutArmchairs = searchFromMainPiece(
+        room,
+        core,
+        preferences,
+        limit,
+        false,
+        excluded.map((layout) => layout.filter((item) => item.definitionId !== "armchair")),
+        mainAt,
+    );
     if (withoutArmchairs.status === "success") {
         const variants = withoutArmchairs.variants.flatMap((variant) => {
             const placements = addArmchairs(room, variant.placements, armchairs, preferences);
@@ -2895,7 +2957,7 @@ export const solveFromMainPieceWithArmchairs = (
         if (variants.length) return { result: { ...withoutArmchairs, variants } };
     }
     return {
-        result: searchFromMainPiece(room, instances, preferences, limit, true),
+        result: searchFromMainPiece(room, instances, preferences, limit, true, excluded, mainAt),
         withoutArmchairs,
     };
 };

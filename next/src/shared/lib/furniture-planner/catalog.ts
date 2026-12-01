@@ -731,30 +731,76 @@ export const ADDITIONAL_FURNITURE_CATALOG: FurnitureDefinition[] = [
         // The designer drew the unfolded berth as deep as the sofa itself.
         frontZone: { depth: 1000, label: "Зона раскладывания" },
     },
-].map(({ id, label, width, depth, category, sizes, frontZone: front }) => ({
-    id,
-    label,
-    shortLabel: label,
-    category,
-    body: rectShape(width, depth),
-    // Dining dimensions include the chairs; reserve space outside the entire group.
-    clearanceZones: id.startsWith("dining-")
-        ? allSidesAccessZones(width, depth, 600)
-        : [
-              front
-                  ? { ...frontZone(width, depth, front.depth), label: front.label }
-                  : frontZone(width, depth, 600),
-          ],
-    rotations: [0, 90, 180, 270],
-    equivalentRotationGroups: [],
-    placement: wallPlacement(true, false, ["back", "right", "left"], "forbidden"),
-    relations: [],
-    maxCount: id === "child-bed" ? 2 : 1,
-    removalPriority: id === "child-bed" ? 80 : 25,
-    visualKind: ["child-bed", "pet-bed", "sofa-bed"].includes(id) ? "fabric" : "wood",
-    source: schematicSource(),
-    ...(sizes ? { sizes } : {}),
-}));
+    {
+        // The test's «дети до 3 лет»: a standard 120 × 60 cm mattress in its frame.
+        id: "baby-cot",
+        label: "Детская кроватка",
+        width: 1250,
+        depth: 650,
+        category: "children" as const,
+        sizes: [size(1250, 650), size(1300, 700)],
+        // A parent lifts the baby over the long side, so room to stand is kept there.
+        frontZone: { depth: 700, label: "Доступ к кроватке" },
+        maxCount: 2,
+        removalPriority: 88,
+        visualKind: "nursery" as const,
+    },
+    {
+        // The test's «диван на 4+ человек», straight, for rooms where a corner one does not fit.
+        id: "sofa-four",
+        label: "Диван на четверых",
+        width: 2800,
+        depth: 1000,
+        category: "living" as const,
+        sizes: [size(2800, 1000), size(3000, 1050)],
+        zones: sofaAccessZones(2800, 1000),
+        removalPriority: 74,
+        visualKind: "fabric" as const,
+    },
+].map(
+    ({
+        id,
+        label,
+        width,
+        depth,
+        category,
+        sizes,
+        frontZone: front,
+        zones,
+        maxCount,
+        removalPriority,
+        visualKind,
+    }) => ({
+        id,
+        label,
+        shortLabel: label,
+        category,
+        body: rectShape(width, depth),
+        // Dining dimensions include the chairs; reserve space outside the entire group.
+        clearanceZones:
+            zones ??
+            (id.startsWith("dining-")
+                ? allSidesAccessZones(width, depth, 600)
+                : [
+                      front
+                          ? { ...frontZone(width, depth, front.depth), label: front.label }
+                          : frontZone(width, depth, 600),
+                  ]),
+        rotations: [0, 90, 180, 270],
+        equivalentRotationGroups: [],
+        placement: wallPlacement(true, false, ["back", "right", "left"], "forbidden"),
+        relations: [],
+        maxCount: maxCount ?? (id === "child-bed" ? 2 : 1),
+        removalPriority: removalPriority ?? (id === "child-bed" ? 80 : 25),
+        visualKind:
+            visualKind ??
+            (["child-bed", "pet-bed", "sofa-bed"].includes(id)
+                ? ("fabric" as const)
+                : ("wood" as const)),
+        source: schematicSource(),
+        ...(sizes ? { sizes } : {}),
+    }),
+);
 
 FURNITURE_CATALOG.push(...ADDITIONAL_FURNITURE_CATALOG);
 

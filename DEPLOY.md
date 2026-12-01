@@ -59,7 +59,7 @@ cookie `__Host-sf_session` (`HttpOnly; Secure; SameSite=Lax`), а в табли�
 
 Письма подтверждения почты и сброса пароля уходят через SMTP-релей. При
 `AUTH_ENABLED=true` обязательны `SMTP_HOST` и `SMTP_FROM` (например,
-`StyleFinder <contact@stylefinder.online>`); `SMTP_USER`/`SMTP_PASSWORD`
+`StilFanya <contact@stylefinder.online>`); `SMTP_USER`/`SMTP_PASSWORD`
 задаются парой. На порту 465 используется TLS сразу (`SMTP_SECURE=true`), на
 587 production требует STARTTLS. До включения аккаунтов у домена отправителя
 должны быть SPF, DKIM и DMARC, выданные провайдером (Yandex Cloud Postbox,

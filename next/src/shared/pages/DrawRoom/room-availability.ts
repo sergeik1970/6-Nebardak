@@ -7,6 +7,8 @@ import type { RoomKind } from "@/shared/lib/furniture-planner";
  */
 export const KITCHEN_BATH_DESIGN_ENABLED = process.env.NEXT_PUBLIC_KITCHEN_BATH_DESIGN === "on";
 
+export const ROOM_DESIGN_UNAVAILABLE_TITLE = "Кухня и ванная пока недоступны";
+
 export const ROOM_DESIGN_UNAVAILABLE_MESSAGE =
     "Расстановка мебели в этом помещении пока недоступна.";
 

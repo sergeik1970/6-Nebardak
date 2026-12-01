@@ -1,6 +1,7 @@
 import { useEffect, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import styles from "./measure-tool.module.scss";
+import { isBehindModal } from "./plan-keys";
 
 type Point = { x: number; y: number };
 export default function MeasureTool({
@@ -54,6 +55,8 @@ export default function MeasureTool({
     useEffect(() => {
         if (!active) return;
         const key = (event: KeyboardEvent) => {
+            // Escape in an open dialog closes the dialog, not the ruler behind it.
+            if (isBehindModal(event.target)) return;
             if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopImmediatePropagation();

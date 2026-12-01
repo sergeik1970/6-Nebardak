@@ -41,12 +41,13 @@
 .headline {
     margin: 0;
     font-weight: 400;
-    text-transform: uppercase;
 }
 
+// «твой» in full capitals, a size up.
 .yours {
     font-size: 1.83em;
     line-height: 0.8;
+    text-transform: uppercase;
 }
 
 .time {
@@ -69,7 +70,6 @@
 .text5,
 .text6 {
     margin: 0;
-    text-transform: uppercase;
 }
 
 .text1,
@@ -124,6 +124,16 @@
 
     .slideB {
         padding: 0;
+    }
+
+    .headline,
+    .text1,
+    .text2,
+    .text3,
+    .text4,
+    .text5,
+    .text6 {
+        text-transform: uppercase;
     }
 
     .headline {
@@ -246,6 +256,9 @@
 }
 
 // ---------- Desktop: slides two and three of the comp ----------
+// Measured off the comp (328 x 184 pt pages): x and sizes in % of the slide
+// width, y in cqw from the slide's top; each text block's `top` puts its first
+// baseline where the comp has it. The blobs are traced from the comp too.
 @include desktop {
     .blob {
         position: absolute;
@@ -272,153 +285,198 @@
         position: absolute;
     }
 
-    // Slide two
-    .headline {
-        top: 6.6cqw;
-        right: 4.6%;
-        font-size: 3cqw;
-        line-height: 2.16;
-        text-align: right;
-    }
-
-    .time {
-        margin-top: 0.8cqw;
-        margin-right: -1.4cqw;
-        font-size: 3.05em;
-        line-height: 0.82;
-    }
-
-    .figure {
-        font-size: 9.15cqw;
-    }
-
-    .figure1 {
-        top: 4.6cqw;
-        left: 14.6%;
-    }
-
+    .headline,
     .text1,
     .text2,
     .text3,
     .text4,
     .text5,
     .text6 {
-        font-size: max($large-text, 2.05cqw);
-        line-height: 1.75;
+        @include small-caps;
+    }
+
+    // The comp sets these first letters as plain capitals among the small ones.
+    .headline .initial,
+    .text4 .initial,
+    .text5 .initial,
+    .text6 .initial {
+        font-size: 1em;
+    }
+
+    // Slide two
+    .headline {
+        top: 8.01cqw;
+        right: 4.15%;
+        font-size: 3.96cqw;
+        line-height: 1.545;
+        text-align: right;
+    }
+
+    // On the slide «твой» is set in bold small capitals.
+    .yours {
+        font-size: calc(5.1 / 3.96 * 1em);
+        font-weight: 700;
+        line-height: 0;
+        text-transform: lowercase;
+    }
+
+    .time {
+        margin-top: 0.74cqw;
+        margin-right: 1.55cqw;
+        font-size: calc(7.82 / 3.96 * 1em);
+        line-height: 0.822;
+    }
+
+    .timeNumber {
+        padding-right: 2.2cqw;
+    }
+
+    .figure {
+        font-size: 7.82cqw;
+    }
+
+    .figure1 {
+        top: 7.35cqw;
+        left: 16.84%;
+    }
+
+    .text1,
+    .text2 {
+        font-size: 2.5cqw;
+        line-height: 1.2;
     }
 
     .text1 {
-        top: 15.2cqw;
-        left: 6.4%;
+        top: 15.12cqw;
+        left: 10.42%;
     }
 
     .swatches {
-        top: 16.8cqw;
-        left: 25.8%;
-        width: 10.6cqw;
-        transform: rotate(84deg);
+        top: 18.78cqw;
+        left: 26.17%;
+        width: 9.6cqw;
+        transform: rotate(105.25deg);
     }
 
+    // «перейти» in small capitals, as the comp sets it.
     .go {
-        width: 22cqw;
-        height: 4.3cqw;
-        border-width: 0.45cqw;
-        font-size: 3.4cqw;
+        width: 19.01cqw;
+        height: 3.8cqw;
+        border-width: 0.5cqw;
+        font-size: 3.28cqw;
+        text-transform: lowercase;
+        font-variant-caps: small-caps;
     }
 
     .go1 {
-        top: 27.2cqw;
-        left: 5.7%;
+        top: 26.04cqw;
+        left: 9.79%;
     }
 
     .figure2 {
-        top: 22.9cqw;
-        left: 42.1%;
+        top: 23.11cqw;
+        left: 43.02%;
     }
 
     .text2 {
-        top: 33.9cqw;
-        left: 30.8%;
+        top: 31.5cqw;
+        left: 33.54%;
     }
 
     .bed {
-        top: 36.4cqw;
-        left: 14.2%;
-        width: 13.6cqw;
-        transform: rotate(-125deg);
+        top: 37.42cqw;
+        left: 17.09%;
+        width: 16.42cqw;
+        transform: rotate(-130.15deg);
     }
 
     .go2 {
-        top: 45.1cqw;
-        left: 32.6%;
+        top: 41.51cqw;
+        left: 35.05%;
     }
 
     // Slide three
+    .figure3,
+    .figure4,
+    .figure5,
+    .figure6 {
+        font-size: 7.95cqw;
+    }
+
     .figure3 {
-        top: -1.6cqw;
-        left: 15.6%;
+        top: 4.84cqw;
+        left: 20.85%;
+    }
+
+    .text3,
+    .text4,
+    .text5,
+    .text6 {
+        font-size: 2.38cqw;
+        line-height: 1.2;
     }
 
     .text3 {
-        top: 1.4cqw;
-        right: 46.3%;
+        top: 9.68cqw;
+        right: 49.25%;
         text-align: right;
     }
 
     .go3 {
-        top: 12.2cqw;
-        left: 24.6%;
-        width: 22.2cqw;
-        height: 4.1cqw;
+        top: 19.32cqw;
+        left: 32.5%;
+        width: 19.32cqw;
+        height: 3.86cqw;
+        font-size: 3.34cqw;
     }
 
     .plan {
-        top: 20.4cqw;
-        left: 29.8%;
-        width: 19.6cqw;
-        transform: rotate(-22deg);
+        top: 25.15cqw;
+        left: 32.21%;
+        width: 15.38cqw;
+        transform: rotate(-24.95deg);
     }
 
     .figure4 {
-        top: -0.9cqw;
-        left: 63.9%;
+        top: 5.58cqw;
+        left: 61.68%;
     }
 
     .text4 {
-        top: 6.1cqw;
-        right: 2%;
+        top: 11.04cqw;
+        right: 9.6%;
         text-align: right;
     }
 
     .interior {
-        top: 13.2cqw;
-        left: 78.6%;
-        width: 18.6cqw;
+        top: 16.2cqw;
+        left: 70.47%;
+        width: 16.35cqw;
     }
 
     .figure5 {
-        top: 17.2cqw;
-        left: 11.2%;
+        top: 18.18cqw;
+        left: 18.96%;
     }
 
     .text5 {
-        top: 28.6cqw;
-        left: 5.5%;
+        top: 26.39cqw;
+        left: 14.01%;
     }
 
     .arrow {
-        top: 43.9cqw;
-        left: 22.7%;
-        width: 6.1cqw;
+        top: 43.28cqw;
+        left: 28.49%;
+        width: 5.52cqw;
     }
 
     .figure6 {
-        top: 24.8cqw;
-        left: 65.4%;
+        top: 27cqw;
+        left: 62.72%;
     }
 
     .text6 {
-        top: 36.2cqw;
-        left: 52.7%;
+        top: 34.97cqw;
+        left: 55.75%;
     }
 }

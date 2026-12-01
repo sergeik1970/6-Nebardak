@@ -15,8 +15,9 @@ import styles from "./furniture.module.scss";
  * turned-down blanket, a wardrobe its rail and hangers. Everything is drawn
  * in the piece's own frame in millimetres with the back (the wall side) at
  * the top, so a resized piece keeps arms, rails and handles at their real
- * size instead of stretching them. Pieces with a designer image show it
- * instead; the lines remain for everything else.
+ * size instead of stretching them. On the canvas, pieces with a designer
+ * image show it instead; a drawing sheet always takes the lines, because a
+ * photo on a plan reads as a picture, not as a drawing.
  */
 
 type Side = "top" | "right" | "bottom" | "left";
@@ -94,6 +95,36 @@ const chair = (b: Rect, back: Side): Shapes => {
     return [...box(b, Math.min(b.width, b.depth) * 0.25), ...box(backRect, band / 2)];
 };
 
+/**
+ * Draws a front-facing symbol turned so its front (drawn at the bottom) faces
+ * `front`. Rotating keeps rails and handles at their real size where a
+ * stretch would not.
+ */
+const facing = (b: Rect, front: Side, draw: (local: Rect) => Shapes): Shapes => {
+    if (front === "bottom") return draw(b);
+    const turned = front === "left" || front === "right";
+    const along = turned ? b.depth : b.width;
+    const across = turned ? b.width : b.depth;
+    const angle = front === "top" ? 180 : front === "right" ? -90 : 90;
+    return [
+        <g transform={`translate(${b.x + b.width / 2} ${b.y + b.depth / 2}) rotate(${angle})`}>
+            {draw({ x: -along / 2, y: -across / 2, width: along, depth: across }).map(
+                (shape, key) => React.cloneElement(shape, { key }),
+            )}
+        </g>,
+    ];
+};
+
+/** Which way a storage run inside a set faces: towards the middle of the set. */
+const frontOf = (r: Rect, width: number, depth: number): Side =>
+    r.width >= r.depth
+        ? r.y + r.depth / 2 < depth / 2
+            ? "bottom"
+            : "top"
+        : r.x + r.width / 2 < width / 2
+          ? "right"
+          : "left";
+
 const wardrobe = (b: Rect): Shapes => {
     const rail = b.y + b.depth / 2;
     const hangers = Math.max(1, Math.floor((b.width - 120) / 110));
@@ -129,6 +160,73 @@ const cabinet = (b: Rect): Shapes => {
     return [
         ...box(b, 15),
         ...rect(b.x + (b.width - handle) / 2, b.y + b.depth - 45, handle, 18, 9),
+    ];
+};
+
+/** A desk top over a drawer pedestal at its right end, with two drawer pulls. */
+const pedestalDesk = (top: Rect): Shapes => {
+    const pedestal = Math.min(420, top.width * 0.35);
+    const edge = top.x + top.width - pedestal;
+    const pull = Math.min(120, pedestal * 0.3);
+    return [
+        ...box(top, 10),
+        ...line(`M ${edge} ${top.y + 30} V ${top.y + top.depth}`),
+        ...[0.3, 0.7].flatMap((at) =>
+            rect(edge + pedestal * at - pull / 2, top.y + top.depth - 45, pull, 16, 8),
+        ),
+    ];
+};
+
+/** One outline for a corner desk's run and the leg below either of its ends. */
+const cornerDeskTop = (run: Rect, leg: Rect): Shapes => {
+    const runRight = run.x + run.width;
+    const runBottom = run.y + run.depth;
+    const legBottom = leg.y + leg.depth;
+    const near = (a: number, b: number) => Math.abs(a - b) < 1;
+    if (!near(leg.y, runBottom)) return [...box(run, 10), ...box(leg, 10)];
+    const points = near(leg.x + leg.width, runRight)
+        ? [
+              [run.x, run.y],
+              [runRight, run.y],
+              [runRight, legBottom],
+              [leg.x, legBottom],
+              [leg.x, runBottom],
+              [run.x, runBottom],
+          ]
+        : near(leg.x, run.x)
+          ? [
+                [run.x, run.y],
+                [runRight, run.y],
+                [runRight, runBottom],
+                [leg.x + leg.width, runBottom],
+                [leg.x + leg.width, legBottom],
+                [run.x, legBottom],
+            ]
+          : null;
+    if (!points) return [...box(run, 10), ...box(leg, 10)];
+    return [<polygon points={points.map((point) => point.join(",")).join(" ")} />];
+};
+
+/** A cot: frame, mattress, and the bars along both long sides. */
+const babyCot = (b: Rect): Shapes => {
+    const rail = Math.min(45, Math.min(b.width, b.depth) * 0.08);
+    const horizontal = b.width >= b.depth;
+    const long = horizontal ? b.width : b.depth;
+    const bars = Math.max(2, Math.floor((long - 2 * rail) / 90));
+    const step = (long - 2 * rail) / bars;
+    return [
+        ...box(b, 30),
+        ...box(inset(b, rail), 20),
+        ...Array.from({ length: bars - 1 }, (_, i) => {
+            const at = rail + step * (i + 1);
+            return horizontal
+                ? line(
+                      `M ${b.x + at} ${b.y} V ${b.y + rail} M ${b.x + at} ${b.y + b.depth - rail} V ${b.y + b.depth}`,
+                  )
+                : line(
+                      `M ${b.x} ${b.y + at} H ${b.x + rail} M ${b.x + b.width - rail} ${b.y + at} H ${b.x + b.width}`,
+                  );
+        }).flat(),
     ];
 };
 
@@ -240,8 +338,10 @@ const symbolShapes = (
     width: number,
     depth: number,
 ): Shapes => {
-    const b = rects[0];
     const whole: Rect = { x: 0, y: 0, width, depth };
+    // A piece drawn by id before the catalogue lists it may come without rectangles.
+    const b = rects[0] ?? whole;
+    const outline = () => (rects.length ? rects.flatMap((r) => box(r, 20)) : box(whole, 20));
     switch (definitionId) {
         case "single-bed":
         case "child-bed":
@@ -255,6 +355,10 @@ const symbolShapes = (
             return sofa(b, 2, { left: true, right: true });
         case "sofa-three":
             return sofa(b, 3, { left: true, right: true });
+        case "sofa-four":
+            return sofa(b, 4, { left: true, right: true });
+        case "baby-cot":
+            return babyCot(b);
         case "armchair":
             return sofa(b, 1, { left: true, right: true });
         case "sofa-four-left": {
@@ -355,6 +459,29 @@ const symbolShapes = (
             ];
         case "desk":
             return [...box(rects[0], 10), ...(rects[1] ? chair(rects[1], "bottom") : [])];
+        case "desk-pedestal":
+            return [...pedestalDesk(rects[0]), ...(rects[1] ? chair(rects[1], "bottom") : [])];
+        case "desk-corner-narrow":
+        case "desk-corner-1200":
+        case "desk-corner-1600":
+        case "desk-corner-1600-1400":
+        case "desk-corner-1800": {
+            // The chair is the set's last rectangle; it sits in the corner facing the run.
+            return rects.length < 3
+                ? outline()
+                : [...cornerDeskTop(rects[0], rects[1]), ...chair(rects[2], "bottom")];
+        }
+        case "walk-in-u":
+        case "walk-in-l":
+        case "walk-in-rows":
+        case "walk-in-wardrobes":
+            // Every run is a wardrobe whose doors open onto the passage inside.
+            return rects.flatMap((r) => facing(r, frontOf(r, width, depth), wardrobe));
+        case "walk-in-dressers":
+            return [
+                ...wardrobe(rects[0]),
+                ...rects.slice(1).flatMap((r) => facing(r, frontOf(r, width, depth), cabinet)),
+            ];
         case "dressing-table":
             // The mirror stands along the wall.
             return [...box(b, 10), ...rect(b.x + b.width * 0.15, b.y + 30, b.width * 0.7, 40, 20)];
@@ -464,7 +591,7 @@ const symbolShapes = (
         case "litter-box":
             return [...box(b, 30), ...box(inset(b, 50), 60)];
         default:
-            return rects.length ? rects.flatMap((r) => box(r, 20)) : box(whole, 20);
+            return outline();
     }
 };
 
@@ -473,13 +600,16 @@ export default function FurnitureSymbol({
     rects,
     width,
     depth,
+    variant = "plan",
 }: {
     definitionId: string;
     rects: Rect[];
     width: number;
     depth: number;
+    /** "drawing" keeps to lines even where a designer image exists, for the PDF sheets. */
+    variant?: "plan" | "drawing";
 }) {
-    const image = getFurniturePlanImage(definitionId, width, depth);
+    const image = variant === "plan" ? getFurniturePlanImage(definitionId, width, depth) : null;
     if (image) {
         // The picture's body fills the piece; doors or a seat may reach past it.
         const scaleX = width / image.body.width;

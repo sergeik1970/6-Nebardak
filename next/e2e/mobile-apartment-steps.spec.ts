@@ -53,7 +53,10 @@ test("a phone repeats doors and frames a furnished apartment on each step", asyn
         await expect(
             page
                 .getByRole("navigation", { name: "Шаги чертежа" })
-                .getByRole("button", { name, exact: true }),
+                .getByRole("button", {
+                    name: name === "Мебель" ? "Мебель вручную" : name,
+                    exact: true,
+                }),
         ).toHaveAttribute("aria-current", "step");
     };
     await wall(3000, 2000, 12500, 2000);
@@ -170,7 +173,7 @@ test("a phone repeats doors and frames a furnished apartment on each step", asyn
     };
     await tapPlan(5200, 3600);
     const sofas = sheet.getByRole("region", { name: "Диваны", exact: true });
-    await expect(sofas.locator("[data-add-furniture]")).toHaveCount(4);
+    await expect(sofas.locator("[data-add-furniture]")).toHaveCount(5);
     await expect(sofas.locator("[data-add-furniture='sofa-two']")).toBeInViewport({ ratio: 1 });
     await expect(hint).toBeHidden();
     await page.screenshot({ path: testInfo.outputPath("living.png"), scale: "css" });

@@ -1,4 +1,3 @@
-import Image from "next/image";
 import Link from "next/link";
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../../../contexts/AuthContext";
@@ -6,6 +5,7 @@ import EmailVerificationBanner from "../EmailVerificationBanner";
 import { authUiMode } from "@/shared/config/runtime";
 import { useAuthModal } from "../../../contexts/AuthModalContext";
 import BetaBadge from "../BetaBadge";
+import { BRAND_NAME, BrandLogo } from "../BrandLogo";
 import styles from "./index.module.scss";
 
 const focusableSelector = [
@@ -137,6 +137,11 @@ const Navigation: React.FC = () => {
             <Link className={styles["nav-link"]} href="/test">
                 Тест
             </Link>
+            {user?.role === "admin" && (
+                <Link className={styles["nav-link"]} href="/admin/statistics">
+                    Статистика
+                </Link>
+            )}
             {user?.role === "admin" ? (
                 <Link
                     aria-label="Открыть администрирование расстановок"
@@ -162,20 +167,14 @@ const Navigation: React.FC = () => {
                 </a>
                 <div className={styles["nav-container"]}>
                     <div className={styles.brand}>
+                        {/* The visible name opens the label, so voice users can say what they see. */}
                         <Link
-                            aria-label="StyleFinder — перейти на главную"
+                            aria-label={`${BRAND_NAME} — перейти на главную`}
                             className={styles["nav-logo"]}
                             href="/"
                         >
-                            <Image
-                                alt=""
-                                className={styles["logo-image"]}
-                                height={50}
-                                priority
-                                src="/images/Home/logo.fd48b8dd1023.svg"
-                                unoptimized
-                                width={50}
-                            />
+                            <BrandLogo className={styles["logo-mark"]} layout="symbol" />
+                            <span className={styles["logo-name"]}>{BRAND_NAME}</span>
                         </Link>
                         <BetaBadge />
                     </div>
@@ -251,7 +250,8 @@ const Navigation: React.FC = () => {
                                 href="/"
                                 onClick={closeMenu}
                             >
-                                StyleFinder
+                                <BrandLogo className={styles["mobile-menu-mark"]} layout="symbol" />
+                                {BRAND_NAME}
                             </Link>
                             <button
                                 aria-label="Закрыть меню"

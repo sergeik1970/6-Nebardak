@@ -1,12 +1,13 @@
 import Image from "next/image";
 import Link from "next/link";
 import React from "react";
+import { BRAND_NAME, BrandLogo } from "@/shared/components/BrandLogo";
 import { Big, Lettering, Line } from "../../Lettering";
 import { landingImages } from "../../landing-images";
 import LandingNav from "../LandingNav";
 import styles from "./index.module.scss";
 
-const { bunny, logo } = landingImages;
+const { bunny } = landingImages;
 
 /** First screen: the bunny on marble, four promises, the test and the logo. */
 const Hero: React.FC = () => (
@@ -27,16 +28,9 @@ const Hero: React.FC = () => (
 
             <LandingNav className={styles.nav} />
 
+            {/* The drawing is named by its title; the hidden words finish the heading. */}
             <h1 className={styles.logo} id="hero-title">
-                <Image
-                    alt="StyleFinder"
-                    className={styles.logoImage}
-                    height={logo.height}
-                    priority
-                    sizes="(min-width: 1180px) 70vw, 92vw"
-                    src={logo.src}
-                    width={logo.width}
-                />
+                <BrandLogo className={styles.logoImage} layout="horizontal" title={BRAND_NAME} />
                 <span className={styles.visuallyHidden}>
                     {" "}
                     — дизайн-проект комнаты: стиль интерьера и планировка мебели
@@ -47,15 +41,19 @@ const Hero: React.FC = () => (
                 <li className={`${styles.claim} ${styles.repair}`}>
                     <Lettering text="Косметический ремонт">
                         <Line>
-                            <Big scale={2.69}>К</Big>осметический
+                            <Big className={styles.initial} scale={2.7}>
+                                К
+                            </Big>
+                            осметический
                         </Line>
-                        <Line className={styles.indent}>ремонт</Line>
+                        <Line>ремонт</Line>
                     </Lettering>
                 </li>
                 <li className={`${styles.claim} ${styles.fast}`}>
                     <Lettering text="Реально: дизайн-проект за 15 минут">
                         <Line>
-                            <Big>Р</Big>еально
+                            <Big className={styles.initial}>Р</Big>
+                            <span className={styles.caps}>еально</span>
                         </Line>
                         <Line>Дизайн-проект</Line>
                         <Line>За 15 минут</Line>
@@ -72,21 +70,23 @@ const Hero: React.FC = () => (
                 <li className={`${styles.claim} ${styles.style}`}>
                     <Lettering text="Оригинальный подбор стиля интерьера">
                         <Line>
-                            <Big>О</Big>ригинальный
+                            <Big className={styles.initial}>О</Big>
+                            <span className={styles.caps}>ригинальный</span>
                         </Line>
-                        <Line className={styles.indent}>подбор стиля</Line>
-                        <Line className={styles.indent}>интерьера</Line>
+                        <Line>подбор стиля</Line>
+                        <Line>интерьера</Line>
                     </Lettering>
                 </li>
                 <li className={`${styles.claim} ${styles.layout}`}>
                     <Lettering text="Логичная планировка мебели">
                         <Line>
-                            <Big>Л</Big>огичная
+                            <Big className={styles.initial}>Л</Big>
+                            <span className={styles.caps}>огичная</span>
                         </Line>
                         <Line className={styles.planning}>
-                            п<Big>Л</Big>анировка
+                            п<Big className={styles.initial}>Л</Big>анировка
                         </Line>
-                        <Line>мебели</Line>
+                        <Line className={styles.lastLine}>мебели</Line>
                     </Lettering>
                 </li>
             </ul>

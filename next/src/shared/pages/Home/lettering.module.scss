@@ -19,3 +19,11 @@
     line-height: 0.8;
     text-transform: uppercase;
 }
+
+// On the slides every line keeps the comp's own pitch: a tall initial must not
+// push its line down, so it takes no height in the line box at all.
+@include desktop {
+    .big {
+        line-height: 0;
+    }
+}
