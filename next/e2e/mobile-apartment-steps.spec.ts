@@ -7,6 +7,10 @@ test("a phone repeats doors and frames a furnished apartment on each step", asyn
     test.skip(!isMobile, "Touch workflow");
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto("/planner", { waitUntil: "networkidle" });
+    const consent = page.getByRole("region", { name: "Согласие на веб-аналитику" });
+    await page.addLocatorHandler(consent, () =>
+        consent.getByRole("button", { name: "Отказаться", exact: true }).tap(),
+    );
     const board = page.locator("[data-draw-room-board]");
     const outline = page.locator("[data-draw-room-preview] > polygon").first();
     const point = (x: number, y: number) =>
