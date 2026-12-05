@@ -11,7 +11,7 @@ import {
     isHingedDoor,
 } from "./geometry";
 import { getDrawRoomWallFaceContours } from "./draw-room-wall-graph";
-import { dwgFurnitureArt } from "./dwg-furniture-symbols";
+import { dwgFurnitureArt, dwgFurnitureDimensions } from "./dwg-furniture-symbols";
 import type { PlanSpecification, PlanSpecificationItem } from "./plan-export";
 import { getRoomBoundarySegments, getRoomSegment, getRoomVertices } from "./room-geometry";
 import { getDrawRoomRegions, type DrawRoomRegion, type RegionClearEdge } from "./room-regions";
@@ -91,6 +91,8 @@ const THIN = 0.18;
 const MAIN = 0.5;
 /** Furniture is seen from above, not cut: a touch heavier than a dimension line. */
 const FURNITURE_LINE = 0.2;
+/** A piece's own dimensions: lighter ticks than the room's, the same 2.5 mm figures. */
+const FURNITURE_DIM_TICK = 1.5;
 const RED = "#d0342c";
 /** A radiator is a red rectangle, outlined a little heavier than thin so it reads at 1:100. */
 const RADIATOR_LINE = 0.25;
@@ -125,11 +127,8 @@ const ROOM_DIMENSION_INSET = 10;
 const ROOM_DIMENSION_STEP = 4;
 /** Room left around a plan for its two tiers of dimensions. */
 const DIMENSION_MARGIN = DIMENSION_GAP + DIMENSION_TIER + 6;
-/** Number tags: a circle for a room, a square for a piece, so the two are never confused. */
+/** A room's number sits in a circle. */
 const ROOM_TAG_RADIUS = 5;
-const FURNITURE_TAG = 6;
-/** How far a tag that does not fit inside its piece stands off it, nearest first. */
-const TAG_STANDOFFS = [2, 6];
 /** The explication sits above the title block, this far in from the frame and up from the stamp. */
 const EXPLICATION_INSET = 5;
 const EXPLICATION_GAP = 3;
@@ -1492,26 +1491,6 @@ const PLAN_LEGEND: LegendItem[] = [
     },
 ];
 
-const FURNITURE_LEGEND: LegendItem[] = [
-    ...PLAN_LEGEND,
-    {
-        label: "Позиция по спецификации мебели",
-        swatch: (x, y) => {
-            const centre = { x: x + SWATCH_WIDTH / 2, y: y + SWATCH_HEIGHT / 2 };
-            return (
-                box(
-                    centre.x - 2.6,
-                    centre.y - 2.6,
-                    5.2,
-                    5.2,
-                    `fill="#fff" stroke="${INK}" stroke-width="${THIN}"`,
-                ) +
-                text(centre.x, baselineFor(centre.y, SMALL), "1", { size: SMALL, anchor: "middle" })
-            );
-        },
-    },
-];
-
 /** The legend, in the band left of the title block; it fits a portrait sheet's 87 mm too. */
 const drawLegend = (width: number, height: number, items: LegendItem[], ink: Lettering) => {
     const frame = frameFor(width, height);
@@ -1838,7 +1817,7 @@ const furnitureGroupKey = (item: PlanSpecificationItem) =>
         item.roomName,
     ].join("|");
 
-/** Same piece, size and room: one line of the schedule and one number on the plan. */
+/** Same piece, size and room: one line of the schedule. */
 const groupFurniture = (items: PlanSpecificationItem[]) => {
     const groups = new Map<
         string,
@@ -1887,139 +1866,124 @@ const drawFurniturePiece = (
               .join("");
 };
 
-// Square, so a piece's number is not read as a room's round one.
-const furnitureTag = (area: PaperBox, number: number) =>
-    box(
-        area.left,
-        area.top,
-        area.right - area.left,
-        area.bottom - area.top,
-        `fill="#fff" stroke="${INK}" stroke-width="${THIN}"`,
-    ) +
-    text(
-        (area.left + area.right) / 2,
-        baselineFor((area.top + area.bottom) / 2, TEXT),
-        String(number),
-        {
-            anchor: "middle",
-        },
-    );
-
-const DIRECTIONS: Point[] = [
-    { x: 0, y: 1 },
-    { x: 0, y: -1 },
-    { x: 1, y: 0 },
-    { x: -1, y: 0 },
-    { x: 1, y: 1 },
-    { x: -1, y: 1 },
-    { x: 1, y: -1 },
-    { x: -1, y: -1 },
-];
-
 /**
- * Each group's number in a square tag with 3.5 mm figures. A piece too small
- * on paper for its tag gets it just outside, on the side facing into the room
- * where nothing else stands, tied back to the piece by a thin leader.
+ * A piece's dimensions as the designer drew them in the DWG library: the
+ * extension lines, the line with its ticks and the figure, turned and
+ * mirrored with the piece, the figure always upright. A dimension that would
+ * fall outside the rooms (in the wall the piece stands against) is folded
+ * back into the piece across the same edge.
  */
-const drawFurnitureTags = (
-    groups: { item: PlanSpecificationItem; number: number }[],
+const drawFurnitureDimensions = (
+    item: PlanSpecificationItem,
     view: PlanView,
-    regions: DrawRoomRegion[],
-    taken: PaperBox[],
-    ink: Lettering,
+    clear: PaperBox[],
 ) => {
-    const clear = regions.flatMap((region) =>
-        region.clearRects.map((rect) => paperOfBounds(rect, view)),
-    );
-    const bodies = groups.flatMap(({ item }) =>
-        item.bodyRects.map((rect) => paperOfRect(rect, view)),
-    );
-    const placed = [...taken];
-    const tags = groups.map(({ item, number }) => {
-        const largest = [...item.bodyRects].sort(
-            (first, second) => second.width * second.depth - first.width * first.depth,
-        )[0] ?? { x: item.x, y: item.y, width: item.width, depth: item.depth };
-        const anchor = paperOfRect(largest, view);
-        const width = Math.max(FURNITURE_TAG, estimateTextWidth(String(number), TEXT, ink) + 2);
-        const inside =
-            anchor.right - anchor.left >= width + 1.5 &&
-            anchor.bottom - anchor.top >= FURNITURE_TAG + 1.5;
-        return { number, anchor, width, inside };
-    });
-    const parts: string[] = [];
-    // Inside the piece: its middle, else further along its length if a label is in the way.
-    const outside = tags.filter((tag) => {
-        if (!tag.inside) return true;
-        const { anchor } = tag;
-        const centre = centreOf(anchor);
-        const lengthwise = anchor.right - anchor.left >= anchor.bottom - anchor.top;
-        const room = lengthwise
-            ? anchor.right - anchor.left - tag.width - 1.5
-            : anchor.bottom - anchor.top - FURNITURE_TAG - 1.5;
-        const area = [0, -0.25, 0.25, -0.5, 0.5]
-            .map((share) =>
-                around(
-                    {
-                        x: centre.x + (lengthwise ? share * room : 0),
-                        y: centre.y + (lengthwise ? 0 : share * room),
-                    },
-                    tag.width / 2,
-                    FURNITURE_TAG / 2,
-                ),
-            )
-            .find((candidate) => !placed.some((other) => overlaps(other, candidate)));
-        if (!area) return true;
-        placed.push(area);
-        parts.push(furnitureTag(area, tag.number));
-        return false;
-    });
-    outside.forEach((tag) => {
-        const centre = centreOf(tag.anchor);
-        const home = regions.find((region) =>
-            within(
-                around(centre, 0),
-                region.clearRects.map((rect) => paperOfBounds(rect, view)),
-            ),
-        );
-        const target = home ? view.at(regionCentre(home)) : centre;
-        const toward = (direction: Point) =>
-            (direction.x * (target.x - centre.x) + direction.y * (target.y - centre.y)) /
-            Math.hypot(direction.x, direction.y);
-        const order = [...DIRECTIONS].sort((first, second) => toward(second) - toward(first));
-        const halfWidth = (tag.anchor.right - tag.anchor.left) / 2;
-        const halfDepth = (tag.anchor.bottom - tag.anchor.top) / 2;
-        let best: { area: PaperBox; clashes: number } | null = null;
-        search: for (const standoff of TAG_STANDOFFS) {
-            for (const direction of order) {
-                const area = around(
-                    {
-                        x: centre.x + direction.x * (halfWidth + standoff + tag.width / 2),
-                        y: centre.y + direction.y * (halfDepth + standoff + FURNITURE_TAG / 2),
-                    },
-                    tag.width / 2,
-                    FURNITURE_TAG / 2,
-                );
-                const clashes =
-                    (within(area, clear) ? 0 : 10) +
-                    bodies.filter((body) => overlaps(body, area)).length +
-                    placed.filter((other) => overlaps(other, area)).length;
-                if (!best || clashes < best.clashes) best = { area, clashes };
-                if (!clashes) break search;
-            }
-        }
-        if (!best) return;
-        placed.push(best.area);
-        const end = {
-            x: Math.min(Math.max(centre.x, best.area.left), best.area.right),
-            y: Math.min(Math.max(centre.y, best.area.top), best.area.bottom),
+    const turned = item.rotation === 90 || item.rotation === 270;
+    const ownWidth = turned ? item.depth : item.width;
+    const ownDepth = turned ? item.width : item.depth;
+    const dims = dwgFurnitureDimensions(item.definitionId, ownWidth, ownDepth);
+    if (!dims.length) return "";
+    const corner = view.at(item);
+    const centre = {
+        x: corner.x + view.size(item.width) / 2,
+        y: corner.y + view.size(item.depth) / 2,
+    };
+    const angle = (item.rotation * Math.PI) / 180;
+    const cos = Math.round(Math.cos(angle));
+    const sin = Math.round(Math.sin(angle));
+    const toPaper = (point: Point): Point => {
+        const x = (item.mirrored ? ownWidth - point.x : point.x) - ownWidth / 2;
+        const y = point.y - ownDepth / 2;
+        return {
+            x: centre.x + view.size(x * cos - y * sin),
+            y: centre.y + view.size(x * sin + y * cos),
         };
-        parts.push(
-            line(centre, end) +
-                `<circle cx="${n(centre.x)}" cy="${n(centre.y)}" r="0.45" fill="${INK}"/>` +
-                furnitureTag(best.area, tag.number),
+    };
+    const inRooms = (point: Point) =>
+        clear.some(
+            (area) =>
+                point.x >= area.left &&
+                point.x <= area.right &&
+                point.y >= area.top &&
+                point.y <= area.bottom,
         );
-    });
-    return parts.join("");
+    const half = FURNITURE_DIM_TICK / 2;
+    const tick = (point: Point) =>
+        line(
+            { x: point.x - half, y: point.y + half },
+            { x: point.x + half, y: point.y - half },
+            MAIN,
+        );
+    const parts = dims
+        .map(({ origins, line: ends, value }) => {
+            const horizontal = Math.abs(ends[1].y - ends[0].y) < Math.abs(ends[1].x - ends[0].x);
+            let lineEnds = ends;
+            const middle = toPaper({
+                x: (ends[0].x + ends[1].x) / 2,
+                y: (ends[0].y + ends[1].y) / 2,
+            });
+            const folded = !inRooms(middle);
+            if (folded) {
+                // Across the edge it stands off, inside the piece: as far in as it
+                // stood out, and at least far enough for its figure.
+                const least = (SMALL + 2 * DIM_TEXT_GAP + 0.5) * view.scale;
+                const fold = (coordinate: number, extent: number) =>
+                    coordinate < 0
+                        ? Math.min(Math.max(-coordinate, least), extent / 2)
+                        : coordinate > extent
+                          ? Math.max(extent - Math.max(coordinate - extent, least), extent / 2)
+                          : coordinate;
+                lineEnds = ends.map((point) =>
+                    horizontal
+                        ? { x: point.x, y: fold(point.y, ownDepth) }
+                        : { x: fold(point.x, ownWidth), y: point.y },
+                ) as [Point, Point];
+            }
+            const [a, b] = lineEnds.map(toPaper);
+            const [oa, ob] = origins.map(toPaper);
+            const paperHorizontal = Math.abs(b.y - a.y) < Math.abs(b.x - a.x);
+            const extension = (origin: Point, end: Point) => {
+                const dx = end.x - origin.x;
+                const dy = end.y - origin.y;
+                const length = Math.hypot(dx, dy);
+                if (length < 0.05) return "";
+                const ux = dx / length;
+                const uy = dy / length;
+                return line(
+                    {
+                        x: origin.x + ux * Math.min(DIM_EXTENSION_OFFSET, length / 2),
+                        y: origin.y + uy * Math.min(DIM_EXTENSION_OFFSET, length / 2),
+                    },
+                    {
+                        x: end.x + ux * DIM_EXTENSION_OVERSHOOT,
+                        y: end.y + uy * DIM_EXTENSION_OVERSHOOT,
+                    },
+                );
+            };
+            const figure = String(value);
+            const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+            // The figure stands above or left of its line, as in the DWG; a folded
+            // dimension's figure stands on the piece's side, away from the wall.
+            const towardsPiece = paperHorizontal ? centre.y > mid.y : centre.x > mid.x;
+            const far = folded && towardsPiece ? DIM_TEXT_GAP + SMALL : -DIM_TEXT_GAP;
+            const label = paperHorizontal
+                ? text(mid.x, mid.y + far, figure, {
+                      size: SMALL,
+                      anchor: "middle",
+                      halo: true,
+                  })
+                : text(mid.x + far, mid.y, figure, {
+                      size: SMALL,
+                      anchor: "middle",
+                      rotate: -90,
+                      halo: true,
+                  });
+            return [line(a, b), tick(a), tick(b), extension(oa, a), extension(ob, b), label].join(
+                "",
+            );
+        })
+        .join("");
+    return `<g data-furniture-dims="${item.instanceId}">${parts}</g>`;
 };
 
 const furnitureSheet = (
@@ -2032,7 +1996,6 @@ const furnitureSheet = (
 ) => {
     const { room, items } = specification;
     const view = toView(room, layout);
-    const groups = groupFurniture(items);
     const bodies = items.flatMap((item) => item.bodyRects.map((rect) => paperOfRect(rect, view)));
     const tags = openingTags(room, view, ink);
     const fixed: DimensionObstacles = {
@@ -2052,16 +2015,9 @@ const furnitureSheet = (
         above: [...fixed.above, ...roomTags.map((tag) => tag.area)],
     });
     const dimensions = regions.flatMap((region) => placeRoomDimensions(region, view, ink, blocked));
-    // A piece's number is drawn last, so it keeps off every figure drawn before it.
-    const taken = [
-        ...roomTags.map((tag) => tag.area),
-        ...tags.map((tag) => tag.area),
-        ...dimensions.map((dimension) => roomDimensionAreas(dimension, ink).label),
-    ];
-    const numbered = items.map((item) => ({
-        item,
-        number: groups.get(furnitureGroupKey(item))?.number ?? 0,
-    }));
+    const clear = regions.flatMap((region) =>
+        region.clearRects.map((rect) => paperOfBounds(rect, view)),
+    );
     return wrapSheet(
         "План мебели",
         layout.width,
@@ -2076,10 +2032,10 @@ const furnitureSheet = (
             ),
             drawExteriorDimensions(room, view, ink),
             drawRoomDimensions(dimensions, ink),
+            ...items.map((item) => drawFurnitureDimensions(item, view, clear)),
             ...tags.map((tag) => tag.svg),
             ...regions.map((region, index) => drawRoomTag(region, index + 1, roomTags[index])),
-            drawFurnitureTags(numbered, view, regions, taken, ink),
-            drawPlanNotes(layout, explication, FURNITURE_LEGEND, ink),
+            drawPlanNotes(layout, explication, PLAN_LEGEND, ink),
         ].join(""),
         ink,
         layout.scale,

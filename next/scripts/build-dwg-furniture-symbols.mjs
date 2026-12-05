@@ -133,10 +133,11 @@ const entityRuns = (e) => {
         case "LWPOLYLINE": {
             const v = e.vertices;
             if (!v?.length) return [];
-            const closed = (e.flag & 1) === 1;
+            // DWG keeps "closed" in bit 512 (0x200); DXF in bit 1.
+            const closed = (e.flag & 1) === 1 || (e.flag & 512) === 512;
             const segs = [];
             for (let i = 1; i < v.length; i++) segs.push(bulgeSeg(v[i - 1], v[i], v[i - 1].bulge));
-            if (closed && v.length > 2)
+            if (closed && v.length > 1)
                 segs.push(bulgeSeg(v[v.length - 1], v[0], v[v.length - 1].bulge));
             return [{ start: pt(v[0]), segs, closed }];
         }
@@ -148,6 +149,32 @@ const entityRuns = (e) => {
             return [polyRun(ellipsePoints(e))];
         case "SPLINE":
             return [polyRun(splinePoints(e))];
+        case "INSERT": {
+            // A block placed in the drawing (the chair seats' buttons): its own
+            // entities, scaled, turned and moved to where it stands.
+            const block = blockEntities.get(e.name) ?? [];
+            const sx = e.xScale || 1;
+            const sy = e.yScale || sx;
+            const r = e.rotation || 0;
+            const at = (p) => {
+                const x = p.x * sx;
+                const y = p.y * sy;
+                return {
+                    x: e.insertionPoint.x + x * Math.cos(r) - y * Math.sin(r),
+                    y: e.insertionPoint.y + x * Math.sin(r) + y * Math.cos(r),
+                };
+            };
+            const moveRun = (run) => ({
+                ...run,
+                start: at(run.start),
+                segs: run.segs.map((seg) => ({
+                    ...seg,
+                    to: at(seg.to),
+                    ...(seg.r ? { r: seg.r * Math.abs(sx), c: at(seg.c) } : {}),
+                })),
+            });
+            return block.flatMap((inner) => entityRuns(inner).map(moveRun));
+        }
         default:
             return [];
     }
@@ -201,6 +228,9 @@ const inside = (b, r) =>
 /* Source ------------------------------------------------------------------ */
 
 const db = JSON.parse(await readFile(path.join(sourceDir, "db.json"), "utf8"));
+const blockEntities = new Map(
+    (db.tables?.BLOCK_RECORD?.entries ?? []).map((block) => [block.name, block.entities ?? []]),
+);
 const owner = db.entities.find((e) => e.layer === LAYER).ownerBlockRecordSoftId;
 const modelSpace = db.entities.filter(
     (e) => e.layer === LAYER && e.ownerBlockRecordSoftId === owner,
@@ -229,6 +259,10 @@ const dimensions = modelSpace
         return {
             handle: e.handle,
             measurement: e.measurement,
+            // The figure the designer shows: a text override ("2700" over 2703 drawn) wins.
+            value: Number(
+                (e.text || "<>").replace("<>", String(Math.round(e.measurement))).replace(/D/g, ""),
+            ),
             horizontal,
             from: horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y),
             to: horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y),
@@ -236,6 +270,14 @@ const dimensions = modelSpace
             b: pt(b),
             line: pt(e.definitionPoint),
             text: pt(e.textPoint),
+            // The dimension line's direction: along a→b for an aligned one.
+            direction:
+                e.subclassMarker === "AcDbAlignedDimension"
+                    ? (() => {
+                          const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+                          return { x: (b.x - a.x) / length, y: (b.y - a.y) / length };
+                      })()
+                    : { x: Math.cos(angle), y: Math.sin(angle) },
         };
     });
 
@@ -370,6 +412,9 @@ if (DEBUG && process.argv.includes("--list")) {
 // `turn`: clockwise quarter turns that bring the wall side to the top.
 // `frame`: "dims" reads the body off the piece's dimensions (doors and stools
 // stand outside it), "bounds" (default) takes the drawn extent.
+// `add`: lines [x0, y0, x1, y1, ...] in DWG coordinates, for strokes the
+// designer left unfinished; `addSym` the same in the symbol's own frame (wall
+// side at the top, mm from its corner), for a feature copied from a sibling.
 // `dropOutline`: leaves out a closed outline around the whole piece (the
 // dashed envelope of a dining group).
 const sym = (definitionId, width, depth, select, options = {}) => ({
@@ -379,6 +424,25 @@ const sym = (definitionId, width, depth, select, options = {}) => ({
     ...select,
     ...options,
 });
+
+// A 600-deep hanging row's right end as the U wardrobe draws it: the rail to
+// the side panel and the last group's right slanted hanger. The L, wardrobes
+// and rows variants stop the rail 300 short and leave that hanger out.
+const HANGING_END = (dy) => [
+    [1693.9, 300 + dy, 2000, 300 + dy],
+    [
+        1872.7,
+        28.6 + dy,
+        1902.5,
+        37.1 + dy,
+        1747.1,
+        571.4 + dy,
+        1717.3,
+        562.9 + dy,
+        1872.7,
+        28.6 + dy,
+    ],
+];
 
 const PIECES = [
     // Storage. The wardrobes are drawn wall side up, doors swinging below.
@@ -391,18 +455,49 @@ const PIECES = [
     sym("wardrobe-corner", 890, 890, { region: [-14890, 11270, -13935, 12180] }, { frame: "dims" }),
     sym("dresser", 600, 400, { at: [-10600, 8600] }, { frame: "dims" }),
     sym("dresser", 900, 400, { at: [-8000, 8600] }, { frame: "dims" }),
-    sym("bookcase", 800, 300, { at: [-8600, 4700] }),
+    // Two book tops left open along the back line.
+    sym(
+        "bookcase",
+        800,
+        300,
+        { at: [-8600, 4700] },
+        {
+            add: [
+                [-8769.6, 4822.3, -8749.6, 4822.3],
+                [-8509.6, 4822.3, -8489.6, 4822.3],
+            ],
+        },
+    ),
     sym("walk-in-u", 2000, 1500, { at: [-13900, 6700] }),
-    sym("walk-in-l", 2000, 1500, { at: [-10900, 6700] }),
-    sym("walk-in-wardrobes", 2000, 1800, { at: [-8000, 6500] }),
+    sym("walk-in-l", 2000, 1500, { at: [-10900, 6700] }, { addSym: HANGING_END(0) }),
+    sym("walk-in-wardrobes", 2000, 1800, { at: [-8000, 6500] }, { addSym: HANGING_END(0) }),
     sym("walk-in-dressers", 2000, 1800, { at: [-13900, 4000] }),
-    sym("walk-in-rows", 2000, 2000, { at: [-10900, 3900] }),
+    sym(
+        "walk-in-rows",
+        2000,
+        2000,
+        { at: [-10900, 3900] },
+        { addSym: [...HANGING_END(0), ...HANGING_END(1400)] },
+    ),
     sym("bedside-table", 400, 350, { region: [7880, 2890, 8295, 3272] }, { frame: "dims" }),
 
     // Beds: drawn headboard to the left.
     sym("single-bed", 900, 2000, { at: [11200, 10200] }, { turn: 1 }),
     sym("single-bed", 1000, 1800, { at: [11100, 11600] }, { turn: 1 }),
-    sym("single-bed", 1400, 2000, { at: [11200, 8800] }, { turn: 1 }),
+    // The blanket's two fold lines stop short of the mattress edge.
+    sym(
+        "single-bed",
+        1400,
+        2000,
+        { at: [11200, 8800] },
+        {
+            turn: 1,
+            add: [
+                [10694.6, 8322.8, 10694.6, 8171.6],
+                [10856.1, 8319.1, 10856.1, 8171.6],
+            ],
+        },
+    ),
     sym("double-bed", 1600, 2000, { at: [11200, 6900] }, { turn: 1 }),
     sym("double-bed", 1800, 2000, { at: [11200, 4600] }, { turn: 1 }),
     sym("cradle", 650, 800, { region: [7950, 6310, 8610, 7125] }),
@@ -447,15 +542,72 @@ const PIECES = [
 
     // Living room. Sofas are drawn back up.
     sym("sofa-two", 1600, 950, { at: [6100, -3400] }),
-    sym("sofa-two", 1800, 1000, { at: [6200, -5100] }),
-    sym("sofa-two", 2000, 1000, { at: [8800, -5100] }),
-    sym("sofa-three", 2200, 950, { at: [6400, -13200] }),
+    // The right arm's inner line stops at the arm cushion; the left one runs to
+    // the front edge. Both run to it, as on the 1600.
+    sym(
+        "sofa-two",
+        1800,
+        1000,
+        { at: [6200, -5100] },
+        { add: [[7056.2, -5557.2, 7056.2, -5630.7]] },
+    ),
+    sym(
+        "sofa-two",
+        2000,
+        1000,
+        { at: [8800, -5100] },
+        { add: [[9756.9, -5556.3, 9756.9, -5630.6]] },
+    ),
+    // The DWG leaves the outer seats' front edges open on this one; drawn as
+    // on its siblings, from each arm to the middle seat's foot.
+    sym(
+        "sofa-three",
+        2200,
+        950,
+        { at: [6400, -13200] },
+        {
+            add: [
+                [5408, -13690, 5964, -13690],
+                [6765, -13690, 7360.3, -13691.4],
+                // Small breaks: the left back seam, the right arm's line, the
+                // middle back cushion's top meeting its neighbours.
+                [6017.1, -12928.8, 6017.1, -12983.7],
+                [7416.0, -12983.7, 7418.1, -12943.5],
+                [6100.1, -12793.2, 6081.0, -12793.2],
+                [6627.9, -12793.5, 6654.4, -12793.5],
+            ],
+        },
+    ),
     sym("sofa-three", 2500, 1200, { at: [6500, -6900] }),
     sym("sofa-three", 2700, 1200, { at: [10300, -6900] }),
-    sym("sofa-four-left", 2200, 1500, { at: [6400, -11500] }),
+    sym(
+        "sofa-four-left",
+        2200,
+        1500,
+        { at: [6400, -11500] },
+        // A break in the middle seat's front line, and the right arm's line.
+        {
+            add: [
+                [6094.8, -11691.6, 6113.4, -11691.2],
+                [7464.9, -10985.0, 7466.9, -10944.8],
+            ],
+        },
+    ),
     // Folded only: the unfolded berth is the catalogue's front zone.
-    sym("sofa-bed", 1400, 1000, { region: [5300, -9295, 6720, -8280] }),
-    sym("sofa-bed", 2000, 1000, { region: [7100, -9295, 9115, -8280] }),
+    sym(
+        "sofa-bed",
+        1400,
+        1000,
+        { region: [5300, -9295, 6720, -8280] },
+        { add: [[6672.2, -9211.8, 6672.2, -9285.3]] },
+    ),
+    sym(
+        "sofa-bed",
+        2000,
+        1000,
+        { region: [7100, -9295, 9115, -8280] },
+        { add: [[9048.1, -9211.8, 9048.1, -9285.3]] },
+    ),
     sym("armchair", 800, 790, { at: [10600, -5000] }),
     sym("armchair", 1000, 950, { at: [11900, -5100] }, { exclude: [[11840, -4745, 11856, -4730]] }),
     sym("coffee-table", 500, 500, { at: [12044, -9908] }),
@@ -466,11 +618,12 @@ const PIECES = [
     sym("dining-chair", 450, 500, { region: [25740, 11580, 26210, 12095] }, { frame: "dims" }),
 
     // Media: the console's own outline; the screen drawn on it is the TV.
-    sym("tv", 750, 100, { region: [10255, -11845, 10975, -11685] }),
+    sym("tv", 750, 100, { region: [10255, -11845, 10975, -11685] }, { noAddedDims: true }),
+    // The DWG leaves every console's back edge open between its corner arcs.
     ...[
-        [925, 10140, 11090],
-        [1165, 11810, 13000],
-    ].map(([width, x0, x1]) =>
+        [925, 10140, 11090, [10202.3, -11628.6, 11027.2, -11628.0]],
+        [1165, 11810, 13000, [11871.4, -11624.8, 12936.4, -11628.0]],
+    ].map(([width, x0, x1, back]) =>
         sym(
             "tv-console",
             width,
@@ -478,15 +631,16 @@ const PIECES = [
             { region: [x0, -12040, x1, -11620] },
             {
                 exclude: [[x0 + 100, -11845, x1 - 100, -11685]],
+                add: [back],
             },
         ),
     ),
     ...[
-        [1325, 5374, 6699],
-        [1435, 7268, 8703],
-        [1655, 9210, 10865],
-        [1875, 11408, 13283],
-    ].map(([width, x0, x1]) =>
+        [1325, 5374, 6699, [5423.9, -14575.7, 6648.9, -14579.0]],
+        [1435, 7268, 8703, [7318.1, -14566.5, 8653.1, -14569.7]],
+        [1655, 9210, 10865, [9259.9, -14566.5, 10814.8, -14569.7]],
+        [1875, 11408, 13283, [11458.0, -14568.6, 13232.9, -14566.9]],
+    ].map(([width, x0, x1, back]) =>
         sym(
             "tv-console",
             width,
@@ -494,6 +648,7 @@ const PIECES = [
             { region: [x0 - 10, -14990, x1 + 10, -14560] },
             {
                 exclude: [[x0 + 60, -14800, x1 - 60, -14620]],
+                add: [back],
             },
         ),
     ),
@@ -568,6 +723,13 @@ const dimensionFrame = (area) => {
 
 const round = (value) => Math.round(value);
 
+/** A polyline [x0, y0, x1, y1, ...] as a run; a closed one repeats its first point last. */
+const lineRun = (line, toDwg) => {
+    const points = [];
+    for (let i = 0; i + 1 < line.length; i += 2) points.push(toDwg(line[i], line[i + 1]));
+    return polyRun(points);
+};
+
 const buildPiece = (piece) => {
     let runs;
     let area;
@@ -591,6 +753,7 @@ const buildPiece = (piece) => {
         const out = piece.exclude.map((r) => rect(r));
         runs = runs.flatMap((run) => filterRuns([run], (p) => !out.some((r) => contains(r, p))));
     }
+    for (const line of piece.add ?? []) runs.push(lineRun(line, (x, y) => ({ x, y })));
     if (!runs.length) throw new Error(`${piece.definitionId} ${piece.width}: nothing selected`);
     const drawn = boundsOf(runs.flatMap(runPoints));
     let frame = piece.dropOutline ? area : drawn;
@@ -603,6 +766,9 @@ const buildPiece = (piece) => {
             maxY: dims.y ? dims.y.to : drawn.maxY,
         };
     }
+    // Lines given in the symbol's own frame (wall side up, mm from its corner).
+    for (const line of piece.addSym ?? [])
+        runs.push(lineRun(line, (x, y) => ({ x: frame.minX + x, y: frame.maxY - y })));
     // DWG y runs up, a sheet's down: flip, then turn the wall side to the top.
     const W = frame.maxX - frame.minX;
     const H = frame.maxY - frame.minY;
@@ -624,13 +790,50 @@ const buildPiece = (piece) => {
     const width = turn % 2 ? H : W;
     const depth = turn % 2 ? W : H;
     const d = pathData(runs, map);
+    // The piece's own dimensions, as the designer drew them: both extension
+    // origins inside the piece's area. Each is [a, b, a', b', value]: the
+    // extension origins and the dimension line's ends, in the symbol frame.
+    const dimArea = rect([area.minX, area.minY, area.maxX, area.maxY], 60);
+    const dims = dimensions
+        .filter((dim) => contains(dimArea, dim.a) && contains(dimArea, dim.b))
+        .filter((dim) => !(piece.dropDims ?? []).includes(Math.round(dim.measurement)))
+        .map((dim) => {
+            const u = dim.direction;
+            const onLine = (p) => {
+                const t = (p.x - dim.line.x) * u.x + (p.y - dim.line.y) * u.y;
+                return { x: dim.line.x + u.x * t, y: dim.line.y + u.y * t };
+            };
+            const points = [dim.a, dim.b, onLine(dim.a), onLine(dim.b)].map(map);
+            return [...points.flatMap((p) => [round(p.x), round(p.y)]), dim.value];
+        })
+        // A dimension whose ends coincide measures nothing on paper.
+        .filter((dim) => dim[4] !== dim[6] || dim[5] !== dim[7]);
+    // A side the designer left undimensioned gets its overall size, outside the
+    // piece: the width in front of it, the depth on its left. A square or round
+    // piece dimensioned once needs no second figure.
+    const across = (dim) => Math.abs(dim[6] - dim[4]) >= Math.abs(dim[7] - dim[5]);
+    const W0 = round(turn % 2 ? H : W);
+    const D0 = round(turn % 2 ? W : H);
+    const square = Math.abs(W0 - D0) <= 15;
+    if (!piece.noAddedDims && !(square && dims.length)) {
+        const OFF = 250;
+        if (!dims.some(across)) dims.push([0, D0, W0, D0, 0, D0 + OFF, W0, D0 + OFF, piece.width]);
+        if (!dims.some((dim) => !across(dim)))
+            dims.push([0, 0, 0, D0, -OFF, 0, -OFF, D0, piece.depth]);
+    }
     const mismatch = Math.max(Math.abs(width / piece.width - 1), Math.abs(depth / piece.depth - 1));
     return {
         definitionId: piece.definitionId,
         size: { width: piece.width, depth: piece.depth },
         frame: { width: round(width), depth: round(depth) },
         d,
+        dims,
         mismatch,
+        area,
+        frameBox: frame,
+        turn,
+        runs,
+        map,
     };
 };
 
@@ -671,10 +874,131 @@ await writeFile(
     outputPath,
     // One symbol a line: compact, and a rebuild diffs piece by piece.
     `{\n"source": "Мебель набор.dwg, layer «10. меб Итог»; scripts/build-dwg-furniture-symbols.mjs",\n"symbols": [\n${symbols
-        .map(({ definitionId, size, frame, d }) => JSON.stringify({ definitionId, size, frame, d }))
+        .map(({ definitionId, size, frame, d, dims }) =>
+            JSON.stringify({ definitionId, size, frame, d, dims }),
+        )
         .join(",\n")}\n]\n}\n`,
 );
-console.log(`${symbols.length} symbols, ${(JSON.stringify(symbols).length / 1024).toFixed(0)} KB`);
+console.log(
+    `${symbols.length} symbols, ${(JSON.stringify(symbols.map(({ d, dims }) => ({ d, dims }))).length / 1024).toFixed(0)} KB`,
+);
+
+/* Debug: loose line ends of chosen pieces, in DWG and symbol coordinates -- */
+
+// node scripts/build-dwg-furniture-symbols.mjs --ends sofa-two:1800 bookcase
+if (process.argv.includes("--ends")) {
+    const wanted = process.argv
+        .slice(process.argv.indexOf("--ends") + 1)
+        .filter((a) => !a.startsWith("--"));
+    const distToSeg = (p, a, b) => {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const l = dx * dx + dy * dy;
+        const t = l ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l)) : 0;
+        return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+    };
+    for (const s of symbols) {
+        const key = s.definitionId + ":" + s.size.width;
+        if (!wanted.some((w) => w === s.definitionId || w === key)) continue;
+        const polys = s.runs.map((run) => runPoints(run));
+        const loose = [];
+        polys.forEach((pts, i) => {
+            if (s.runs[i].closed || pts.length < 2) return;
+            const last = pts.length - 1;
+            if (Math.hypot(pts[0].x - pts[last].x, pts[0].y - pts[last].y) < 1.5) return;
+            for (const e of [0, last]) {
+                const end = pts[e];
+                const touches = polys.some((other, j) =>
+                    other.some((q, k) => {
+                        if (k === 0) return false;
+                        // its own run: skip the segments that start or end at this end
+                        if (j === i && (k === e || k - 1 === e || (e === last && k === last)))
+                            return false;
+                        return distToSeg(end, other[k - 1], q) < 1.5;
+                    }),
+                );
+                if (touches) continue;
+                // Carry the end on, straight, to the first line it meets.
+                const prev = pts[e === 0 ? 1 : last - 1];
+                const len = Math.hypot(end.x - prev.x, end.y - prev.y) || 1;
+                const dir = { x: (end.x - prev.x) / len, y: (end.y - prev.y) / len };
+                let hit = null;
+                polys.forEach((other) =>
+                    other.forEach((q, k) => {
+                        if (!k) return;
+                        const a = other[k - 1];
+                        const ex = q.x - a.x;
+                        const ey = q.y - a.y;
+                        const den = dir.x * ey - dir.y * ex;
+                        if (Math.abs(den) < 1e-9) return;
+                        const t = ((a.x - end.x) * ey - (a.y - end.y) * ex) / den;
+                        const u = ((a.x - end.x) * dir.y - (a.y - end.y) * dir.x) / den;
+                        if (t > 1.5 && t < 400 && u >= -0.001 && u <= 1.001 && (!hit || t < hit.t))
+                            hit = { t, x: end.x + dir.x * t, y: end.y + dir.y * t };
+                    }),
+                );
+                const m = s.map(end);
+                const to = hit
+                    ? " -> dwg(" +
+                      hit.x.toFixed(1) +
+                      ", " +
+                      hit.y.toFixed(1) +
+                      ") +" +
+                      hit.t.toFixed(0) +
+                      "mm"
+                    : " -> nothing within 400";
+                loose.push(
+                    "  dwg(" +
+                        end.x.toFixed(1) +
+                        ", " +
+                        end.y.toFixed(1) +
+                        ")  sym(" +
+                        m.x.toFixed(0) +
+                        ", " +
+                        m.y.toFixed(0) +
+                        ")  run " +
+                        i +
+                        to,
+                );
+            }
+        });
+        console.log(
+            key +
+                " frame " +
+                JSON.stringify(s.frameBox) +
+                " turn " +
+                s.turn +
+                ": " +
+                loose.length +
+                " loose ends",
+        );
+        if (loose.length) console.log(loose.join("\n"));
+    }
+}
+
+// node scripts/build-dwg-furniture-symbols.mjs --runs bookcase:800 x0 y0 x1 y1  (symbol mm)
+if (process.argv.includes("--runs")) {
+    const at = process.argv.indexOf("--runs");
+    const [key, ...box] = process.argv.slice(at + 1, at + 6);
+    const [x0, y0, x1, y1] = box.map(Number);
+    const s = symbols.find((x) => x.definitionId + ":" + x.size.width === key);
+    s.runs.forEach((run, i) => {
+        const pts = runPoints(run);
+        const m = pts.map(s.map);
+        if (!m.some((q) => q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1)) return;
+        const fmt = (q) => q.x.toFixed(1) + "," + q.y.toFixed(1);
+        console.log(
+            "run " +
+                i +
+                (run.closed ? " closed" : "") +
+                (run.segs.some((g) => g.r) ? " arc" : "") +
+                "  sym " +
+                m.map(fmt).join(" ") +
+                "\n       dwg " +
+                pts.map(fmt).join(" "),
+        );
+    });
+}
 
 /* Debug: a contact sheet of every symbol ------------------------------------ */
 
@@ -694,4 +1018,51 @@ if (DEBUG) {
         path.join(sourceDir, "symbols.svg"),
         `<svg xmlns="http://www.w3.org/2000/svg" width="${COLS * CELL}" height="${rows * CELL}" viewBox="0 0 ${COLS * CELL} ${rows * CELL}"><rect width="100%" height="100%" fill="#fff"/>${cells.join("")}</svg>`,
     );
+}
+
+/* Debug: each piece beside its source, for checking one by one ------------- */
+
+if (process.argv.includes("--compare")) {
+    const { mkdir } = await import("node:fs/promises");
+    const dir = path.join(sourceDir, "compare");
+    await mkdir(dir, { recursive: true });
+    // all.svg from render.cjs: the whole layer, dimensions included, y up inside scale(1,-1).
+    const all = await readFile(path.join(sourceDir, "all.svg"), "utf8");
+    const body = all.slice(all.indexOf("<g "), all.lastIndexOf("</svg>"));
+    const index = [];
+    for (const [i, sym] of symbols.entries()) {
+        const a = sym.area;
+        const pad = 350;
+        const vb = `${a.minX - pad} ${-a.maxY - pad} ${a.maxX - a.minX + 2 * pad} ${a.maxY - a.minY + 2 * pad}`;
+        const W = sym.frame.width;
+        const H = sym.frame.depth;
+        const dims = sym.dims
+            .map(([ax, ay, bx, by, lax, lay, lbx, lby, v]) => {
+                const mx = (lax + lbx) / 2;
+                const my = (lay + lby) / 2;
+                return `<path d="M${ax} ${ay}L${lax} ${lay}M${bx} ${by}L${lbx} ${lby}M${lax} ${lay}L${lbx} ${lby}" stroke="#c00" stroke-width="6"/><text x="${mx}" y="${my - 20}" font-size="90" fill="#c00" text-anchor="middle">${v}</text>`;
+            })
+            .join("");
+        const pad2 = 350;
+        const right = `<svg x="620" y="40" width="560" height="560" viewBox="${-pad2} ${-pad2} ${W + 2 * pad2} ${H + 2 * pad2}"><rect x="0" y="0" width="${W}" height="${H}" fill="#f4f8ff" stroke="#9bd" stroke-width="4" stroke-dasharray="20"/><path d="${sym.d}" fill="none" stroke="#000" stroke-width="10"/>${dims}</svg>`;
+        const left = `<svg x="20" y="40" width="560" height="560" viewBox="${vb}">${body}</svg>`;
+        const name = `${String(i).padStart(2, "0")}-${sym.definitionId}-${sym.size.width}x${sym.size.depth}`;
+        await writeFile(
+            path.join(dir, name + ".svg"),
+            `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620"><rect width="1200" height="620" fill="#fff"/><text x="20" y="26" font-size="18" font-family="sans-serif">${name}: DWG source (left, red text = labels/dims as drawn) | built symbol, wall side at top (right, red = extracted dims)</text>${left}${right}</svg>`,
+        );
+        index.push(name);
+        if (process.argv.includes("--overlay")) {
+            const fb = sym.frameBox;
+            const p = 120;
+            const vb2 = `${fb.minX - p} ${-fb.maxY - p} ${fb.maxX - fb.minX + 2 * p} ${fb.maxY - fb.minY + 2 * p}`;
+            const k = 1100 / (fb.maxX - fb.minX + 2 * p);
+            const h = Math.round((fb.maxY - fb.minY + 2 * p) * k);
+            await writeFile(
+                path.join(dir, name + "-overlay.svg"),
+                `<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="${h}" viewBox="${vb2}"><rect x="${fb.minX - p}" y="${-fb.maxY - p}" width="100%" height="100%" fill="#fff"/>${body.replace('stroke="#000" stroke-width="12"', 'stroke="#f33" stroke-width="16"')}<g transform="${sym.turn === 1 ? `matrix(0 -1 1 0 ${fb.minX} ${fb.maxY - fb.minY - fb.maxY})` : `translate(${fb.minX} ${-fb.maxY})`}"><path d="${sym.d}" fill="none" stroke="#000" stroke-width="5"/></g></svg>`,
+            );
+        }
+    }
+    await writeFile(path.join(dir, "index.json"), JSON.stringify(index));
 }

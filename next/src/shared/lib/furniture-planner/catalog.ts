@@ -224,7 +224,8 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
         removalPriority: 90,
         assetKey: "single-bed",
         visualKind: "fabric",
-        sizes: [size(900, 2000), size(1000, 1800), size(1200, 2000), size(1400, 2000)],
+        // Only the sizes the designer's DWG library draws (dwg-furniture-symbols.json).
+        sizes: [size(900, 2000), size(1000, 1800), size(1400, 2000)],
         source: designerSource(),
     },
     {
@@ -253,7 +254,7 @@ export const FURNITURE_CATALOG: FurnitureDefinition[] = [
         removalPriority: 95,
         assetKey: "double-bed",
         visualKind: "fabric",
-        sizes: [size(1400, 2000), size(1600, 2000), size(1800, 2000)],
+        sizes: [size(1600, 2000), size(1800, 2000)],
         source: designerSource(),
     },
     {
@@ -700,10 +701,11 @@ export const ADDITIONAL_FURNITURE_CATALOG: FurnitureDefinition[] = [
         category: "living" as const,
     },
     {
+        // The DWG library's shortest bed: no 800 × 1600 is drawn there.
         id: "child-bed",
         label: "Детская кровать",
-        width: 800,
-        depth: 1600,
+        width: 1000,
+        depth: 1800,
         category: "children" as const,
     },
     {
@@ -742,11 +744,11 @@ export const ADDITIONAL_FURNITURE_CATALOG: FurnitureDefinition[] = [
         // The test's «диван на 4+ человек», straight, for rooms where a corner one does not fit.
         id: "sofa-four",
         label: "Диван на четверых",
-        width: 2800,
-        depth: 1000,
+        // The DWG library's longest straight sofa, the one it draws for four.
+        width: 2700,
+        depth: 1200,
         category: "living" as const,
-        sizes: [size(2800, 1000), size(3000, 1050)],
-        zones: sofaAccessZones(2800, 1000),
+        zones: sofaAccessZones(2700, 1200),
         removalPriority: 74,
         visualKind: "fabric" as const,
     },

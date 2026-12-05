@@ -129,19 +129,19 @@
   },
   "timing": {
     "strict": {
-      "medianMs": 420.67,
-      "p95Ms": 2099.25,
-      "maximumMs": 8347.76
+      "medianMs": 324.74,
+      "p95Ms": 1694.1,
+      "maximumMs": 8252.45
     },
     "planner": {
-      "medianMs": 438.67,
-      "p95Ms": 2678.61,
-      "maximumMs": 10112.68
+      "medianMs": 324.74,
+      "p95Ms": 1976.7,
+      "maximumMs": 8355.45
     },
     "selection": {
-      "medianMs": 870.28,
-      "p95Ms": 3913.92,
-      "maximumMs": 14016.23
+      "medianMs": 654.36,
+      "p95Ms": 3016.46,
+      "maximumMs": 14109.43
     }
   },
   "cases": [
