@@ -2,7 +2,6 @@ import {
     DRESSER_WINDOW_EXCLUSION_MM,
     PROVISIONAL_CURTAIN_BUFFER_MM,
     getFurniture,
-    getViewingDistanceRange,
     isSchematicFurnitureSource,
     relationTargetsDefinition,
 } from "./catalog";
@@ -12,7 +11,12 @@ import {
     GRID_SIZE,
     MIN_CONNECTED_PASSAGE_WIDTH,
     analyzeConnectedAccess,
+    expandRect,
     getBounds,
+    getWorldAlternativeClearanceRects,
+    placementTouchesAllowedWall,
+    rectInsideRoom,
+    rectsIntersect,
     getDoorObstacle,
     getFixedFurnitureBodies,
     getPartitionObstacleRects,
@@ -40,6 +44,23 @@ import {
     standPlacementUnderTv,
     tvPlacementOverStand,
 } from "./geometry";
+import {
+    NARROW_PASSAGE_MM,
+    breaksDesignerRules,
+    breaksDesignerRulesWith,
+    designerRelations,
+    getFurnitureFamily,
+    getPlacementRule,
+    isBedDefinition,
+    isCoffeeTableDefinition,
+    isDeskDefinition,
+    isSofaDefinition,
+    recommendedTvWidth,
+    resolvePlacement,
+    seededShuffle,
+    seededUnit,
+    tvViewingDistanceRange,
+} from "./placement-rules";
 import {
     NOTICEABLE_VARIANT_TOLERANCE_MM,
     areLayoutsNoticeablyDifferent,
@@ -188,8 +209,8 @@ const orderInstances = (
         if (dependencyDifference !== 0) return dependencyDifference;
 
         const wallDifference =
-            Number(secondDefinition.placement.requiredWallContact) -
-            Number(firstDefinition.placement.requiredWallContact);
+            Number(resolvePlacement(secondDefinition).requiredWallContact) -
+            Number(resolvePlacement(firstDefinition).requiredWallContact);
 
         if (wallDifference !== 0) return wallDifference;
 
@@ -432,7 +453,7 @@ const candidateForBoundarySegment = (
 
 export const isPlacementNearPreferredWindow = (placement: Placement, room: Room): boolean => {
     const definition = getFurniture(placement.definitionId);
-    if (definition.placement.windowPolicy !== "preferred") return false;
+    if (resolvePlacement(definition).windowPolicy !== "preferred") return false;
 
     const geometry = getRotatedGeometry(definition, placement.rotation, placement);
     const wall = wallForBack(placement.rotation);
@@ -464,18 +485,48 @@ export const isPlacementNearPreferredWindow = (placement: Placement, room: Room)
 const windowPreferenceScore = (placement: Placement, room: Room): number =>
     isPlacementNearPreferredWindow(placement, room) ? -10_000 : 0;
 
+/**
+ * The (rotation, edge) pairs a wall piece is tried in. A shake turns the order
+ * so pieces go to other walls, the back (long side) to the wall still first.
+ */
+const wallContactOrder = (
+    definition: FurnitureDefinition,
+    instanceId: string,
+    preferences: LayoutPreferences,
+): [Rotation, FurnitureDefinition["placement"]["allowedWallContactEdges"][number]][] => {
+    const pairs = canonicalRotations(definition).flatMap((rotation) =>
+        definition.placement.allowedWallContactEdges.map(
+            (edge) => [rotation, edge] as [Rotation, typeof edge],
+        ),
+    );
+    if (preferences.shakeSeed === undefined) return pairs;
+    const seed = preferences.shakeSeed;
+    // Back edges keep their lead; only the walls they go to change.
+    const shuffled = seededShuffle(
+        pairs,
+        seed,
+        ([rotation, edge]) => `${instanceId}:${rotation}:${edge}`,
+    );
+    return [
+        ...shuffled.filter(([, edge]) => edge === "back"),
+        ...shuffled.filter(([, edge]) => edge !== "back"),
+    ];
+};
+
 function* wallCandidates(
     instance: FurnitureInstance,
     room: Room,
     placements: Placement[],
     profileId: LayoutVariantProfileId,
+    preferences: LayoutPreferences = {},
 ): Generator<Placement> {
     const definition = getFurniture(instance.definitionId);
+    const order = wallContactOrder(definition, instance.instanceId, preferences);
 
     if (canonicalRoomGeometry(room).kind === "orthogonal") {
-        for (const rotation of canonicalRotations(definition)) {
+        for (const [rotation, edge] of order) {
             const geometry = getRotatedGeometry(definition, rotation, instance);
-            for (const edge of definition.placement.allowedWallContactEdges) {
+            {
                 const wall = wallForBodyEdge(rotation, edge);
                 for (const segment of getRoomBoundarySegments(room).filter(
                     (candidate) => candidate.wall === wall,
@@ -506,9 +557,9 @@ function* wallCandidates(
     // inside each small axis list may be sorted eagerly; no Cartesian product
     // is materialized.
     for (const tier of ["critical", "grid"] as const) {
-        for (const rotation of canonicalRotations(definition)) {
+        for (const [rotation, edge] of order) {
             const geometry = getRotatedGeometry(definition, rotation, instance);
-            for (const edge of definition.placement.allowedWallContactEdges) {
+            {
                 const wall = wallForBodyEdge(rotation, edge);
                 const axis = wall === "top" || wall === "bottom" ? "x" : "y";
                 const coordinates = coordinateSets(room, geometry, placements, axis, "edge");
@@ -535,7 +586,7 @@ function* centerCandidates(
     profileId: LayoutVariantProfileId,
 ): Generator<Placement> {
     const definition = getFurniture(instance.definitionId);
-    if (!definition.placement.centerAllowed) return;
+    if (!resolvePlacement(definition).centerAllowed) return;
 
     const order = profileId === "open-center" || profileId === "perimeter" ? "edge" : "center";
     const tiers = [
@@ -680,7 +731,7 @@ const livingTargetCandidatesForTv = (
     const tvSize = tvInstance ? instanceSize(tvInstance) : {};
     const candidates: Placement[] = [];
 
-    const viewingDistance = getViewingDistanceRange(television, "living", tvSize.width);
+    const viewingDistance = tvViewingDistanceRange("living", tvSize.width);
     const viewingDistances = [
         viewingDistance.minimum,
         Math.round((viewingDistance.minimum + viewingDistance.maximum) / 2),
@@ -746,18 +797,122 @@ const livingTargetCandidatesForTv = (
     return candidates;
 };
 
+/** Both sizes of a placement, or neither. */
+const pickSize = (placement: Placement): Pick<Placement, "width" | "depth"> =>
+    placement.width !== undefined && placement.depth !== undefined
+        ? { width: placement.width, depth: placement.depth }
+        : {};
+
+/** The screen's width as the set asks for it, mm. */
+const requestedTvWidth = (instance: Pick<Placement, "definitionId" | "width">): number =>
+    instance.width ?? catalogueWidth(instance.definitionId);
+
+const catalogueWidth = (definitionId: string): number =>
+    Math.max(...getFurniture(definitionId).body.rects.map((rect) => rect.x + rect.width));
+
+/** Gap from a TV's screen to the target it faces, or null when it does not face it. */
+const tvGap = (tv: Placement, target: Placement): number | null => {
+    if (tv.rotation !== oppositeRotation(target.rotation)) return null;
+    const screen = getBounds(getWorldBodyRects(tv));
+    const seat = getBounds(getWorldBodyRects(target));
+    switch (tv.rotation) {
+        case 90:
+            return screen.x - (seat.x + seat.width);
+        case 180:
+            return screen.y - (seat.y + seat.depth);
+        case 270:
+            return seat.x - (screen.x + screen.width);
+        default:
+            return seat.y - (screen.y + screen.depth);
+    }
+};
+
+/**
+ * The designer's rule 5: a screen no wider than its distance allows. A TV too
+ * wide for where it hangs is offered at the width the formula gives, centred
+ * where it was; it is never made wider than the set asked for.
+ */
+const fitTvWidth = (
+    candidate: Placement,
+    target: Placement,
+    targetCategory: "sleep" | "living",
+): Placement => {
+    const gap = tvGap(candidate, target);
+    if (gap === null || gap < 0) return candidate;
+    const width = requestedTvWidth(candidate);
+    const allowed = recommendedTvWidth(gap, targetCategory);
+    if (width <= allowed || tvViewingDistanceRange(targetCategory, width).minimum <= gap) {
+        return candidate;
+    }
+    const depth =
+        candidate.depth ??
+        Math.max(...getFurniture(candidate.definitionId).body.rects.map((r) => r.y + r.depth));
+    const before = getBounds(getWorldBodyRects(candidate));
+    const resized = { ...candidate, width: allowed, depth };
+    const after = getBounds(getWorldBodyRects(resized));
+    const horizontal = candidate.rotation === 0 || candidate.rotation === 180;
+    return horizontal
+        ? { ...resized, x: Math.round(before.x + (before.width - after.width) / 2) }
+        : { ...resized, y: Math.round(before.y + (before.depth - after.depth) / 2) };
+};
+
+/**
+ * A TV on its stand standing free, facing the target (rule 2): centred on the
+ * target at the nearest distances its width allows.
+ */
+const freeStandingTvPositions = (
+    instance: FurnitureInstance,
+    target: Placement,
+    targetCategory: "sleep" | "living",
+): Placement[] => {
+    const definition = getFurniture(instance.definitionId);
+    const rotation = oppositeRotation(target.rotation);
+    if (!definition.rotations.includes(rotation)) return [];
+    const { width, depth } = getRotatedGeometry(definition, rotation, instance);
+    const seat = getBounds(getWorldBodyRects(target));
+    const range = tvViewingDistanceRange(targetCategory, requestedTvWidth(instance));
+    const centreX = seat.x + seat.width / 2 - width / 2;
+    const centreY = seat.y + seat.depth / 2 - depth / 2;
+    return [range.minimum, range.minimum + 300, range.minimum + 600]
+        .filter((gap) => gap <= range.maximum)
+        .map((gap) => {
+            const position = (() => {
+                switch (rotation) {
+                    case 90:
+                        return { x: seat.x + seat.width + gap, y: centreY };
+                    case 180:
+                        return { x: centreX, y: seat.y + seat.depth + gap };
+                    case 270:
+                        return { x: seat.x - gap - width, y: centreY };
+                    default:
+                        return { x: centreX, y: seat.y - gap - depth };
+                }
+            })();
+            return {
+                instanceId: instance.instanceId,
+                definitionId: instance.definitionId,
+                ...instanceSize(instance),
+                x: Math.round(position.x),
+                y: Math.round(position.y),
+                rotation,
+            };
+        });
+};
+
 const tvCandidates = (
     instance: FurnitureInstance,
     room: Room,
     placements: Placement[],
     targetCategory: "sleep" | "living",
+    /** A stand is in the set: the TV may also stand free on it. */
+    standSelected = false,
 ): Placement[] => {
     const definition = getFurniture(instance.definitionId);
     const targets = placements.filter((placement) =>
         isTvTargetDefinition(getFurniture(placement.definitionId), targetCategory),
     );
 
-    return targets.flatMap((target) => {
+    const onWalls = targets.flatMap((target) => {
         const rotation = oppositeRotation(target.rotation);
         if (!definition.rotations.includes(rotation)) return [];
 
@@ -767,9 +922,24 @@ const tvCandidates = (
         const coordinates = coordinateSets(room, geometry, placements, axis, "center");
 
         return [...coordinates.critical, ...coordinates.grid]
-            .map((along) => candidateForWall(instance, room, rotation, wall, along))
+            .map((along) =>
+                fitTvWidth(
+                    candidateForWall(instance, room, rotation, wall, along),
+                    target,
+                    targetCategory,
+                ),
+            )
             .filter((candidate) => tvFacesTarget(candidate, target, targetCategory));
     });
+    // On a wall first: a TV standing free is the designer's second choice.
+    const free = standSelected
+        ? targets.flatMap((target) =>
+              freeStandingTvPositions(instance, target, targetCategory).filter((candidate) =>
+                  tvFacesTarget(candidate, target, targetCategory),
+              ),
+          )
+        : [];
+    return [...onWalls, ...free];
 };
 
 const profileCandidateScore = (
@@ -1058,7 +1228,8 @@ export const addArmchairs = (
             return (
                 validatePlacement(candidate, room, plan).valid &&
                 validateLayout(room, next, preferences).valid &&
-                !breaksSearchRules(next, { armchairsInSofaGroup: true })
+                !breaksSearchRules(next, { armchairsInSofaGroup: true }) &&
+                !breaksDesignerRulesWith(candidate, plan)
             );
         });
         if (!spot) return null;
@@ -1197,9 +1368,10 @@ export const getPreferredRelationCandidates = (
     rotationFilter?: readonly Rotation[],
 ): Iterable<Placement> | null => {
     const definition = getFurniture(instance.definitionId);
-    const relation = definition.relations.find(
-        (candidate) => !candidate.required && SUPPORTED_RELATIONS.has(candidate.kind),
-    );
+    const relation =
+        definition.relations.find(
+            (candidate) => !candidate.required && SUPPORTED_RELATIONS.has(candidate.kind),
+        ) ?? designerRelations(definition)[0];
     if (!relation) return null;
 
     const hasTarget = placements.some((placement) =>
@@ -1443,14 +1615,26 @@ const generateCandidates = (
         (placement) => getFurniture(placement.definitionId).category === "media",
     );
     if (definition.category === "media" && stand && targetCategory) {
-        const overStand = tvPlacementOverStand(instance, stand);
-        const facesTarget = placements.some(
-            (placement) =>
-                isTvTargetDefinition(getFurniture(placement.definitionId), targetCategory) &&
-                tvFacesTarget(overStand, placement, targetCategory),
+        const targets = placements.filter((placement) =>
+            isTvTargetDefinition(getFurniture(placement.definitionId), targetCategory),
         );
+        const overStand = tvPlacementOverStand(instance, stand);
+        // Too wide for the distance the stand leaves: the formula's width, still centred on it.
+        const fitted = targets
+            .map((target) =>
+                tvPlacementOverStand(
+                    {
+                        ...instance,
+                        ...pickSize(fitTvWidth(overStand, target, targetCategory)),
+                    },
+                    stand,
+                ),
+            )
+            .find((candidate) =>
+                targets.some((target) => tvFacesTarget(candidate, target, targetCategory)),
+            );
         return {
-            candidates: uniqueCandidates(facesTarget ? [overStand] : [], generationLimit, state),
+            candidates: uniqueCandidates(fitted ? [fitted] : [], generationLimit, state),
             state,
         };
     }
@@ -1476,10 +1660,24 @@ const generateCandidates = (
             state,
         };
     }
+    const standSelected = allInstances.some((candidate) => candidate.definitionId === TV_STAND_ID);
+    const tvInstance = allInstances.find(
+        (candidate) => getFurniture(candidate.definitionId).category === "media",
+    );
+    // A stand placed before its TV: at a wall as ever, or free under a TV facing the target.
+    const freeStandSpots =
+        instance.definitionId === TV_STAND_ID && tvInstance && targetCategory
+            ? placements
+                  .filter((placement) =>
+                      isTvTargetDefinition(getFurniture(placement.definitionId), targetCategory),
+                  )
+                  .flatMap((target) => freeStandingTvPositions(tvInstance, target, targetCategory))
+                  .map((tv) => standPlacementUnderTv(instance, tv))
+            : [];
 
     if (definition.category === "media") {
         const source = targetCategory
-            ? tvCandidates(instance, room, placements, targetCategory)
+            ? tvCandidates(instance, room, placements, targetCategory, standSelected)
             : [];
         return {
             candidates: uniqueCandidates(source, generationLimit, state),
@@ -1526,8 +1724,8 @@ const generateCandidates = (
         functionalBlocks,
     );
     const preferCenterFirst =
-        definition.placement.centerAllowed &&
-        definition.placement.windowPolicy !== "preferred" &&
+        resolvePlacement(definition).centerAllowed &&
+        resolvePlacement(definition).windowPolicy !== "preferred" &&
         profileId !== "fit-all" &&
         profileId !== "open-center" &&
         profileId !== "perimeter";
@@ -1537,13 +1735,15 @@ const generateCandidates = (
                   tvAwareCandidates,
                   supportCandidates,
                   centerCandidates(instance, room, placements, profileId),
-                  wallCandidates(instance, room, placements, profileId),
+                  wallCandidates(instance, room, placements, profileId, preferences),
+                  freeStandSpots,
               )
             : concatenateCandidates(
                   tvAwareCandidates,
                   supportCandidates,
-                  wallCandidates(instance, room, placements, profileId),
+                  wallCandidates(instance, room, placements, profileId, preferences),
                   centerCandidates(instance, room, placements, profileId),
+                  freeStandSpots,
               );
     const source = concatenateCandidates(
         preferredRelated ?? [],
@@ -1616,7 +1816,7 @@ const crossAxisCenterOffset = (placement: Placement, target: Placement): number 
 
 const coffeeTableFacesSofa = (table: Placement, sofa: Placement): boolean => {
     const definition = getFurniture(table.definitionId);
-    const relation = definition.relations.find(
+    const relation = [...definition.relations, ...designerRelations(definition)].find(
         (candidate) => candidate.kind === "front-gap" && candidate.targetCategory === "living",
     );
     if (!relation) return false;
@@ -1818,8 +2018,97 @@ const getRequiredFootprintArea = (placements: Placement[]): number => {
     return bounds.width * bounds.depth;
 };
 
+const touchesWall = (room: Room, placement: Placement, wall: Wall): boolean => {
+    const { width, depth } = getRotatedGeometry(
+        getFurniture(placement.definitionId),
+        placement.rotation,
+        placement,
+    );
+    return rectTouchesRoomBoundary({ x: placement.x, y: placement.y, width, depth }, room, wall);
+};
+
+const sideWalls = (rotation: Rotation): [Wall, Wall] =>
+    rotation === 0 || rotation === 180 ? ["left", "right"] : ["top", "bottom"];
+
+/**
+ * The designer's priorities, scored on every profile: a bed's head to a wall,
+ * a bed standing free with passages on both sides, the desk at the window and
+ * out of passages, wide pieces with their long side to the wall, a coffee
+ * table before the sofa, a cot by the parents' bed, a TV on a wall rather
+ * than free on its stand. Never validity: a plan breaking them still stands.
+ */
+export const scoreDesignerPriorities = (room: Room, placements: Placement[]): number => {
+    let score = 0;
+    const bodiesOf = (except: Placement) =>
+        placements
+            .filter((placement) => placement.instanceId !== except.instanceId)
+            .flatMap(getWorldBodyRects);
+    const doorApproach = room.doors.map((door) => expandRect(getDoorObstacle(door, room), 700));
+    const sofas = placements.filter((placement) => isSofaDefinition(placement.definitionId));
+    const doubleBeds = placements.filter((placement) => placement.definitionId === "double-bed");
+
+    for (const placement of placements) {
+        const family = getFurnitureFamily(placement.definitionId);
+        if (family === "bed") {
+            if (hasBackAtWall(room, placement)) score += 400_000;
+            const [left, right] = sideWalls(placement.rotation);
+            if (!touchesWall(room, placement, left) && !touchesWall(room, placement, right)) {
+                const others = bodiesOf(placement);
+                const sidesFree = getWorldAlternativeClearanceRects(placement).every(
+                    (zone) =>
+                        rectInsideRoom(zone, room) &&
+                        !others.some((body) => rectsIntersect(body, zone)),
+                );
+                score += sidesFree ? 200_000 : -300_000;
+            }
+        }
+        if (isDeskDefinition(placement.definitionId)) {
+            if (isPlacementNearPreferredWindow(placement, room)) score += 300_000;
+            const otherZones = placements
+                .filter((other) => other.instanceId !== placement.instanceId)
+                .flatMap(getWorldHardClearanceRects);
+            const inPassage = getWorldHardClearanceRects(placement).some((zone) =>
+                [...otherZones, ...doorApproach].some((other) => rectsIntersect(zone, other)),
+            );
+            if (inPassage) score -= 400_000;
+        }
+        // The wide side to the wall, as a wardrobe in the designer's photo stands.
+        const rule = getPlacementRule(placement.definitionId);
+        if (
+            rule.requiredWallContact === true &&
+            family !== "tv" &&
+            catalogueWidth(placement.definitionId) > 1.2 * catalogueDepth(placement.definitionId) &&
+            !touchesWall(room, placement, wallForBack(placement.rotation))
+        ) {
+            score -= 250_000;
+        }
+        if (
+            isCoffeeTableDefinition(placement.definitionId) &&
+            placement.definitionId !== "coffee-table" &&
+            sofas.some((sofa) => coffeeTableFacesSofa(placement, sofa))
+        ) {
+            score += 350_000;
+        }
+        if (family === "tv" && !placementTouchesAllowedWall(placement, room)) score -= 150_000;
+    }
+    const cots = placements.filter(
+        (placement) => getFurnitureFamily(placement.definitionId) === "cot",
+    );
+    return score + (doubleBeds.length ? supportProximityScore(cots, doubleBeds, 775) / 2 : 0);
+};
+
+const catalogueDepth = (definitionId: string): number =>
+    Math.max(...getFurniture(definitionId).body.rects.map((rect) => rect.y + rect.depth));
+
 /** Explicit deterministic objective used to compare every valid leaf visited. */
 export const scoreLayoutForProfile = (
+    room: Room,
+    placements: Placement[],
+    profileId: LayoutVariantProfileId,
+): number =>
+    profileObjective(room, placements, profileId) + scoreDesignerPriorities(room, placements);
+
+const profileObjective = (
     room: Room,
     placements: Placement[],
     profileId: LayoutVariantProfileId,
@@ -1827,7 +2116,7 @@ export const scoreLayoutForProfile = (
     const preferredWindowItems = placements.filter((placement) => {
         const definition = getFurniture(placement.definitionId);
         return (
-            definition.placement.windowPolicy === "preferred" &&
+            resolvePlacement(definition).windowPolicy === "preferred" &&
             windowPreferenceScore(placement, room) < 0
         );
     }).length;
@@ -1940,7 +2229,59 @@ interface InternalSolveOptions {
     armchairsInSofaGroup?: boolean;
 }
 
+/**
+ * Rule 4: a 700 mm passage, 600 only when space is short. With
+ * `allowNarrowPassage` the 700 mm search runs first; only when it finds no plan
+ * does a second search accept a 600 mm passage from the door, and says so.
+ */
 const solveRoomInternal = (
+    room: Room,
+    instances: FurnitureInstance[],
+    options: InternalSolveOptions,
+): LayoutResult => {
+    if (!options.preferences.allowNarrowPassage) return solveRoomOnce(room, instances, options);
+    const strict = solveRoomOnce(room, instances, {
+        ...options,
+        preferences: { ...options.preferences, allowNarrowPassage: false },
+    });
+    if (
+        strict.status === "success" ||
+        strict.reason === "invalid-room" ||
+        strict.reason === "invalid-request" ||
+        strict.reason === "access-unverified"
+    ) {
+        return strict;
+    }
+    const narrow = solveRoomOnce(room, instances, options);
+    const exploredNodes = strict.exploredNodes + narrow.exploredNodes;
+    if (narrow.status !== "success") return { ...strict, exploredNodes };
+    return {
+        ...narrow,
+        exploredNodes,
+        notes: [
+            `Места мало: проход от двери сужен до ${NARROW_PASSAGE_MM} мм вместо ${MIN_CONNECTED_PASSAGE_WIDTH} мм.`,
+            ...narrow.notes,
+        ],
+    };
+};
+
+/** How much a TV was made narrower than its set asked, as a score: full width wins. */
+const tvShrinkPenalty = (placements: Placement[], instances: FurnitureInstance[]): number =>
+    placements.reduce((penalty, placement) => {
+        if (getFurnitureFamily(placement.definitionId) !== "tv") return penalty;
+        const asked = instances.find((instance) => instance.instanceId === placement.instanceId);
+        const lost = (asked ? requestedTvWidth(asked) : 0) - requestedTvWidth(placement);
+        return penalty + Math.max(0, lost) * 1_000;
+    }, 0);
+
+/** «Встряхнуть»: which of several good plans wins depends on the seed, not on chance. */
+const SHAKE_SCORE_SPREAD = 600_000;
+const shakeJitter = (preferences: LayoutPreferences, layoutKey: string): number =>
+    preferences.shakeSeed === undefined
+        ? 0
+        : Math.round(seededUnit(preferences.shakeSeed, layoutKey) * SHAKE_SCORE_SPREAD);
+
+const solveRoomOnce = (
     room: Room,
     instances: FurnitureInstance[],
     options: InternalSolveOptions,
@@ -2140,8 +2481,11 @@ const solveRoomInternal = (
                 return;
             }
 
-            const candidateScore = scoreLayoutForProfile(room, placements, options.profileId);
             const tieKey = exactLayoutTieKey(placements);
+            const candidateScore =
+                scoreLayoutForProfile(room, placements, options.profileId) -
+                tvShrinkPenalty(placements, instances) +
+                shakeJitter(options.preferences, tieKey);
             if (
                 candidateScore > bestScore ||
                 (candidateScore === bestScore && (bestPlacements === null || tieKey < bestTieKey))
@@ -2190,6 +2534,9 @@ const solveRoomInternal = (
             exploredNodes += 1;
 
             if (!validatePlacement(candidate, room, placements).valid) continue;
+            // The designer's pair rules: nothing crowds a bed outside its head band,
+            // nothing stands in a wardrobe's or a dresser's reach.
+            if (breaksDesignerRulesWith(candidate, placements)) continue;
 
             search(index + 1, [...placements, candidate]);
         }
@@ -2232,11 +2579,16 @@ const solveRoomInternal = (
         }
 
         if (televisions.length > 0 && targetCategory) {
-            const viewingDistance = getViewingDistanceRange(
-                getFurniture(televisions[0].definitionId),
-                targetCategory,
-                televisions[0].width,
+            const placedTv = (bestPlacements as Placement[]).find(
+                (placement: Placement) => placement.instanceId === televisions[0].instanceId,
             );
+            const shownWidth = requestedTvWidth(placedTv ?? televisions[0]);
+            const viewingDistance = tvViewingDistanceRange(targetCategory, shownWidth);
+            if (placedTv && shownWidth < requestedTvWidth(televisions[0])) {
+                notes.push(
+                    `ТВ шириной ${shownWidth} мм вместо ${requestedTvWidth(televisions[0])} мм: по правилу дизайнера ширина экрана зависит от расстояния до ${targetCategory === "living" ? "дивана" : "кровати"}.`,
+                );
+            }
             notes.push(
                 targetCategory === "living"
                     ? `ТВ направлен на диван; допустимое расстояние — от ${viewingDistance.minimum} до ${viewingDistance.maximum} мм.`
@@ -2623,7 +2975,13 @@ const mainPiecePositions = (
         if (positions.has(signature)) continue;
         if (validatePlacement(candidate, room, []).valid) positions.set(signature, candidate);
     }
-    return Array.from(positions.values());
+    const found = Array.from(positions.values());
+    // «Встряхнуть»: the main piece's positions in an order of the seed's own.
+    return preferences.shakeSeed === undefined
+        ? found
+        : seededShuffle(found, preferences.shakeSeed, (position) =>
+              getLayoutStructureSignature(room, [position]),
+          );
 };
 
 /** A bed's head or a sofa's back against a wall reads as a plan, not as a leftover spot. */
@@ -2639,6 +2997,12 @@ const hasBackAtWall = (room: Room, position: Placement): boolean => {
         wallForBack(position.rotation),
     );
 };
+
+/** Without a shake every position ranks alike; with one, the seed orders them. */
+const shakeRank = (preferences: LayoutPreferences, room: Room, position: Placement): number =>
+    preferences.shakeSeed === undefined
+        ? 0
+        : seededUnit(preferences.shakeSeed, getLayoutStructureSignature(room, [position]));
 
 /**
  * A bed whose head keeps clear of a window's curtains still stands at that
@@ -2745,6 +3109,8 @@ const searchFromMainPiece = (
             (first, second) =>
                 Number(hasBackAtWall(room, second.position)) -
                     Number(hasBackAtWall(room, first.position)) ||
+                shakeRank(preferences, room, first.position) -
+                    shakeRank(preferences, room, second.position) ||
                 second.result.score - first.result.score,
         )
         .forEach(({ result, position }) => {
@@ -3046,7 +3412,8 @@ export const solveWithPreferredPlacementFallback = (
             const withCandidate = [...acceptedPlacements, candidate];
             if (
                 validateLayout(room, withCandidate, preferences).valid &&
-                !breaksSearchRules(withCandidate)
+                !breaksSearchRules(withCandidate) &&
+                !breaksDesignerRulesWith(candidate, acceptedPlacements)
             ) {
                 return candidate;
             }

@@ -1,4 +1,5 @@
 import type { BriefPriority, FurnishableRoomKind, SelectedPiece } from "./furniture-selection";
+import { wardrobeRoomSet } from "./furniture-selection";
 
 /**
  * One questionnaire for the whole apartment: the team's test (sleep and rest,
@@ -634,6 +635,10 @@ export const allocateApartmentBrief = (
                           ])
                         : [piece("wardrobe-medium")],
                 );
+                break;
+            case "wardrobe-room":
+                // Walls of wardrobes and a dresser: no bed, no sofa.
+                pieces.set(room.signature, wardrobeRoomSet(room.areaM2));
                 break;
             case "office":
                 pieces.set(room.signature, [

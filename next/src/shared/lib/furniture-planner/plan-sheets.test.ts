@@ -11,6 +11,7 @@ import {
     buildPlanSheets,
     getDoorHandedness,
 } from "./plan-sheets";
+import { getDwgFurnitureSymbol } from "./dwg-furniture-symbols";
 import { getDrawRoomRegions } from "./room-regions";
 import {
     FALLBACK_FACE,
@@ -313,6 +314,49 @@ describe("plan sheets as drawings", () => {
         const figures = (svg: string) =>
             Array.from(svg.matchAll(/>(\d{3,5})</g), (match) => match[1]).sort();
         expect(figures(furniture.svg)).toEqual(figures(measurement.svg));
+    });
+
+    it("draws furniture with the designer's DWG symbols, line art only where they have none", () => {
+        const spec = buildDrawingPlanSpecification({
+            room,
+            placements: [
+                {
+                    instanceId: "bed",
+                    definitionId: "double-bed",
+                    x: 400,
+                    y: 400,
+                    rotation: 0 as const,
+                },
+                {
+                    instanceId: "sink",
+                    definitionId: "kitchen-sink",
+                    x: 3400,
+                    y: 200,
+                    rotation: 0 as const,
+                },
+            ],
+            conflictCount: 0,
+            generatedAt: "2026-11-01T12:00:00.000Z",
+        });
+        const bed = getDwgFurnitureSymbol("double-bed", 1800, 2000)!;
+        const furniture = buildPlanSheets(spec, {
+            furnitureArt: (item) => `<path d="M0 0" data-art="${item.definitionId}"/>`,
+        })[1].svg;
+        expect(furniture).toContain(`d="${bed.d}"`);
+        expect(furniture).not.toContain('data-art="double-bed"');
+        expect(furniture).toContain('data-art="kitchen-sink"');
+    });
+
+    it("dimensions in the DWG's «Арх» style: 2.5 mm ticks, 1.25 mm overshoot", () => {
+        const furniture = buildPlanSheets(specification())[1].svg;
+        const ticks = Array.from(
+            furniture.matchAll(
+                /<line x1="([\d.-]+)" y1="([\d.-]+)" x2="([\d.-]+)" y2="([\d.-]+)" stroke="#1a1a1a" stroke-width="0.5"\/>/g,
+            ),
+            ([, x1, y1, x2, y2]) => [Number(x2) - Number(x1), Number(y1) - Number(y2)],
+        ).filter(([dx, dy]) => Math.abs(dx - dy) < 0.01 && dx > 0);
+        expect(ticks.length).toBeGreaterThan(0);
+        ticks.forEach(([dx]) => expect(dx).toBeCloseTo(2.5, 2));
     });
 
     it("gives every room its clear width and depth inside, a lone room too", () => {

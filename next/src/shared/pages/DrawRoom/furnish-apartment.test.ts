@@ -707,7 +707,7 @@ describe("variants that give up more than the first one", () => {
             rooms,
             furniture: [],
             keepFurnishedRooms: false,
-            brief: { version: 1, desks: 2, dressingTable: true, tv: "large" },
+            brief: { version: 1, desks: 2, dressingTable: true, tv: "large", armchairs: 1 },
             furnish,
             fits: plannerFits,
             idPrefix: "test",
@@ -728,7 +728,7 @@ describe("variants that give up more than the first one", () => {
             );
             expect(gaveUpDesk).toBe(!hasDesk(variant.furniture));
             if (hasDesk(variant.furniture)) continue;
-            expect(variant.label).toContain("Комната 2 (без: письменный стол)");
+            expect(variant.label).toMatch(/Комната 2 \(без: письменный стол/);
             expect(hasShortfall(living)).toBe(true);
             expect(living.message).not.toBe("Обставлена полным набором.");
             expect(shortfallLines(living).join(" ")).toMatch(/Письменный стол/);
@@ -760,30 +760,30 @@ describe("variants that give up more than the first one", () => {
     });
 
     it("say so when a room's wardrobe is shorter than in the first variant", async () => {
-        const rooms = apartment(["hallway", "bedroom"]);
+        const rooms = apartment(["bedroom", "hallway"]);
         const result = await furnishApartment({
             rooms,
             furniture: [],
             keepFurnishedRooms: false,
             brief: {
                 version: 1,
-                storage: { longHangers: "10-20", shoePairs: "10-20", bulkyItems: "0-2" },
+                priorities: ["bed", "living", "work", "tv", "dressing", "storage"],
             },
             furnish,
             fits: plannerFits,
             idPrefix: "test",
         });
-        const first = wardrobeIn(result.variants[0].furniture, rooms[1]);
+        const first = wardrobeIn(result.variants[0].furniture, rooms[0]);
         const shorter = result.variants.filter(
-            (variant) => wardrobeIn(variant.furniture, rooms[1]) < first,
+            (variant) => wardrobeIn(variant.furniture, rooms[0]) < first,
         );
 
         expect(shorter.length).toBeGreaterThan(0);
         for (const variant of shorter) {
-            expect(variant.label).toMatch(/Комната 2 \([^)]*шкаф/);
-            expect(hasShortfall(variant.rooms[1])).toBe(true);
+            expect(variant.label).toMatch(/Комната 1 \([^)]*шкаф/);
+            expect(hasShortfall(variant.rooms[0])).toBe(true);
             expect(
-                variant.rooms[1].changes.some((change) =>
+                variant.rooms[0].changes.some((change) =>
                     change.definitionId.startsWith("wardrobe-"),
                 ),
             ).toBe(true);

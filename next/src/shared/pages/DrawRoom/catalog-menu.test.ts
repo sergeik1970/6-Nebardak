@@ -53,6 +53,7 @@ describe("furniture catalogue menu", () => {
         expect(order("bedroom")[0]).toBe("living-bedroom");
         expect(order("kitchen").slice(0, 2)).toEqual(["kitchen-dining", "appliances"]);
         expect(order("children")[0]).toBe("children");
+        expect(order("wardrobe-room")[0]).toBe("wardrobe-hallway");
         expect(order()).toEqual(FURNITURE_MENU.map((section) => section.id));
         expect(new Set(order("office")).size).toBe(FURNITURE_MENU.length);
     });

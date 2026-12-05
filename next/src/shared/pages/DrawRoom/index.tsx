@@ -82,6 +82,8 @@ import {
     type WindowOpening,
     normalizeApartmentBrief,
     type ApartmentBrief,
+    type FurnishOptions,
+    type LayoutPreferences,
 } from "@/shared/lib/furniture-planner";
 import styles from "./index.module.scss";
 import { byPointer, isTouchFirst } from "./pointer-wording";
@@ -118,6 +120,16 @@ import {
     type FurnitureRoom,
 } from "./furniture";
 import ResultPanel, { type ResultItem, type ResultRoom } from "./ResultPanel";
+import { doorLeafGeometry, doorSwingReach } from "./door-swing";
+import SymmetryPanel from "./SymmetryPanel";
+import {
+    roomSymmetryAxis,
+    symmetrizeRoom,
+    symmetryAxisLine,
+    symmetryNotice,
+    type SymmetryOrientation,
+    type SymmetrySource,
+} from "./symmetry";
 import ApartmentBriefDialog, { describeApartmentBrief } from "./ApartmentBriefDialog";
 import AutoLayoutPanel, { type AutoLayoutVariantSummary } from "./AutoLayoutPanel";
 import {
@@ -228,10 +240,13 @@ import {
     type DimensionMeasure,
 } from "./dimension-edit";
 import {
+    HelpTour,
     TutorialButton,
     TutorialDialog,
     dismissTutorialHint,
     isTutorialTopicId,
+    markHelpTourSeen,
+    shouldOfferHelpTour,
     shouldOfferTutorialHint,
     tutorialStepShowing,
     tutorialTitle,
@@ -274,7 +289,30 @@ interface FurnishSession {
     leaveOut: Map<string, PieceCount[]>;
     /** «Nothing new», or another line about the last request. */
     message: string;
+    /** The «Встряхнуть» seed these variants were made with; 0 before any shake. */
+    shakeSeed: number;
+    /** The variants on show before «Встряхнуть»: Ctrl+Z brings them back. */
+    beforeShake?: FurnishSession;
 }
+
+/**
+ * The solver's options for one room with the person's furnishing choices
+ * («Разрешить проходы 600 мм», the «Встряхнуть» seed) folded into its layout
+ * preferences. The solver reads them from `options.preferences`.
+ */
+const withFurnishPreferences = (
+    options: FurnishOptions,
+    choices: Pick<LayoutPreferences, "allowNarrowPassage" | "shakeSeed">,
+): FurnishOptions => {
+    return {
+        ...options,
+        preferences: {
+            ...options.preferences,
+            ...(choices.allowNarrowPassage ? { allowNarrowPassage: true } : {}),
+            ...(choices.shakeSeed ? { shakeSeed: choices.shakeSeed } : {}),
+        },
+    };
+};
 
 /**
  * What each room got in the variant on show. Variants can give up different
@@ -1328,34 +1366,17 @@ const DoorSwingSymbol = ({
     hingeClassName?: string;
     hingeRadius?: number;
 }) => {
-    if (!Math.hypot(end.x - start.x, end.y - start.y)) return null;
-    const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
-    const leaves =
-        doorKind === "swing-double"
-            ? [
-                  { pivot: start, free: middle, reach: depth / 2 },
-                  { pivot: end, free: middle, reach: depth / 2 },
-              ]
-            : [
-                  hinge === "end"
-                      ? { pivot: end, free: start, reach: depth }
-                      : { pivot: start, free: end, reach: depth },
-              ];
+    // The geometry lives in door-swing.ts, where a test holds it to the
+    // standard symbol: a double door's leaves are half the opening wide each.
+    const leaves = doorLeafGeometry({ start, end, normal, depth, doorKind, hinge });
+    if (!leaves.length) return null;
     // Walls run along an axis, so each arc is a quarter ellipse centred on
     // its hinge: one radius along the opening, the other along the leaf. An
     // older draft's deeper clearance therefore still ends on the jamb.
     const rotation = (Math.atan2(end.y - start.y, end.x - start.x) * 180) / Math.PI;
     return (
         <>
-            {leaves.map(({ pivot, free, reach }, index) => {
-                const tip = { x: pivot.x + normal.x * reach, y: pivot.y + normal.y * reach };
-                const along = Math.hypot(free.x - pivot.x, free.y - pivot.y);
-                const sweep =
-                    (tip.x - pivot.x) * (free.y - pivot.y) -
-                        (tip.y - pivot.y) * (free.x - pivot.x) >
-                    0
-                        ? 1
-                        : 0;
+            {leaves.map(({ pivot, tip, free, radiusAlong, reach, sweep }, index) => {
                 return (
                     <React.Fragment key={index}>
                         {hingeClassName && (
@@ -1375,7 +1396,7 @@ const DoorSwingSymbol = ({
                         />
                         <path
                             className={arcClassName}
-                            d={`M ${tip.x} ${tip.y} A ${along} ${reach} ${rotation} 0 ${sweep} ${free.x} ${free.y}`}
+                            d={`M ${tip.x} ${tip.y} A ${radiusAlong} ${reach} ${rotation} 0 ${sweep} ${free.x} ${free.y}`}
                         />
                     </React.Fragment>
                 );
@@ -4750,6 +4771,13 @@ const DrawRoom: React.FC = () => {
         setTutorialTopic(topic);
         // Whoever found a «?» needs no pointer to it any more.
         setTutorialHintShown(false);
+    }, []);
+    // «Где найти подсказки»: once per browser, the first time the drawings
+    // step («Итог») opens, a card points with arrows at the «?» buttons.
+    const [helpTourOpen, setHelpTourOpen] = useState(false);
+    const closeHelpTour = useCallback(() => {
+        markHelpTourSeen();
+        setHelpTourOpen(false);
     }, []);
     const [templateError, setTemplateError] = useState("");
     const [newerPlannerRoom, setNewerPlannerRoom] = useState<Room | null>(null);
@@ -10043,6 +10071,41 @@ const DrawRoom: React.FC = () => {
         },
         [autoLayoutTarget, commitScene, currentAutoLayoutVariants, scene],
     );
+    // «Симметрия» in the catalogue rail: one half of the chosen room copied
+    // mirrored onto the other, across an axis through the room's centre. One
+    // commit, so one «Отменить» takes it back.
+    const [symmetryOrientation, setSymmetryOrientation] = useState<SymmetryOrientation>("vertical");
+    const [symmetryStatus, setSymmetryStatus] = useState("");
+    useEffect(() => setSymmetryStatus(""), [furnitureRegion?.signature, symmetryOrientation]);
+    const symmetryAxis = furnitureRoom
+        ? roomSymmetryAxis(furnitureRoom, symmetryOrientation)
+        : null;
+    const applySymmetry = (source: SymmetrySource) => {
+        if (!furnitureRoom || !symmetryAxis) return;
+        const current = sceneForInteractionRef.current;
+        const result = symmetrizeRoom({
+            furniture: current.furniture ?? [],
+            room: furnitureRoom,
+            axis: symmetryAxis,
+            source,
+            fits: (piece, all) =>
+                !furnitureError(
+                    piece,
+                    all,
+                    current.segments,
+                    renderedWallThickness,
+                    furnitureDoorObstacles,
+                    furnitureRoom,
+                    furnitureRadiatorObstacles,
+                ),
+            makeId: () => `furniture-${crypto.randomUUID()}`,
+        });
+        const message = symmetryNotice(result);
+        setSymmetryStatus(message);
+        setNotice(message);
+        if (result.mirrored || result.removed)
+            commitScene({ ...current, furniture: result.furniture });
+    };
     // The StilFanya logo furnishes the whole apartment from the test: up to
     // three variants shown on the plan, saved only on «Выбрать», as one step
     // that «Отменить» takes back.
@@ -10056,6 +10119,12 @@ const DrawRoom: React.FC = () => {
     // State lags a click by a render: a second click must not start a second run.
     const apartmentRunningRef = useRef(false);
     const [briefDialogOpen, setBriefDialogOpen] = useState(false);
+    /** «Пройти тест заново»: the test opens blank instead of with the saved answers. */
+    const [briefDialogFresh, setBriefDialogFresh] = useState(false);
+    // «Разрешить проходы 600 мм, если не хватает места»: off by default, kept
+    // for the visit; a ref so a run started by the same click sees the change.
+    const [allowNarrowPassage, setAllowNarrowPassage] = useState(false);
+    const allowNarrowPassageRef = useRef(false);
     const [furnishSession, setFurnishSession] = useState<FurnishSession | null>(null);
     const [shortfallOpen, setShortfallOpen] = useState(false);
     /** Bumped when focus should land on the variants bar. */
@@ -10070,9 +10139,15 @@ const DrawRoom: React.FC = () => {
             /** «Сгенерировать ещё»: the plans shown so far, to look past. */
             previous?: Map<string, RoomLayouts>;
             leaveOut?: Map<string, PieceCount[]>;
-            mode: "new" | "more" | "recount";
+            /** «Встряхнуть»: the solver's seed; 0 is the plain search. */
+            shakeSeed?: number;
+            /** «Встряхнуть»: the variants on show, for Ctrl+Z to bring back. */
+            beforeShake?: FurnishSession;
+            mode: "new" | "more" | "recount" | "shake";
         }) => {
             if (apartmentRunningRef.current) return;
+            const shakeSeed = request.shakeSeed ?? 0;
+            const narrowPassage = allowNarrowPassageRef.current;
             const before = sceneForInteractionRef.current;
             const brief = request.brief ?? before.brief;
             const rooms: ApartmentRoom[] = regionRooms.flatMap(({ region, room }) => {
@@ -10146,22 +10221,27 @@ const DrawRoom: React.FC = () => {
                                 reject(new Error("cancelled"));
                             };
                             controller.signal.addEventListener("abort", stop, { once: true });
-                            requestSolver({ action: "furnish-room", room, kind, options }).then(
-                                (response) => {
-                                    controller.signal.removeEventListener("abort", stop);
-                                    if (response.ok && response.action === "furnish-room")
-                                        resolve(response.result);
-                                    else
-                                        reject(
-                                            new Error(
-                                                response.ok
-                                                    ? "Не удалось выполнить расчёт."
-                                                    : response.error,
-                                            ),
-                                        );
-                                },
-                                reject,
-                            );
+                            requestSolver({
+                                action: "furnish-room",
+                                room,
+                                kind,
+                                options: withFurnishPreferences(options, {
+                                    allowNarrowPassage: narrowPassage,
+                                    shakeSeed,
+                                }),
+                            }).then((response) => {
+                                controller.signal.removeEventListener("abort", stop);
+                                if (response.ok && response.action === "furnish-room")
+                                    resolve(response.result);
+                                else
+                                    reject(
+                                        new Error(
+                                            response.ok
+                                                ? "Не удалось выполнить расчёт."
+                                                : response.error,
+                                        ),
+                                    );
+                            }, reject);
                         }),
                 });
                 if (result.cancelled || controller.signal.aborted) {
@@ -10218,6 +10298,8 @@ const DrawRoom: React.FC = () => {
                     notes: result.notes,
                     layouts: result.layouts,
                     leaveOut: request.leaveOut ?? new Map(),
+                    shakeSeed,
+                    beforeShake: request.mode === "new" ? undefined : request.beforeShake,
                     message: [
                         furnished < result.rooms.length
                             ? `Обставлено комнат: ${furnished} из ${result.rooms.length}.`
@@ -10244,9 +10326,22 @@ const DrawRoom: React.FC = () => {
                 )
                     setShortfallOpen(true);
                 setNotice(
-                    `${request.mode === "more" ? "Новые варианты" : "Готово"}: ${count} ${
+                    `${
+                        request.mode === "shake"
+                            ? "Встряхнули"
+                            : request.mode === "more"
+                              ? "Новые варианты"
+                              : "Готово"
+                    }: ${count} ${
                         count === 1 ? "вариант" : "варианта"
-                    }. Посмотрите и нажмите «Выбрать» — до этого план не меняется.`,
+                    }. Посмотрите и нажмите «Выбрать» — до этого план не меняется.${
+                        request.mode === "shake"
+                            ? byPointer(
+                                  " Прежние варианты вернёт Ctrl+Z.",
+                                  " Прежние варианты вернёт «Отменить».",
+                              )
+                            : ""
+                    }`,
                 );
             } catch (error) {
                 if (controller.signal.aborted) stopped();
@@ -10301,6 +10396,22 @@ const DrawRoom: React.FC = () => {
         );
         if (refocus) window.requestAnimationFrame(() => furnishLogoRef.current?.focus());
     }, []);
+    /**
+     * Ctrl+Z or «Отменить» while variants are on show: after «Встряхнуть» it
+     * brings back the variants from before the shake, one shake per press;
+     * otherwise it closes the variants and the plan stays as it was.
+     */
+    const undoFurnishing = useCallback(() => {
+        const earlier = furnishSession?.beforeShake;
+        if (!earlier || apartmentRunningRef.current) {
+            cancelFurnishing();
+            return;
+        }
+        setShortfallOpen(false);
+        setFurnishSession(earlier);
+        setVariantsFocus((count) => count + 1);
+        setNotice("«Встряхнуть» отменено: показаны прежние варианты.");
+    }, [cancelFurnishing, furnishSession]);
     useEffect(() => {
         if (!furnishSession && !apartmentRunning) return;
         // Ahead of the planner's own keys: Esc closes the variants, and Ctrl+Z
@@ -10313,11 +10424,12 @@ const DrawRoom: React.FC = () => {
             if (history && !takesPlanHistoryKeys(target)) return;
             event.preventDefault();
             event.stopImmediatePropagation();
-            cancelFurnishing();
+            if (history === "undo") undoFurnishing();
+            else cancelFurnishing();
         };
         window.addEventListener("keydown", onKey, true);
         return () => window.removeEventListener("keydown", onKey, true);
-    }, [apartmentRunning, cancelFurnishing, furnishSession]);
+    }, [apartmentRunning, cancelFurnishing, furnishSession, undoFurnishing]);
     /** Variants on show or being made: the plan under them is not to be undone. */
     const furnishingOnShow = Boolean(furnishSession || apartmentRunning);
     const furnishPreview = furnishSession?.variants[furnishSession.active]?.furniture ?? null;
@@ -10347,6 +10459,19 @@ const DrawRoom: React.FC = () => {
         handledStepLink.current = router.asPath;
         if (router.query.step === "result") setActiveToolGroup("result");
     }, [preview, router.asPath, router.isReady, router.query.step]);
+    // The drawings step opened: the first time, after its panel has laid out,
+    // the help tour points at the «?» buttons. Never over another dialog.
+    const tutorialOpen = isTutorialTopicId(tutorialTopic);
+    useEffect(() => {
+        if (activeToolGroup !== "result" || !preview || tutorialOpen || helpTourOpen) return;
+        if (!shouldOfferHelpTour()) return;
+        const frame = window.requestAnimationFrame(() => setHelpTourOpen(true));
+        return () => window.cancelAnimationFrame(frame);
+    }, [activeToolGroup, helpTourOpen, preview, tutorialOpen]);
+    useEffect(() => {
+        // Leaving the step counts as seen: the tour belongs to its first visit.
+        if (helpTourOpen && activeToolGroup !== "result") closeHelpTour();
+    }, [activeToolGroup, closeHelpTour, helpTourOpen]);
     const stepAvailable = (group: ToolGroup) =>
         group === "rooms"
             ? renderedRoomRegions.length > 0
@@ -10994,10 +11119,16 @@ const DrawRoom: React.FC = () => {
                         <button
                             type="button"
                             className={styles.historyButton}
-                            onClick={furnishingOnShow ? () => cancelFurnishing() : undo}
+                            onClick={furnishingOnShow ? undoFurnishing : undo}
                             disabled={!furnishingOnShow && !canUndo(history)}
                             aria-label="Отменить"
-                            title={furnishingOnShow ? "Отменить: закрыть варианты" : "Отменить"}
+                            title={
+                                furnishSession?.beforeShake
+                                    ? "Отменить: прежние варианты"
+                                    : furnishingOnShow
+                                      ? "Отменить: закрыть варианты"
+                                      : "Отменить"
+                            }
                         >
                             <ToolIcon name="undo" />
                         </button>
@@ -11132,6 +11263,7 @@ const DrawRoom: React.FC = () => {
                             ref={stepTabsRef}
                             className={styles.stepTabs}
                             aria-label="Шаги чертежа"
+                            data-help-tour-steps="true"
                         >
                             {DRAW_STEPS.map((step) => (
                                 <React.Fragment key={step.group}>
@@ -11172,7 +11304,7 @@ const DrawRoom: React.FC = () => {
                                                 type="button"
                                                 className={styles.furnishManual}
                                                 data-furniture-manual="true"
-                                                aria-label="Мебель вручную"
+                                                aria-label="Каталог мебели"
                                                 aria-current={
                                                     activeToolGroup === "furniture" &&
                                                     !furnishSession
@@ -11182,7 +11314,7 @@ const DrawRoom: React.FC = () => {
                                                 disabled={!stepAvailable("furniture")}
                                                 title={
                                                     stepAvailable("furniture")
-                                                        ? "Мебель вручную: каталог, перенос и поворот предметов"
+                                                        ? "Каталог мебели: добавить, передвинуть и повернуть предметы вручную"
                                                         : "Сначала замкните стены"
                                                 }
                                                 onClick={() => {
@@ -11202,6 +11334,9 @@ const DrawRoom: React.FC = () => {
                                                     <path d="M4 20h4L19 9l-4-4L4 16v4Z" />
                                                     <path d="m13.5 6.5 4 4" />
                                                 </svg>
+                                                <span className={styles.furnishManualLabel}>
+                                                    Каталог
+                                                </span>
                                             </button>
                                         </span>
                                     ) : null}
@@ -11311,10 +11446,15 @@ const DrawRoom: React.FC = () => {
 
                 <ApartmentBriefDialog
                     open={briefDialogOpen}
-                    initial={scene.brief}
-                    onCancel={() => setBriefDialogOpen(false)}
+                    // «Пройти тест заново» starts from blank answers, not the saved ones.
+                    initial={briefDialogFresh ? undefined : scene.brief}
+                    onCancel={() => {
+                        setBriefDialogOpen(false);
+                        setBriefDialogFresh(false);
+                    }}
                     onSubmit={(brief) => {
                         setBriefDialogOpen(false);
+                        setBriefDialogFresh(false);
                         // The answers are saved with the plan, then the variants are made from them.
                         commitScene({ ...sceneForInteractionRef.current, brief });
                         void furnishWholeApartment({ brief, mode: "new" });
@@ -11340,6 +11480,8 @@ const DrawRoom: React.FC = () => {
                         void furnishWholeApartment({
                             brief: furnishSession.brief,
                             leaveOut: merged,
+                            shakeSeed: furnishSession.shakeSeed,
+                            beforeShake: furnishSession.beforeShake,
                             mode: "recount",
                         });
                     }}
@@ -11432,6 +11574,14 @@ const DrawRoom: React.FC = () => {
                     initialStep={tutorialStep}
                     onClose={() => setTutorialTopic(null)}
                     onTopicChange={setTutorialTopic}
+                />
+                <HelpTour
+                    open={helpTourOpen && !tutorialOpen}
+                    onClose={closeHelpTour}
+                    onOpenLesson={() => {
+                        closeHelpTour();
+                        requestTutorial("result");
+                    }}
                 />
 
                 {resetConfirmationOpen && (
@@ -13113,10 +13263,8 @@ const DrawRoom: React.FC = () => {
                                     // Old drafts can retain a separately saved clearance depth.
                                     // Rendering the larger of the two keeps their visible sweep
                                     // conservative; edited DrawRoom doors keep both values equal.
-                                    const doorSweepDepth = Math.max(
-                                        door.width,
-                                        door.clearanceDepth,
-                                    );
+                                    // A double door's leaves are half the opening each.
+                                    const doorSweepDepth = doorSwingReach(door);
                                     const hitDepth = hinged
                                         ? doorSweepDepth
                                         : Math.max(renderedWallThickness, millimetersPerPixel * 14);
@@ -13182,6 +13330,11 @@ const DrawRoom: React.FC = () => {
                                                     doorKind={doorKind}
                                                     hinge={door.hinge}
                                                     leafClassName={styles.doorLeaf}
+                                                    arcClassName={
+                                                        doorKind === "swing-double"
+                                                            ? styles.doorArcDouble
+                                                            : undefined
+                                                    }
                                                 />
                                             ) : (
                                                 <SlidingDoorSymbol
@@ -13314,7 +13467,11 @@ const DrawRoom: React.FC = () => {
                                                         doorKind={doorKind}
                                                         hinge="start"
                                                         leafClassName={styles.doorPreviewLeaf}
-                                                        arcClassName={styles.doorPreviewArc}
+                                                        arcClassName={
+                                                            doorKind === "swing-double"
+                                                                ? `${styles.doorPreviewArc} ${styles.doorArcDouble}`
+                                                                : styles.doorPreviewArc
+                                                        }
                                                         hingeClassName={styles.doorPreviewHinge}
                                                         hingeRadius={millimetersPerPixel * 4}
                                                     />
@@ -14141,6 +14298,26 @@ const DrawRoom: React.FC = () => {
                                     </>
                                 ) : null
                             }
+                            symmetry={
+                                furnitureRegion ? (
+                                    <SymmetryPanel
+                                        orientation={symmetryOrientation}
+                                        onOrientation={setSymmetryOrientation}
+                                        onApply={applySymmetry}
+                                        blockedReason={
+                                            symmetryAxis
+                                                ? null
+                                                : "Выберите комнату на плане — ось пройдёт через её центр."
+                                        }
+                                        status={symmetryStatus}
+                                    />
+                                ) : null
+                            }
+                            symmetryAxis={
+                                furnitureRoom && symmetryAxis
+                                    ? symmetryAxisLine(furnitureRoom, symmetryAxis)
+                                    : null
+                            }
                             room={furnitureRoom}
                             rooms={furnitureRooms}
                             onChange={(furniture, source) =>
@@ -14179,12 +14356,45 @@ const DrawRoom: React.FC = () => {
                                         brief: furnishSession.brief,
                                         previous: furnishSession.layouts,
                                         leaveOut: furnishSession.leaveOut,
+                                        shakeSeed: furnishSession.shakeSeed,
+                                        beforeShake: furnishSession.beforeShake,
                                         mode: "more",
                                     });
                                 }}
                                 onEdit={() => chooseFurnishVariant(true)}
                                 onCancel={() => cancelFurnishing()}
                                 onEditAnswers={() => setBriefDialogOpen(true)}
+                                onRetakeTest={() => {
+                                    setBriefDialogFresh(true);
+                                    setBriefDialogOpen(true);
+                                }}
+                                onShake={() => {
+                                    if (!furnishSession) return;
+                                    // A new seed: other catalogue pieces and other spots.
+                                    // The variants on show wait for Ctrl+Z.
+                                    void furnishWholeApartment({
+                                        brief: furnishSession.brief,
+                                        leaveOut: furnishSession.leaveOut,
+                                        shakeSeed: furnishSession.shakeSeed + 1,
+                                        beforeShake: furnishSession,
+                                        mode: "shake",
+                                    });
+                                }}
+                                shakeUndoable={Boolean(furnishSession?.beforeShake)}
+                                allowNarrowPassage={allowNarrowPassage}
+                                onAllowNarrowPassage={(allow) => {
+                                    allowNarrowPassageRef.current = allow;
+                                    setAllowNarrowPassage(allow);
+                                    if (!furnishSession) return;
+                                    // The variants on show were made with the other passage width.
+                                    void furnishWholeApartment({
+                                        brief: furnishSession.brief,
+                                        leaveOut: furnishSession.leaveOut,
+                                        shakeSeed: furnishSession.shakeSeed,
+                                        beforeShake: furnishSession.beforeShake,
+                                        mode: "recount",
+                                    });
+                                }}
                                 onAbort={() => apartmentAbort.current?.abort()}
                             />
                         )}

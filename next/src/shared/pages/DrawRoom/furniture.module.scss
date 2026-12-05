@@ -853,3 +853,132 @@
     stroke-width: 2;
     vector-effect: non-scaling-stroke;
 }
+
+// The catalogue rail in the brand orange, so nobody misses where the furniture
+// is. Dark ink on #e76700 reaches 5.6:1 (white would fail AA); the open
+// section turns graphite with white text, as the flyout beside it.
+.rail {
+    border-color: #b85200;
+    color: var(--draw-catalog-ink, #1a1208);
+    background: var(--draw-catalog, #e76700);
+    box-shadow: 0 12px 30px rgba(170, 72, 0, 0.32);
+}
+.rail:hover,
+.rail:focus-within,
+.rail[data-open="true"] {
+    box-shadow: 0 15px 36px rgba(170, 72, 0, 0.38);
+}
+.rail .railIntro {
+    color: var(--draw-catalog-ink, #1a1208);
+    border-bottom-color: rgba(26, 18, 8, 0.22);
+}
+.rail:hover .railIntro,
+.rail:focus-within .railIntro,
+.rail[data-open="true"] .railIntro {
+    border-bottom-color: rgba(26, 18, 8, 0.22);
+}
+.rail .railKeys {
+    border-color: rgba(26, 18, 8, 0.5);
+    color: var(--draw-catalog-ink, #1a1208);
+}
+.rail .railKeys:hover,
+.rail .railKeys:focus-visible,
+.rail .railKeys[aria-expanded="true"] {
+    border-color: var(--draw-graphite-deep);
+    color: #fff;
+    background: var(--draw-graphite-deep);
+}
+.rail .railSearch {
+    border-bottom-color: rgba(26, 18, 8, 0.22);
+    color: var(--draw-catalog-ink, #1a1208);
+    input {
+        border-color: #a84b00;
+        color: var(--draw-catalog-ink, #1a1208);
+        background: #fffaf3;
+    }
+    input::placeholder {
+        color: #6e4b26;
+    }
+}
+.rail .railButton {
+    color: var(--draw-catalog-ink, #1a1208);
+}
+.rail .railCopy small {
+    color: #2b1a08;
+}
+.rail .railButton:hover {
+    color: var(--draw-catalog-ink, #1a1208);
+    background: var(--draw-catalog-hover, #ff8f33);
+}
+.rail .railButton:focus-visible {
+    color: var(--draw-catalog-ink, #1a1208);
+    background: var(--draw-catalog-hover, #ff8f33);
+    outline: 3px solid var(--draw-catalog-ink, #1a1208);
+    outline-offset: -3px;
+}
+.rail .railButton[aria-expanded="true"],
+.rail .railButton[aria-pressed="true"] {
+    color: #fff;
+    background: var(--draw-graphite-deep);
+    box-shadow: inset 4px 0 0 #ffc36e;
+}
+.rail .railButton[aria-expanded="true"] .railCopy small,
+.rail .railButton[aria-pressed="true"] .railCopy small {
+    color: #d5dde0;
+}
+
+// «Симметрия»: the axis choice in the graphite flyout.
+.symmetryAxes {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    border: 0;
+    padding: 0;
+    legend {
+        margin-bottom: 4px;
+        padding: 0;
+        color: #aebcc0;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+    }
+    label {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 40px;
+        border: 1px solid #46525a;
+        padding: 6px 10px;
+        color: #edf2f1;
+        background: #2b3740;
+        cursor: pointer;
+    }
+    label:has(input:checked) {
+        border-color: #ffc36e;
+        background: #3a474f;
+    }
+    label:has(input:focus-visible) {
+        outline: 3px solid #ffc36e;
+        outline-offset: 1px;
+    }
+    input {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--draw-catalog, #e76700);
+    }
+    span {
+        display: grid;
+        gap: 1px;
+    }
+    small {
+        color: #b9c5c8;
+    }
+}
+// The axis on the plan while «Симметрия» is open.
+.symmetryAxisLine {
+    stroke: var(--draw-catalog, #e76700);
+    stroke-width: 2;
+    stroke-dasharray: 14 6 3 6;
+    vector-effect: non-scaling-stroke;
+}

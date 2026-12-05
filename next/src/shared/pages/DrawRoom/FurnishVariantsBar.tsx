@@ -45,6 +45,11 @@ export default function FurnishVariantsBar({
     onEdit,
     onCancel,
     onEditAnswers,
+    onRetakeTest,
+    onShake,
+    shakeUndoable = false,
+    allowNarrowPassage = false,
+    onAllowNarrowPassage,
     onAbort,
 }: {
     variants: FurnishVariantTab[];
@@ -70,6 +75,15 @@ export default function FurnishVariantsBar({
     onEdit: () => void;
     onCancel: () => void;
     onEditAnswers: () => void;
+    /** «Пройти тест заново»: the family test from the start, then new variants. */
+    onRetakeTest: () => void;
+    /** «Встряхнуть»: new variants from other catalogue pieces and spots. */
+    onShake: () => void;
+    /** The variants on show came from «Встряхнуть»: Ctrl+Z brings the earlier ones back. */
+    shakeUndoable?: boolean;
+    /** «Разрешить проходы 600 мм»: narrower passages where 700 mm does not fit. */
+    allowNarrowPassage?: boolean;
+    onAllowNarrowPassage: (allow: boolean) => void;
     onAbort: () => void;
 }) {
     const tabs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -111,9 +125,25 @@ export default function FurnishVariantsBar({
                     <p className={styles.brief}>
                         <span data-furnish-brief-summary>{briefSummary}</span>{" "}
                         {running ? null : (
-                            <button type="button" className={styles.link} onClick={onEditAnswers}>
-                                Изменить ответы
-                            </button>
+                            <>
+                                <button
+                                    type="button"
+                                    className={styles.link}
+                                    onClick={onEditAnswers}
+                                >
+                                    Изменить ответы
+                                </button>{" "}
+                                ·{" "}
+                                <button
+                                    type="button"
+                                    className={styles.link}
+                                    data-furnish-retake-test="true"
+                                    aria-haspopup="dialog"
+                                    onClick={onRetakeTest}
+                                >
+                                    Пройти тест заново
+                                </button>
+                            </>
                         )}
                     </p>
                 </div>
@@ -205,9 +235,33 @@ export default function FurnishVariantsBar({
                             </button>
                         ) : null}
                     </div>
+                    <label className={styles.passageOption}>
+                        <input
+                            type="checkbox"
+                            data-furnish-narrow-passage="true"
+                            checked={allowNarrowPassage}
+                            onChange={(event) => onAllowNarrowPassage(event.target.checked)}
+                        />
+                        <span>
+                            Разрешить проходы 600 мм, если не хватает места
+                            <small>Обычно проход — 700 мм. Варианты пересчитаются.</small>
+                        </span>
+                    </label>
                     <div className={styles.actions}>
                         <button type="button" data-variant="primary" onClick={onChoose}>
                             Выбрать
+                        </button>
+                        <button
+                            type="button"
+                            data-furnish-shake="true"
+                            title={
+                                shakeUndoable
+                                    ? "Другая мебель из каталога и другие места. Прежние варианты вернёт Ctrl+Z"
+                                    : "Другая мебель из каталога и другие места"
+                            }
+                            onClick={onShake}
+                        >
+                            Встряхнуть
                         </button>
                         <button type="button" onClick={onMore}>
                             Сгенерировать ещё

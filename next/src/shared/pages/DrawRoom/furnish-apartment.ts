@@ -3,6 +3,7 @@ import {
     getFurniture,
     isFurnishableRoomKind,
     roomKindLabel,
+    roomShakeSeed,
     suggestRoomKinds,
     type DrawRoomRegion,
     type FurnishableRoomKind,
@@ -101,6 +102,13 @@ export interface FurnishApartmentInput {
     previous?: ReadonlyMap<string, RoomLayouts>;
     /** Pieces the person chose to go without, per room signature. */
     leaveOut?: ReadonlyMap<string, readonly PieceCount[]>;
+    /**
+     * «Встряхнуть»: each room shakes with its own seed mixed from this one, so
+     * the set takes other catalogue pieces and sizes. Same seed, same result.
+     */
+    shakeSeed?: number;
+    /** Let a room's passage from the door narrow to 600 mm when 700 mm leaves no plan. */
+    allowNarrowPassage?: boolean;
 }
 
 export interface RoomOutcome {
@@ -726,6 +734,12 @@ export async function furnishApartment(
         // the room already has what it asked for, and no solver run would add anything.
         const pinnedOnly = Boolean(seed) && requested.length === 1;
         const previous = input.previous?.get(room.signature);
+        const tuning: FurnishOptions = {
+            ...(input.shakeSeed !== undefined
+                ? { shakeSeed: roomShakeSeed(input.shakeSeed, room.signature) }
+                : {}),
+            ...(input.allowNarrowPassage ? { allowNarrowPassage: true } : {}),
+        };
         let result: FurnishResult;
         let layouts: Placement[][];
         let labels: string[];
@@ -760,6 +774,7 @@ export async function furnishApartment(
                 rung: previous.result.rung,
                 alternatives: true,
                 ...(seed ? { mainAt: seed } : {}),
+                ...tuning,
             });
             if (signal?.aborted) return cancelled();
             // Only plans from later rungs: the room still reads as the rung it fitted on,
@@ -798,6 +813,7 @@ export async function furnishApartment(
                 priorities: brief?.priorities,
                 alternatives: true,
                 ...(seed ? { mainAt: seed } : {}),
+                ...tuning,
             });
             if (signal?.aborted) return cancelled();
             const all = plansOf(result);

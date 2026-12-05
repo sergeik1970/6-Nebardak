@@ -153,6 +153,44 @@
     }
 }
 
+// «Разрешить проходы 600 мм»: a plain checkbox under the variant.
+.passageOption {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+
+    input {
+        flex: none;
+        width: 18px;
+        height: 18px;
+        margin: 1px 0 0;
+        accent-color: var(--draw-orange-strong, #ad5000);
+    }
+
+    span {
+        display: grid;
+        gap: 1px;
+        font-weight: 650;
+    }
+
+    small {
+        color: #55676d;
+        font-size: 11px;
+        font-weight: 500;
+    }
+
+    &:has(input:focus-visible) {
+        outline: 3px solid var(--sf-color-focus, #1d6fb8);
+        outline-offset: 2px;
+    }
+
+    @media (pointer: coarse) {
+        min-height: 44px;
+        align-items: center;
+    }
+}
+
 .actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -173,6 +211,8 @@
         }
 
         &[data-variant="primary"] {
+            // «Выбрать» across the row; the four other actions pair up under it.
+            grid-column: 1 / -1;
             border-color: var(--draw-orange-strong, #ad5000);
             color: #fff;
             background: var(--draw-orange-strong, #ad5000);

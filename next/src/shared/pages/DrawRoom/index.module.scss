@@ -7,6 +7,11 @@
     --draw-orange: #e97800;
     /* The brand orange behind text: white on it reaches 5.3:1. */
     --draw-orange-strong: #ad5000;
+    /* The furniture catalogue stands out in the brand orange, with dark ink
+       on it (5.6:1); white text on this orange would fail AA. */
+    --draw-catalog: #e76700;
+    --draw-catalog-hover: #ff8f33;
+    --draw-catalog-ink: #1a1208;
     --draw-blue: #3e89ad;
     --draw-brown: #9a603c;
     --draw-green: #22856b;
@@ -513,6 +518,30 @@
 .furnishStep:has(:disabled) {
     border-color: #d7dfe1;
     background: transparent;
+}
+/* «Каталог»: the way into the furniture catalogue, in the brand orange so it
+   is noticed. Dark ink on #e76700 reaches 5.6:1; white would not pass AA. */
+.furnishStep .furnishManual:not(:disabled) {
+    gap: 5px;
+    padding: 0 9px 0 7px;
+    border-left-color: #b85200;
+    color: var(--draw-catalog-ink);
+    background: var(--draw-catalog);
+}
+.furnishStep .furnishManual:hover:not(:disabled) {
+    background: var(--draw-catalog-hover);
+}
+.furnishStep .furnishManual[aria-current="step"]:not(:disabled) {
+    color: #fff;
+    background: var(--draw-graphite-deep);
+}
+.furnishManualLabel {
+    font: 800 12px/1 var(--font-primary);
+}
+@media (max-width: 700px) {
+    .furnishManualLabel {
+        display: none;
+    }
 }
 @keyframes furnishLogoBusy {
     to {
@@ -1228,6 +1257,17 @@
     stroke-width: 3;
     vector-effect: non-scaling-stroke;
     stroke-dasharray: 7 5;
+}
+// A double door's arcs are short: a dash pattern broke each into two or three
+// strokes that read as a «V» meeting in the middle. Drawn as thin solid
+// quarter circles, as on a drafted plan (and in the PDF), they read as arcs.
+.doorOpening .doorArcDouble {
+    stroke: var(--draw-brown);
+}
+.doorOpening .doorArcDouble,
+.doorPreviewArc.doorArcDouble {
+    stroke-width: 1.75;
+    stroke-dasharray: none;
 }
 .openingHeightTags {
     pointer-events: none;

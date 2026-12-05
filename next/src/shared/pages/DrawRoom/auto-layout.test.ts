@@ -6,6 +6,8 @@ import {
     getRotatedGeometry,
     getWorldHardClearanceRects,
     getRoomSegment,
+    getWorldBodyRects,
+    rectsIntersect,
     solveRoomVariants,
     solveWithPreferredPlacementFallback,
     type Room,
@@ -193,7 +195,8 @@ describe("auto layout in one room of the drawing", () => {
             depth: 700,
             rotation: 0 as const,
         };
-        const instances = buildRoomInstances({ "kitchen-fridge-wide": 1, pouf: 1 });
+        // A coffee table: one of the pieces the designer lets stand in the middle.
+        const instances = buildRoomInstances({ "kitchen-fridge-wide": 1, "coffee-table": 1 });
         const arranged = await arrangeAroundLeftovers(
             room,
             instances,
@@ -205,16 +208,11 @@ describe("auto layout in one room of the drawing", () => {
             "kitchen-fridge-wide",
         ]);
         expect(arranged?.around).toBe(true);
-        // The pouf stays clear of the fridge and of the space to open its doors.
-        const [pouf] = arranged!.core.placements;
-        expect(pouf.definitionId).toBe("pouf");
+        // The table stays clear of the fridge and of the space to open its doors.
+        const [table] = arranged!.core.placements;
+        expect(table.definitionId).toBe("coffee-table");
         const clear = { x: 1050, y: 1000, width: 900, depth: 1600 };
-        expect(
-            pouf.x < clear.x + clear.width &&
-                pouf.x + 500 > clear.x &&
-                pouf.y < clear.y + clear.depth &&
-                pouf.y + 500 > clear.y,
-        ).toBe(false);
+        expect(getWorldBodyRects(table).some((body) => rectsIntersect(body, clear))).toBe(false);
     });
 
     it("furnishes an L-shaped room measured to the millimetre", () => {

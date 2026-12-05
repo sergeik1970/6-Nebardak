@@ -53,6 +53,8 @@ const SIDE_NAMES = { left: "слева", right: "справа", top: "сверх
 const AUTO_LAYOUT = "auto-layout";
 /** The rail's footer: the list of keyboard shortcuts. */
 const SHORTCUTS = "shortcuts";
+/** After «Авторасстановка»: mirroring one half of the room onto the other. */
+const SYMMETRY = "symmetry";
 const AUTO_TURN_KEY = "stylefinder:furniture-auto-turn";
 const SHORTCUT_LIST: [string, string][] = [
     ["R", "Повернуть на 90°"],
@@ -102,6 +104,8 @@ export default function FurnitureEditor({
     rooms,
     presented = false,
     autoLayout,
+    symmetry,
+    symmetryAxis = null,
     onChange,
     snapEnabled = true,
     yieldKeys = false,
@@ -142,6 +146,10 @@ export default function FurnitureEditor({
     presented?: boolean;
     /** «Авторасстановка» for the room, the catalogue rail's last row. */
     autoLayout?: React.ReactNode;
+    /** «Симметрия» for the room, after «Авторасстановка» in the rail. */
+    symmetry?: React.ReactNode;
+    /** The symmetry axis, drawn on the plan while «Симметрия» is open. */
+    symmetryAxis?: { x1: number; y1: number; x2: number; y2: number } | null;
     /** Pieces are placed in this room only; others' furniture stays a quiet layer. */
     room: FurnitureRoom | null;
     /** Every room on the plan: a piece standing in none of them stays editable. */
@@ -897,7 +905,10 @@ export default function FurnitureEditor({
     const openSection = OFFERED_FURNITURE_MENU.find((menuSection) => menuSection.id === section);
     const autoLayoutOpen = section === AUTO_LAYOUT && Boolean(autoLayout);
     const shortcutsOpen = section === SHORTCUTS;
-    const flyoutOpen = Boolean(query.trim() || openSection || autoLayoutOpen || shortcutsOpen);
+    const symmetryOpen = section === SYMMETRY && Boolean(symmetry);
+    const flyoutOpen = Boolean(
+        query.trim() || openSection || autoLayoutOpen || shortcutsOpen || symmetryOpen,
+    );
     const furnitureButton = (definition: FurnitureDefinition) => {
         const geometry = getRotatedGeometry(definition, 0);
         return (
@@ -941,6 +952,15 @@ export default function FurnitureEditor({
             {layerHost &&
                 createPortal(
                     <g data-draw-furniture-layer="true">
+                        {active && symmetryOpen && symmetryAxis && (
+                            <line
+                                className={styles.symmetryAxisLine}
+                                data-furniture-symmetry-axis="true"
+                                pointerEvents="none"
+                                aria-hidden="true"
+                                {...symmetryAxis}
+                            />
+                        )}
                         <g pointerEvents="none" aria-hidden="true" data-furniture-passages="true">
                             {passages.map((passage, index) => {
                                 const blocked = passageBlocked(passage);
@@ -1292,7 +1312,8 @@ export default function FurnitureEditor({
                     data-moving={moving}
                     data-draw-room-bottom-sheet
                     data-section-open={Boolean(
-                        (openSection || autoLayoutOpen || shortcutsOpen) && !query.trim(),
+                        (openSection || autoLayoutOpen || shortcutsOpen || symmetryOpen) &&
+                            !query.trim(),
                     )}
                     data-searching={Boolean(query.trim())}
                     onPointerDown={(event) => event.stopPropagation()}
@@ -1302,7 +1323,11 @@ export default function FurnitureEditor({
                         className={styles.rail}
                         aria-label="Разделы каталога"
                         data-open={Boolean(
-                            openSection || autoLayoutOpen || shortcutsOpen || query.trim(),
+                            openSection ||
+                                autoLayoutOpen ||
+                                shortcutsOpen ||
+                                symmetryOpen ||
+                                query.trim(),
                         )}
                     >
                         <div className={styles.railIntro}>
@@ -1399,6 +1424,32 @@ export default function FurnitureEditor({
                                 </span>
                             </button>
                         )}
+                        {symmetry && (
+                            <button
+                                type="button"
+                                className={styles.railButton}
+                                data-furniture-symmetry
+                                aria-expanded={symmetryOpen}
+                                onClick={() => {
+                                    setQuery("");
+                                    setSection(symmetryOpen ? null : SYMMETRY);
+                                }}
+                            >
+                                <svg
+                                    className={styles.thumbnail}
+                                    viewBox="0 0 26 26"
+                                    aria-hidden="true"
+                                >
+                                    <path d="M13 2v22" strokeDasharray="3 2" />
+                                    <path d="M10 6 3 19h7Z" />
+                                    <path d="m16 6 7 13h-7Z" />
+                                </svg>
+                                <span className={styles.railCopy}>
+                                    <b>Симметрия</b>
+                                    <small>Отразить половину комнаты</small>
+                                </span>
+                            </button>
+                        )}
                     </nav>
                     {query.trim() ? (
                         <div
@@ -1447,6 +1498,25 @@ export default function FurnitureEditor({
                                     </div>
                                 ))}
                             </dl>
+                        </div>
+                    ) : symmetryOpen ? (
+                        <div
+                            className={styles.flyout}
+                            role="region"
+                            aria-label="Симметрия"
+                            data-furniture-flyout={SYMMETRY}
+                        >
+                            <header>
+                                <b>Симметрия</b>
+                                <button
+                                    type="button"
+                                    aria-label="Закрыть раздел"
+                                    onClick={() => setSection(null)}
+                                >
+                                    ×
+                                </button>
+                            </header>
+                            {symmetry}
                         </div>
                     ) : autoLayoutOpen ? (
                         <div

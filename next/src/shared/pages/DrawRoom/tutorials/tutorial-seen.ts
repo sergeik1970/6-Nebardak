@@ -54,3 +54,27 @@ export const markTutorialSeen = (topic: TutorialTopicId): void => {
         // Without storage the flag is simply not kept; nothing opens on its own anyway.
     }
 };
+
+/** The «where the help is» tour on the drawings step was closed. */
+export const HELP_TOUR_SEEN_KEY = "stylefinder:help-tour-seen:v1";
+
+/**
+ * Whether to show the tour of the «?» buttons when the drawings step opens:
+ * once per browser. False without storage, so a private window is not shown
+ * the same tour on every visit.
+ */
+export const shouldOfferHelpTour = (): boolean => {
+    try {
+        return !localStorage.getItem(HELP_TOUR_SEEN_KEY);
+    } catch {
+        return false;
+    }
+};
+
+export const markHelpTourSeen = (): void => {
+    try {
+        localStorage.setItem(HELP_TOUR_SEEN_KEY, "1");
+    } catch {
+        // Without storage the tour simply shows again next visit.
+    }
+};

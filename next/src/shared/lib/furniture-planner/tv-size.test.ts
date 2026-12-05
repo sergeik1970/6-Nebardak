@@ -3,6 +3,7 @@ import { allocateApartmentBrief } from "./apartment-brief";
 import { getFurniture, getViewingDistanceRange } from "./catalog";
 import { furnishRoom } from "./furniture-selection";
 import { getBounds, getWorldBodyRects, isTvOverStand, validateLayout } from "./geometry";
+import { maximumTvWidth } from "./placement-rules";
 import { createDefaultRoom } from "./room";
 
 describe("TV size", () => {
@@ -17,7 +18,7 @@ describe("TV size", () => {
         expect(getViewingDistanceRange(tv, "living", 1450).minimum).toBe(2000);
     });
 
-    it("gives a large screen a wide stand and a sofa at least 2 m away", () => {
+    it("gives a large screen a wide stand, and a screen no wider than the sofa distance allows", () => {
         const room = createDefaultRoom(4500, 6000);
         const pieces = allocateApartmentBrief(
             [{ signature: "living", kind: "living", areaM2: 27 }],
@@ -34,7 +35,8 @@ describe("TV size", () => {
         const sofa = result.placements.find((placement) =>
             placement.definitionId.startsWith("sofa"),
         )!;
-        expect(screen).toMatchObject({ width: 1450 });
+        const width = screen.width ?? tv.body.rects[0].width;
+        expect(width).toBeLessThanOrEqual(1450);
         expect(stand).toMatchObject({ width: 1655 });
         expect(isTvOverStand(screen, stand)).toBe(true);
         expect(validateLayout(room, result.placements, { tvTargetCategory: "living" }).valid).toBe(
@@ -48,6 +50,10 @@ describe("TV size", () => {
             sofaBox.y - (screenBox.y + screenBox.depth),
             screenBox.y - (sofaBox.y + sofaBox.depth),
         );
-        expect(gap).toBeGreaterThanOrEqual(2000);
+        expect(gap).toBeGreaterThanOrEqual(1400);
+        expect(width).toBeLessThanOrEqual(maximumTvWidth(gap, "living"));
+        if (width < 1450) {
+            expect(result.variants[0].notes.join(" ")).toMatch(/ТВ шириной \d+ мм вместо 1450 мм/);
+        }
     });
 });

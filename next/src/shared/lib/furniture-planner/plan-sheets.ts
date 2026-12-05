@@ -11,6 +11,7 @@ import {
     isHingedDoor,
 } from "./geometry";
 import { getDrawRoomWallFaceContours } from "./draw-room-wall-graph";
+import { dwgFurnitureArt } from "./dwg-furniture-symbols";
 import type { PlanSpecification, PlanSpecificationItem } from "./plan-export";
 import { getRoomBoundarySegments, getRoomSegment, getRoomVertices } from "./room-geometry";
 import { getDrawRoomRegions, type DrawRoomRegion, type RegionClearEdge } from "./room-regions";
@@ -107,6 +108,16 @@ const TITLE = 7;
 const LEADING = 1.6;
 const DIMENSION_GAP = 7;
 const DIMENSION_TIER = 6;
+/**
+ * The designer's dimension style «Арх» from Мебель набор.dwg, in paper mm:
+ * oblique ticks DIMASZ 2.5 long across each axis (the _Oblique block), figures
+ * DIMTXT 2.5 standing DIMGAP 0.625 above the line (DIMTAD 1), extension lines
+ * starting DIMEXO 0.625 off the object and running DIMEXE 1.25 past the line.
+ */
+const DIM_TICK = 2.5;
+const DIM_TEXT_GAP = 0.625;
+const DIM_EXTENSION_OFFSET = 0.625;
+const DIM_EXTENSION_OVERSHOOT = 1.25;
 /** Inside a room: the opening tag first, then the room's own dimension line. */
 const OPENING_TAG_INSET = 4;
 const ROOM_DIMENSION_INSET = 10;
@@ -720,11 +731,13 @@ const drawDoor = (room: Room, view: PlanView, door: DoorOpening) => {
     }
     const leaf = getDoorOpeningDepth(door);
     if (door.doorKind === "swing-double") {
-        const middle = base(door.offset + door.width / 2);
+        // Each leaf is half the opening; a deeper saved clearance must not stretch it.
+        const half = door.width / 2;
+        const middle = base(door.offset + half);
         return (
             svg +
-            drawLeaf(view, start, middle, normal, leaf) +
-            drawLeaf(view, end, middle, normal, leaf)
+            drawLeaf(view, start, middle, normal, half) +
+            drawLeaf(view, end, middle, normal, half)
         );
     }
     const [hinge, free] = door.hinge === "end" ? [end, start] : [start, end];
@@ -786,7 +799,7 @@ const dimensionFigureAt = (a: Point, b: Point, slide: number): Point => {
 const dimensionLabel = (a: Point, b: Point, value: string, ink: Lettering, slide = 0): PaperBox => {
     const middle = dimensionFigureAt(a, b, slide);
     const half = estimateTextWidth(value, SMALL, ink) / 2;
-    const reach = 0.7 + SMALL + 0.4;
+    const reach = DIM_TEXT_GAP + SMALL + 0.4;
     return a.y === b.y
         ? { left: middle.x - half, right: middle.x + half, top: middle.y - reach, bottom: middle.y }
         : {
@@ -821,19 +834,24 @@ const drawDimension = (
     const b = shift(to, normal, distance);
     const horizontal = from.y === to.y;
     const length = Math.abs(to.x - from.x) + Math.abs(to.y - from.y);
+    const half = DIM_TICK / 2;
     const tick = (point: Point) =>
-        line({ x: point.x - 0.8, y: point.y + 0.8 }, { x: point.x + 0.8, y: point.y - 0.8 }, MAIN);
+        line(
+            { x: point.x - half, y: point.y + half },
+            { x: point.x + half, y: point.y - half },
+            MAIN,
+        );
     const parts = [
         line(a, b),
         tick(a),
         tick(b),
-        line(shift(from, normal, extensionFrom), shift(a, normal, 1)),
-        line(shift(to, normal, extensionFrom), shift(b, normal, 1)),
+        line(shift(from, normal, extensionFrom), shift(a, normal, DIM_EXTENSION_OVERSHOOT)),
+        line(shift(to, normal, extensionFrom), shift(b, normal, DIM_EXTENSION_OVERSHOOT)),
     ];
     const middle = dimensionFigureAt(a, b, slide);
     // A value wider than its span sits just beyond the line, clear of the next one.
     const narrow = estimateTextWidth(value, SMALL, ink) > length;
-    const lift = (narrow && raised ? 3.2 : 0) + 0.7;
+    const lift = (narrow && raised ? 3.2 : 0) + DIM_TEXT_GAP;
     parts.push(
         horizontal
             ? text(middle.x, middle.y - lift, value, { size: SMALL, anchor: "middle", halo })
@@ -877,7 +895,7 @@ const drawExteriorDimensions = (room: Room, view: PlanView, ink: Lettering) =>
                             firstTier,
                             String(Math.round(stops[index + 1] - stop)),
                             ink,
-                            { extensionFrom: 1, raised: index % 2 === 1 },
+                            { extensionFrom: DIM_EXTENSION_OFFSET, raised: index % 2 === 1 },
                         ),
                     );
                 });
@@ -890,7 +908,7 @@ const drawExteriorDimensions = (room: Room, view: PlanView, ink: Lettering) =>
                     openings.length ? firstTier + DIMENSION_TIER : firstTier,
                     String(Math.round(segment.length)),
                     ink,
-                    { extensionFrom: 1 },
+                    { extensionFrom: DIM_EXTENSION_OFFSET },
                 ),
             );
             return parts.join("");
@@ -1835,7 +1853,11 @@ const groupFurniture = (items: PlanSpecificationItem[]) => {
     return groups;
 };
 
-const drawFurniturePiece = (item: PlanSpecificationItem, view: PlanView, art: string | null) => {
+const drawFurniturePiece = (
+    item: PlanSpecificationItem,
+    view: PlanView,
+    fallbackArt: string | null,
+) => {
     const corner = view.at(item);
     const centre = {
         x: corner.x + view.size(item.width) / 2,
@@ -1844,6 +1866,11 @@ const drawFurniturePiece = (item: PlanSpecificationItem, view: PlanView, art: st
     const turned = item.rotation === 90 || item.rotation === 270;
     const ownWidth = turned ? item.depth : item.width;
     const ownDepth = turned ? item.width : item.depth;
+    // The designer's own symbol from the DWG library first; the planner's line art
+    // only for what the library does not draw (kitchen units, a pouf).
+    const art =
+        dwgFurnitureArt(item.definitionId, ownWidth, ownDepth, FURNITURE_LINE * view.scale) ??
+        fallbackArt;
     return art
         ? `<g transform="translate(${n(centre.x)} ${n(centre.y)}) rotate(${item.rotation}) scale(${1 / view.scale}) translate(${-ownWidth / 2} ${-ownDepth / 2})${item.mirrored ? ` translate(${ownWidth} 0) scale(-1 1)` : ""}" fill="none" stroke="${INK}" stroke-width="${n(FURNITURE_LINE * view.scale)}">${art}</g>`
         : item.bodyRects

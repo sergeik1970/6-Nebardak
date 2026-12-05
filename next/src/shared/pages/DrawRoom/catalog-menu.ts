@@ -157,6 +157,7 @@ const KIND_SECTIONS: Record<RoomKind, string[]> = {
     children: ["children", "living-bedroom", "wardrobe-hallway", "office"],
     office: ["office", "living-bedroom", "wardrobe-hallway"],
     hallway: ["wardrobe-hallway", "living-bedroom"],
+    "wardrobe-room": ["wardrobe-hallway", "living-bedroom"],
     bathroom: ["appliances"],
     other: [],
 };

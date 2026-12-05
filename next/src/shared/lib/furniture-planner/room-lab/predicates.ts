@@ -1,4 +1,4 @@
-import { getFurniture } from "../catalog";
+import { getFurniture, PROVISIONAL_CURTAIN_BUFFER_MM } from "../catalog";
 import {
     analyzeConnectedAccess,
     getBounds,
@@ -248,6 +248,8 @@ export const evaluateRoomLabPredicate = (
                         window,
                         roomCase.room,
                         predicate.minimumMm,
+                        // In front of the window the full distance; beside it only the curtains.
+                        PROVISIONAL_CURTAIN_BUFFER_MM,
                     );
                     return getWorldBodyRects(dresser).some((body) =>
                         rectsIntersect(body, exclusion),

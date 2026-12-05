@@ -33,3 +33,6 @@ export {
     readSeenTutorials,
     shouldOfferTutorialHint,
 } from "./tutorial-seen";
+export { default as HelpTour, type HelpTourProps } from "./HelpTour";
+export { HELP_TOUR_ITEMS, tourArrow, tourCardPosition, isPointable } from "./help-tour";
+export { HELP_TOUR_SEEN_KEY, markHelpTourSeen, shouldOfferHelpTour } from "./tutorial-seen";
