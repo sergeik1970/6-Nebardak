@@ -617,6 +617,7 @@ const DEFINITION_METADATA_MANIFEST: Record<
 // Planning defaults for the supplied September image set and the designer's
 // October sheets. Dining dimensions include chairs.
 const suppliedFurniture: [string, string, number, number, FurnitureCategory, string][] = [
+    ["dining-rect-four", "Прямоугольный стол и 4 стула", 1600, 1800, "living", "wood"],
     ["dining-square-four", "Квадратный стол и 4 стула", 2340, 2340, "living", "wood"],
     ["dining-round-four", "Круглый стол и 4 стула", 2260, 2260, "living", "wood"],
     ["dining-oval-six", "Овальный стол и 6 стульев", 2960, 2090, "living", "wood"],

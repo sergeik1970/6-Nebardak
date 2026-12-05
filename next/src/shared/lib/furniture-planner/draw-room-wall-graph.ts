@@ -140,18 +140,17 @@ const isOrthogonal = (segment: Pick<DrawWallSegment, "start" | "end">) =>
     segment.start.x === segment.end.x || segment.start.y === segment.end.y;
 
 const segmentLength = (segment: Pick<DrawWallSegment, "start" | "end">) =>
-    Math.abs(segment.end.x - segment.start.x) + Math.abs(segment.end.y - segment.start.y);
+    Math.hypot(segment.end.x - segment.start.x, segment.end.y - segment.start.y);
 
-const pointOnSegment = (point: DrawWallPoint, segment: DrawWallSegment) =>
-    (segment.start.y === segment.end.y &&
-        point.y === segment.start.y &&
-        point.x >= Math.min(segment.start.x, segment.end.x) &&
-        point.x <= Math.max(segment.start.x, segment.end.x)) ||
-    (segment.start.x === segment.end.x &&
-        point.x === segment.start.x &&
-        point.y >= Math.min(segment.start.y, segment.end.y) &&
-        point.y <= Math.max(segment.start.y, segment.end.y));
+const cross = (ax: number, ay: number, bx: number, by: number) => ax * by - ay * bx;
 
+const pointOnSegment = (point: DrawWallPoint, { start, end }: DrawWallSegment) =>
+    Math.abs(cross(end.x - start.x, end.y - start.y, point.x - start.x, point.y - start.y)) <
+        0.0001 &&
+    point.x >= Math.min(start.x, end.x) &&
+    point.x <= Math.max(start.x, end.x) &&
+    point.y >= Math.min(start.y, end.y) &&
+    point.y <= Math.max(start.y, end.y);
 const strictlyInsideSegment = (point: DrawWallPoint, segment: DrawWallSegment) =>
     pointOnSegment(point, segment) &&
     !samePoint(point, segment.start) &&
@@ -189,43 +188,38 @@ export const ensureUniqueDrawWallSegmentIds = (source: DrawWallSegment[]) => {
 };
 
 const intersection = (first: DrawWallSegment, second: DrawWallSegment): DrawWallPoint | null => {
-    if (first.start.y === first.end.y && second.start.x === second.end.x) {
-        const point = { x: second.start.x, y: first.start.y };
-        return pointOnSegment(point, first) && pointOnSegment(point, second) ? point : null;
-    }
-    if (first.start.x === first.end.x && second.start.y === second.end.y) {
-        const point = { x: first.start.x, y: second.start.y };
-        return pointOnSegment(point, first) && pointOnSegment(point, second) ? point : null;
-    }
-    return null;
+    const dx = first.end.x - first.start.x,
+        dy = first.end.y - first.start.y;
+    const sx = second.end.x - second.start.x,
+        sy = second.end.y - second.start.y;
+    const determinant = cross(dx, dy, sx, sy);
+    if (!determinant) return null;
+    const betweenX = second.start.x - first.start.x,
+        betweenY = second.start.y - first.start.y;
+    const fraction = cross(betweenX, betweenY, sx, sy) / determinant;
+    const along = cross(betweenX, betweenY, dx, dy) / determinant;
+    if (fraction < 0 || fraction > 1 || along < 0 || along > 1) return null;
+    if (along === 0) return second.start;
+    if (along === 1) return second.end;
+    return { x: first.start.x + dx * fraction, y: first.start.y + dy * fraction };
 };
 
-const collinearOverlap = (first: DrawWallSegment, second: DrawWallSegment) => {
-    if (first.start.y === first.end.y && second.start.y === second.end.y) {
-        return (
-            first.start.y === second.start.y &&
-            Math.min(Math.max(first.start.x, first.end.x), Math.max(second.start.x, second.end.x)) -
-                Math.max(
-                    Math.min(first.start.x, first.end.x),
-                    Math.min(second.start.x, second.end.x),
-                ) >
-                0
-        );
-    }
-    if (first.start.x === first.end.x && second.start.x === second.end.x) {
-        return (
-            first.start.x === second.start.x &&
-            Math.min(Math.max(first.start.y, first.end.y), Math.max(second.start.y, second.end.y)) -
-                Math.max(
-                    Math.min(first.start.y, first.end.y),
-                    Math.min(second.start.y, second.end.y),
-                ) >
-                0
-        );
-    }
-    return false;
-};
-
+const collinearOverlap = (first: DrawWallSegment, second: DrawWallSegment) =>
+    [second.start, second.end].every(
+        (point) =>
+            Math.abs(
+                cross(
+                    first.end.x - first.start.x,
+                    first.end.y - first.start.y,
+                    point.x - first.start.x,
+                    point.y - first.start.y,
+                ),
+            ) < 0.0001,
+    ) &&
+    (strictlyInsideSegment(second.start, first) ||
+        strictlyInsideSegment(second.end, first) ||
+        strictlyInsideSegment(first.start, second) ||
+        strictlyInsideSegment(first.end, second));
 const splitSegment = (
     segment: DrawWallSegment,
     points: DrawWallPoint[],
@@ -289,6 +283,7 @@ export const resolveDrawWallAnchor = (
     if (endpoint && endpoint.distance <= hitRadius) return { ...endpoint.candidate };
 
     const wall = segments
+        .filter(isOrthogonal)
         .map((segment) => {
             const candidate =
                 segment.start.y === segment.end.y
@@ -341,10 +336,10 @@ export const addDrawWallSegment = (
             y: snapDrawRoomWallLaneCentre(end.y, snapMm),
         },
     };
-    if (!isOrthogonal(next) || segmentLength(next) === 0) {
+    if (!Number.isFinite(segmentLength(next)) || segmentLength(next) === 0) {
         return {
             status: "invalid",
-            message: "Нужно провести стену строго по горизонтали или вертикали.",
+            message: "Нужно указать две разные точки стены.",
         };
     }
     if (segmentLength(next) < MIN_SEGMENT_MM) {
@@ -375,6 +370,9 @@ export const addDrawWallSegment = (
                 splitPoints.set(segment.id, [...(splitPoints.get(segment.id) ?? []), point]);
             }
         });
+        for (const node of [segment.start, segment.end]) {
+            if (strictlyInsideSegment(node, next)) newSplitPoints.push(node);
+        }
         const crossing = intersection(next, segment);
         if (
             crossing &&
@@ -447,7 +445,10 @@ const validateMovedWallSegments = (
     source: DrawWallSegment[] = [],
 ): Extract<MoveDrawWallSegmentResult, { status: "invalid" }> | null => {
     for (const segment of next) {
-        if (!isOrthogonal(segment)) {
+        if (
+            !isOrthogonal(segment) &&
+            !source.some((original) => original.id === segment.id && !isOrthogonal(original))
+        ) {
             return {
                 status: "invalid",
                 message: "Перемещение нарушило бы прямой угол у соседней стены.",
@@ -599,6 +600,7 @@ export const moveDrawWallSegment = (
 export const getDrawWallRun = (source: DrawWallSegment[], segmentId: string) => {
     const seed = source.find((item) => item.id === segmentId);
     if (!seed) return null;
+    if (!isOrthogonal(seed)) return { segmentIds: [seed.id], start: seed.start, end: seed.end };
     const horizontal = seed.start.y === seed.end.y;
     const axis = horizontal ? "x" : "y";
     const cross = horizontal ? "y" : "x";
@@ -652,6 +654,11 @@ export const resizeDrawWallRun = (
 ): MoveDrawWallSegmentResult => {
     const run = getDrawWallRun(source, segmentId);
     if (!run) return { status: "invalid", message: "Не удалось найти стену." };
+    if (!isOrthogonal(run))
+        return {
+            status: "invalid",
+            message: "Чтобы изменить наклон, удалите стену и проведите её заново.",
+        };
     const axis = run.start.y === run.end.y ? "x" : "y";
     const position = snapDrawRoomWallLaneCentre(point[axis], snapMm);
     const low = edge === "start" ? position : run.start[axis];
@@ -894,10 +901,7 @@ type DirectedGraphEdge = {
 };
 
 const directionIndex = (from: DrawWallPoint, to: DrawWallPoint) => {
-    if (to.x > from.x) return 0;
-    if (to.y > from.y) return 1;
-    if (to.x < from.x) return 2;
-    return 3;
+    return ((Math.atan2(to.y - from.y, to.x - from.x) * 2) / Math.PI + 4) % 4;
 };
 
 const directedEdgeKey = (from: DrawWallPoint, to: DrawWallPoint) =>
@@ -944,7 +948,7 @@ const collectPlanarFaceCycles = (segments: DrawWallSegment[]): DrawWallPoint[][]
 
             if (samePoint(current.to, first.from)) {
                 const cycle = removeCollinearCyclePoints(points.slice(0, -1));
-                if (cycle.length >= 4 && new Set(cycle.map(keyForPoint)).size === cycle.length) {
+                if (cycle.length >= 3 && new Set(cycle.map(keyForPoint)).size === cycle.length) {
                     const keys = cycle.map(keyForPoint);
                     const rotations = keys.map((_, index) =>
                         [...keys.slice(index), ...keys.slice(0, index)].join("|"),
@@ -983,6 +987,18 @@ const collectPlanarFaceCycles = (segments: DrawWallSegment[]): DrawWallPoint[][]
 
     return Array.from(cycles.values());
 };
+
+export const angledDrawingFaces = (walls: DrawWallSegment[]) =>
+    walls.every(isOrthogonal)
+        ? []
+        : collectPlanarFaceCycles(walls).filter(
+              (points) =>
+                  Math.abs(faceContourSignedArea(points)) > 1 &&
+                  points.some(
+                      (start, index) =>
+                          !isOrthogonal({ start, end: points[(index + 1) % points.length] }),
+                  ),
+          );
 
 /** Finds the largest valid simple orthogonal cycle in the independently drawn wall graph. */
 export const deriveDrawWallGraphRoom = (

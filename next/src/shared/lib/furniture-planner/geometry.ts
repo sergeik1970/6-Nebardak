@@ -1530,13 +1530,17 @@ export const analyzeConnectedAccess = (
     placements: Placement[],
     /** 700 mm; 600 only where the person allowed a narrow passage. */
     passageWidth: number = MIN_CONNECTED_PASSAGE_WIDTH,
+    /** "full-width": the whole width along a 4-neighbour route, for automatic furnishing. */
+    mode: "conservative" | "full-width" = "conservative",
 ): ConnectedAccessAnalysis => {
+    const strict = mode === "full-width";
     const requiredWidth = passageWidth;
-    const proofWidth = passageWidth - ACCESS_PATH_CELL_ENVELOPE;
+    // For integral millimetre drawings a tiny tolerance retains a passage exactly that wide.
+    const proofWidth = strict ? passageWidth - 0.01 : passageWidth - ACCESS_PATH_CELL_ENVELOPE;
     const base = {
         minimumPassageWidth: requiredWidth,
         proofWidth,
-        cellEnvelope: ACCESS_PATH_CELL_ENVELOPE,
+        cellEnvelope: requiredWidth - proofWidth,
     };
 
     if (room.doors.every((door) => door.partitionId) || validateRoomGeometry(room) !== null) {
@@ -1663,6 +1667,7 @@ export const analyzeConnectedAccess = (
         neighbours.forEach((xOffset) =>
             neighbours.forEach((yOffset) => {
                 if (xOffset === 0 && yOffset === 0) return;
+                if (strict && xOffset !== 0 && yOffset !== 0) return;
                 const candidate = cells[cell.yIndex + yOffset]?.[cell.xIndex + xOffset];
                 if (!candidate?.navigable) return;
                 const key = `${candidate.xIndex}:${candidate.yIndex}`;
@@ -1685,6 +1690,21 @@ export const analyzeConnectedAccess = (
         usableCellCount: usableCells.length,
         reachableUsableCellCount,
     };
+};
+
+/** The door passage a plan must keep: 700 mm, or 600 where the person allowed it. */
+export const connectedPassageWidth = (preferences: LayoutPreferences = {}): number =>
+    preferences.allowNarrowPassage ? NARROW_PASSAGE_MM : MIN_CONNECTED_PASSAGE_WIDTH;
+
+/** Automatic furnishing only offers plans with a continuous full-width route from the door. */
+export const hasFurnishingAccess = (
+    room: Room,
+    placements: Placement[],
+    passageWidth: number = MIN_CONNECTED_PASSAGE_WIDTH,
+): boolean => {
+    if (!room.doors.some((door) => !door.partitionId)) return true;
+    const access = analyzeConnectedAccess(room, placements, passageWidth, "full-width");
+    return access.applicable && access.connected && access.usableCellCount > 0;
 };
 
 const connectedAccessIssues = (
@@ -2054,13 +2074,7 @@ export const validateLayout = (
     issues.push(...relationIssues(placements));
     issues.push(...tvRelationIssues(placements, preferences));
     issues.push(...freeStandingMediaIssues(room, placements));
-    issues.push(
-        ...connectedAccessIssues(
-            room,
-            placements,
-            preferences.allowNarrowPassage ? NARROW_PASSAGE_MM : MIN_CONNECTED_PASSAGE_WIDTH,
-        ),
-    );
+    issues.push(...connectedAccessIssues(room, placements, connectedPassageWidth(preferences)));
 
     return { valid: issues.length === 0, issues };
 };

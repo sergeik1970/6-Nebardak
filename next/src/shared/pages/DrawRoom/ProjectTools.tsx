@@ -22,6 +22,7 @@ export const DEFAULT_DRAWING_LAYERS: DrawingLayers = {
 export default function ProjectTools({
     scene,
     onLoad,
+    onClear,
     status,
     layers,
     onLayers,
@@ -49,6 +50,7 @@ export default function ProjectTools({
     onFurnitureDistances?: (shown: boolean) => void;
     scene: DrawingProjectScene;
     onLoad: (scene: DrawingProjectScene) => void;
+    onClear: () => void;
     status: "loading" | "saved" | "error";
     layers: DrawingLayers;
     onLayers: (layers: DrawingLayers) => void;
@@ -113,6 +115,15 @@ export default function ProjectTools({
                         Открыть файл чертежа
                     </button>
                     <small>Файл содержит стены, проёмы, мебель и названия помещений.</small>
+                    <button
+                        type="button"
+                        onClick={(event) => {
+                            event.currentTarget.closest("details")?.removeAttribute("open");
+                            onClear();
+                        }}
+                    >
+                        Очистить чертёж…
+                    </button>
                     {message && <p role="status">{message}</p>}
                     {incoming && (
                         <section aria-label="Открытие чертежа">

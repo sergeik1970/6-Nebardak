@@ -150,6 +150,17 @@ describe("baseline comparison", () => {
         expect(comparison.improvements).toHaveLength(3);
     });
 
+    it("counts an omitted armchair as a compromise even on the first rung", () => {
+        const omitted = record({
+            selection: { ...record().selection!, changes: ["без: armchair"] },
+        });
+        expect(report(omitted).totals.selectionUnchanged).toBe(0);
+        const changedSet = record({
+            selection: { ...record().selection!, matchesOriginalSet: false },
+        });
+        expect(report(changedSet).totals.selectionUnchanged).toBe(0);
+    });
+
     it("fails on any plan validateLayout rejects", () => {
         const bad = record();
         bad.planner = { ...bad.planner, valid: false };

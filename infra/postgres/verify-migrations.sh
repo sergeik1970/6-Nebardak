@@ -90,8 +90,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 15 THEN
-        RAISE EXCEPTION 'expected 15 applied migrations, got %', applied_migrations;
+    IF applied_migrations <> 16 THEN
+        RAISE EXCEPTION 'expected 16 applied migrations, got %', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table still exists';
@@ -135,6 +135,11 @@ BEGIN
        NOT has_table_privilege(current_user, 'public.user', 'UPDATE') OR
        NOT has_table_privilege(current_user, 'public.user', 'DELETE') THEN
         RAISE EXCEPTION 'runtime role lacks required user-table DML rights';
+    END IF;
+    IF NOT has_table_privilege(current_user, 'public.site_traffic_report', 'SELECT')
+       OR NOT has_column_privilege(current_user, 'public.site_traffic_key', 'salt', 'UPDATE')
+       OR has_table_privilege(current_user, 'public.site_traffic_day', 'DELETE') THEN
+        RAISE EXCEPTION 'incorrect runtime permissions for site traffic';
     END IF;
     IF has_table_privilege(current_user, 'public.migrations', 'SELECT') THEN
         RAISE EXCEPTION 'runtime role can read migration history';
@@ -289,8 +294,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 15 THEN
-        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 15', applied_migrations;
+    IF applied_migrations <> 16 THEN
+        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 16', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table returned after rollback/reapply';

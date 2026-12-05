@@ -330,6 +330,8 @@ export interface BriefRoom {
     signature: string;
     kind: FurnishableRoomKind;
     areaM2: number;
+    /** Floor available for optional seating after reserving the kitchen and its aisle. */
+    livingAreaM2?: number;
     /**
      * A bedroom that is also the only living room, e.g. a lone unnamed room:
      * it keeps the TV, and from {@link STUDIO_SOFA_MIN_M2} the sofa as well.
@@ -341,6 +343,8 @@ export interface BriefRoom {
 export const STUDIO_SOFA_MIN_M2 = 20;
 
 export interface BriefAllocation {
+    /** Bedrooms assigned to two adults, excluding single occupants and guest rooms. */
+    adultPairs: Set<string>;
     /** The set each room starts its ladder from, its main piece first. */
     pieces: Map<string, SelectedPiece[]>;
     /** What found no room, said plainly, e.g. a second bedroom that is not there. */
@@ -434,11 +438,16 @@ export const allocateApartmentBrief = (
         size?: SelectedPiece["size"],
     ) => beds.set(signature, [...(beds.get(signature) ?? []), { id, sleepers, size }]);
 
+    const adultPairs = new Set<string>();
     const adultGroups = Math.ceil(Math.max(0, brief.adults) / 2);
     const freeBedrooms = [...bedrooms];
     for (let group = 0; group < adultGroups; group += 1) {
         const room = freeBedrooms.shift();
-        if (room) addBed(room.signature, "double-bed", Math.min(2, brief.adults - group * 2));
+        if (room) {
+            const sleepers = Math.min(2, brief.adults - group * 2);
+            addBed(room.signature, "double-bed", sleepers);
+            if (sleepers === 2) adultPairs.add(room.signature);
+        }
     }
     const adultsLeft = Math.max(0, brief.adults - bedrooms.length * 2);
     if (adultsLeft > 0)
@@ -601,15 +610,21 @@ export const allocateApartmentBrief = (
             case "kitchen-living": {
                 const armchairs = Math.min(
                     2,
-                    Math.max(0, brief.armchairs ?? (room.areaM2 >= 20 ? 1 : 0)),
+                    Math.max(
+                        0,
+                        brief.armchairs ?? ((room.livingAreaM2 ?? room.areaM2) >= 20 ? 1 : 0),
+                    ),
                 );
                 pieces.set(room.signature, [
                     piece(sofaFor(brief.sofaSeats, room.areaM2)),
+                    ...(room.kind === "kitchen-living" ? [piece("dining-rect-four")] : []),
                     piece("coffee-table"),
                     ...(brief.tv === "none" ? [] : tvPieces(brief.tv)),
                     ...bookcase(room, true),
                     ...(armchairs > 0 ? [piece("armchair", armchairs)] : []),
-                    ...(room.areaM2 >= 26 ? [piece("dining-square-four")] : []),
+                    ...(room.kind === "living" && room.areaM2 >= 26
+                        ? [piece("dining-square-four")]
+                        : []),
                     ...desk,
                 ]);
                 break;
@@ -651,6 +666,7 @@ export const allocateApartmentBrief = (
     }
     return {
         pieces,
+        adultPairs,
         notes,
         ...(needs && hallway
             ? {

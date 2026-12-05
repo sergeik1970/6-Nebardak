@@ -5612,6 +5612,60 @@ test("a flat wider than ten metres, typed to the millimetre, takes a door and su
     await expect(page.locator("[data-draw-room-opening-kind='door']")).not.toHaveCount(0);
 });
 
+test("partition runs share their corner and meet a bearing wall at its face", async ({ page }) => {
+    await page.addInitScript(() => {
+        const wall = (
+            id: string,
+            x1: number,
+            y1: number,
+            x2: number,
+            y2: number,
+            loadBearing?: boolean,
+        ) => ({ id, start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, loadBearing });
+        localStorage.setItem(
+            "stylefinder:draw-room-editor:v1",
+            JSON.stringify({
+                wallThickness: 100,
+                segments: [
+                    wall("top", 3000, 2000, 9000, 2000, false),
+                    wall("right", 9000, 2000, 9000, 6000),
+                    wall("bottom-r", 9000, 6000, 5000, 6000),
+                    wall("bottom-l", 5000, 6000, 3000, 6000),
+                    wall("left", 3000, 6000, 3000, 2000, false),
+                    wall("first", 5000, 6000, 5000, 4800),
+                    wall("second", 5000, 4800, 5000, 4000, false),
+                    wall("third", 5000, 4000, 5000, 3000),
+                    wall("turn", 5000, 3000, 6500, 3000),
+                ],
+                doors: [],
+                windows: [],
+            }),
+        );
+    });
+    await page.goto("/planner/draw");
+    const wallsOnPlan = page.locator("[data-draw-room-wall-type='non-bearing']");
+    await expect(wallsOnPlan.first()).toBeVisible();
+    const result = await wallsOnPlan.evaluateAll((elements) => {
+        const walls = elements as SVGGeometryElement[];
+        const light = (x: number, y: number) =>
+            walls.some((wall) => wall.isPointInFill(new DOMPoint(x, y)));
+        const seam = (x: number, y: number) =>
+            walls.some((wall) => wall.isPointInStroke(new DOMPoint(x, y)));
+        return {
+            straightJoints: [4800, 4000].map((y) => light(5000, y) && !seam(5000, y)),
+            insideCorner: light(4975, 2975) && !seam(5000, 3000),
+            perimeterCorner: light(2975, 1975) && !seam(3000, 2000),
+            bearingJunction: light(5000, 5925) && !light(5000, 5975),
+        };
+    });
+    expect(result).toEqual({
+        straightJoints: [true, true],
+        insideCorner: true,
+        perimeterCorner: true,
+        bearingJunction: true,
+    });
+});
+
 test("a wall carries its own parameters and a narrow door warns about furniture", async ({
     page,
 }, testInfo) => {

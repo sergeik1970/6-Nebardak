@@ -6,11 +6,19 @@ import {
     type WindowOpening,
     type RadiatorObstacle,
     type Room,
+    type Rect,
 } from "@/shared/lib/furniture-planner";
 import { readFurniture, type DrawFurniture } from "./furniture";
 import { ensureUniqueOpeningIds } from "./opening-ids";
 
+export interface DrawingKitchen {
+    signature: string;
+    run: Rect;
+    passage: Rect;
+}
+
 export interface DrawingProjectScene {
+    kitchens?: DrawingKitchen[];
     segments: DrawWallSegment[];
     doors: DoorOpening[];
     windows: WindowOpening[];
@@ -23,6 +31,15 @@ const record = (v: unknown): v is Record<string, unknown> =>
     Boolean(v && typeof v === "object" && !Array.isArray(v));
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const point = (v: unknown) => record(v) && finite(v.x) && finite(v.y);
+const rect = (v: unknown) =>
+    record(v) && point(v) && finite(v.width) && v.width > 0 && finite(v.depth) && v.depth > 0;
+export const validDrawingKitchens = (value: unknown): value is DrawingKitchen[] =>
+    Array.isArray(value) &&
+    value.every(
+        (v) => record(v) && typeof v.signature === "string" && rect(v.run) && rect(v.passage),
+    ) &&
+    new Set(value.map((v) => v.signature)).size === value.length;
+
 const optionalLength = (v: unknown) => v === undefined || (finite(v) && v > 0);
 /** The wall card takes 50–600 mm; a file must open whatever the card could save. */
 const wallThickness = (v: unknown) =>
@@ -147,6 +164,7 @@ export function parseDrawingProject(text: string): DrawingProjectScene {
             ))
     )
         return fail();
+    if (s.kitchens !== undefined && !validDrawingKitchens(s.kitchens)) return fail();
     const furniture = readFurniture(s.furniture);
     if (
         s.furniture !== undefined &&

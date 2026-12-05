@@ -6,6 +6,7 @@ import {
 import { KITCHEN_BATH_DESIGN_ENABLED, isFurnitureOffered } from "./room-availability";
 
 export interface FurnitureMenuGroup {
+    featuredIn?: RoomKind;
     label: string;
     ids: string[];
 }
@@ -29,9 +30,10 @@ export const FURNITURE_MENU: FurnitureMenuSection[] = [
         label: "Гостиная и спальня",
         icon: "double-bed",
         groups: [
-            { label: "Кровати", ids: ["single-bed", "double-bed"] },
+            { label: "Кровати", featuredIn: "bedroom", ids: ["single-bed", "double-bed"] },
             {
                 label: "Диваны",
+                featuredIn: "living",
                 ids: ["sofa-two", "sofa-three", "sofa-four", "sofa-four-left", "sofa-bed"],
             },
             { label: "Кресла и пуфы", ids: ["armchair", "pouf"] },
@@ -59,6 +61,7 @@ export const FURNITURE_MENU: FurnitureMenuSection[] = [
                 ids: [
                     "dining-round-four",
                     "dining-square-four",
+                    "dining-rect-four",
                     "dining-oval-six",
                     "dining-rect-six",
                     "dining-table",
@@ -149,6 +152,10 @@ export const OFFERED_FURNITURE_MENU: FurnitureMenuSection[] = KITCHEN_BATH_DESIG
               .filter((group) => group.ids.length > 0),
       }));
 
+export const featuredFurnitureGroups = OFFERED_FURNITURE_MENU.flatMap(
+    (section) => section.groups,
+).filter((group) => group.featuredIn);
+
 const KIND_SECTIONS: Record<RoomKind, string[]> = {
     bedroom: ["living-bedroom", "wardrobe-hallway", "office"],
     living: ["living-bedroom", "appliances", "wardrobe-hallway"],
@@ -177,11 +184,19 @@ const byId = new Map(FURNITURE_CATALOG.map((definition) => [definition.id, defin
 export const menuGroupDefinitions = (group: FurnitureMenuGroup): FurnitureDefinition[] =>
     group.ids.map((id) => byId.get(id)!);
 
-/** Pieces whose name matches the query, in menu order. */
+const searchAliases: Partial<Record<string, string[]>> = {
+    "bedside-table": ["прикроватная тумбочка", "тумбочки"],
+};
+
+/** Match display names and everyday names, retaining menu order. */
 export function searchFurnitureMenu(query: string): FurnitureDefinition[] {
     const needle = query.trim().toLowerCase();
     if (!needle) return [];
     return OFFERED_FURNITURE_MENU.flatMap((section) =>
         section.groups.flatMap(menuGroupDefinitions),
-    ).filter((definition) => definition.label.toLowerCase().includes(needle));
+    ).filter((definition) =>
+        [definition.label, ...(searchAliases[definition.id] ?? [])].some((name) =>
+            name.toLowerCase().includes(needle),
+        ),
+    );
 }

@@ -157,7 +157,12 @@ SELECT format(
     schemaname, tablename, :'app_user'
 )
 FROM pg_tables
-WHERE schemaname = 'public' AND tablename = 'planner_observations' \gexec
+WHERE schemaname = 'public' AND tablename IN ('planner_observations', 'site_traffic_day') \gexec
+
+SELECT format('GRANT SELECT, UPDATE (day, salt) ON TABLE site_traffic_key TO %I', :'app_user')
+WHERE to_regclass('public.site_traffic_key') IS NOT NULL \gexec
+SELECT format('GRANT SELECT ON TABLE site_traffic_report TO %I', :'app_user')
+WHERE to_regclass('public.site_traffic_report') IS NOT NULL \gexec
 
 SELECT format(
     'GRANT USAGE ON SEQUENCE %I.%I TO %I',

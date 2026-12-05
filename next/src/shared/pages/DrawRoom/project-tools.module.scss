@@ -80,9 +80,10 @@
         color: #a63024;
     }
 }
-@media (max-width: 700px) {
+@media (max-width: 760px) {
     .bar {
-        gap: 6px;
+        flex-wrap: wrap;
+        gap: 3px 6px;
         padding: 3px 8px;
         font-size: 11px;
     }

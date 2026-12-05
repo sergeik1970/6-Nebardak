@@ -1,6 +1,8 @@
 import {
     FURNITURE_CATALOG,
+    TV_STAND_ID,
     getRotatedGeometry,
+    isTvOverStand,
     type ClearanceZone,
     type DrawWallSegment,
     type FurnitureDefinition,
@@ -112,6 +114,7 @@ export interface FurnitureConflict {
 
 /** The room furniture is being placed in, as clear rectangles in plan coordinates. */
 export interface FurnitureRoom {
+    kitchenZone?: { run: Rect; passage: Rect };
     name: string;
     kind?: RoomKind;
     rects: readonly { left: number; top: number; right: number; bottom: number }[];
@@ -160,6 +163,67 @@ export const furnitureEditableInRoom = (
     furnitureBelongsToRoom(item, room) ||
     !rooms.some((other) => furnitureBelongsToRoom(item, other));
 
+/** Resolve a tap beside a symbol, keeping neighbouring rooms and clearance zones out of its target. */
+export function pickFurnitureForTouch(
+    items: readonly DrawFurniture[],
+    room: FurnitureRoom,
+    point: { x: number; y: number },
+    minimumSize: number,
+): string | null {
+    let picked: string | null = null;
+    let nearest = Infinity;
+    for (const item of items) {
+        if (!furnitureBelongsToRoom(item, room)) continue;
+        for (const rect of furnitureGeometry(item).bodyRects) {
+            const dx = Math.max(
+                0,
+                Math.abs(point.x - item.x - rect.x - rect.width / 2) - rect.width / 2,
+            );
+            const dy = Math.max(
+                0,
+                Math.abs(point.y - item.y - rect.y - rect.depth / 2) - rect.depth / 2,
+            );
+            if (
+                dx > Math.max(0, minimumSize - rect.width) / 2 ||
+                dy > Math.max(0, minimumSize - rect.depth) / 2
+            )
+                continue;
+            const distance = dx * dx + dy * dy;
+            if (distance <= nearest) {
+                nearest = distance;
+                picked = item.id;
+            }
+        }
+    }
+    return picked;
+}
+
+const asPlacement = (piece: DrawFurniture) => ({
+    instanceId: piece.id,
+    definitionId: piece.definitionId,
+    x: piece.x,
+    y: piece.y,
+    rotation: piece.rotation,
+    width: piece.width,
+    depth: piece.depth,
+});
+
+const isScreen = (piece: DrawFurniture) =>
+    piece.definitionId !== TV_STAND_ID &&
+    furnitureDefinition(piece.definitionId)?.category === "media";
+
+/**
+ * A TV hangs on the wall over its stand and shares its footprint on the plan,
+ * as the planner lays it out; the overlap is not a collision.
+ */
+const tvHangsOverStand = (first: DrawFurniture, second: DrawFurniture) =>
+    (first.definitionId === TV_STAND_ID &&
+        isScreen(second) &&
+        isTvOverStand(asPlacement(second), asPlacement(first))) ||
+    (second.definitionId === TV_STAND_ID &&
+        isScreen(first) &&
+        isTvOverStand(asPlacement(first), asPlacement(second)));
+
 /** A partition keeps its own thickness; every other wall has the drawing's. */
 const wallThickness = (wall: DrawWallSegment, drawingThickness: number) =>
     wall.thickness ?? drawingThickness;
@@ -178,14 +242,6 @@ const wallRect = (wall: DrawWallSegment, drawingThickness: number): Rect => {
         depth: Math.abs(wall.end.y - wall.start.y) + thickness,
     };
 };
-
-/**
- * A TV hangs on the wall above its stand, as the solver places it: the two
- * share floor space on the plan by design. Without this every furnished
- * living room failed the apartment check and was left empty.
- */
-const hangsOver = (first: string, second: string) =>
-    (first === "tv" && second === "tv-console") || (first === "tv-console" && second === "tv");
 
 export function furnitureConflicts(
     item: DrawFurniture,
@@ -213,6 +269,20 @@ export function furnitureConflicts(
     }));
     const mounting = furnitureDefinition(item.definitionId)?.mounting;
     const candidates: FurnitureConflict[] = [
+        ...(room?.kitchenZone
+            ? [
+                  {
+                      kind: "furniture" as const,
+                      rect: room.kitchenZone.run,
+                      message: "Это место занимает кухонный гарнитур.",
+                  },
+                  {
+                      kind: "furniture" as const,
+                      rect: room.kitchenZone.passage,
+                      message: "Перед гарнитуром нужен свободный проход 1200 мм.",
+                  },
+              ]
+            : []),
         // A swinging door leaf passes under upper units.
         ...(mounting === "upper" ? [] : doorObstacles).map((rect) => ({
             kind: "door" as const,
@@ -237,7 +307,7 @@ export function furnitureConflicts(
                 (other) =>
                     other.id !== item.id &&
                     furnitureDefinition(other.definitionId)?.mounting === mounting &&
-                    !hangsOver(item.definitionId, other.definitionId),
+                    !tvHangsOverStand(item, other),
             )
             .flatMap((other) =>
                 furnitureGeometry(other).bodyRects.map((body) => ({
@@ -283,6 +353,8 @@ export interface FurniturePassage {
     need: number;
     /** Millimetres clear from the piece's face to the nearest obstacle. */
     free: number;
+    /** The shortest crossing, at the actual overlap with the limiting obstacle. */
+    crossing?: { x1: number; y1: number; x2: number; y2: number };
 }
 
 /** Positive-area intersection; pieces that only touch leave the passage open. */
@@ -367,8 +439,40 @@ export function furniturePassages(
                           ? face.left - (hit.x + hit.width)
                           : 0,
             );
-            const free = Math.max(0, Math.min(need, ...gaps));
-            return { itemId: item.id, label, rect, need, free: Math.round(free) };
+            const nearest = Math.min(need, ...gaps);
+            const free = Math.max(0, nearest);
+            const passage: FurniturePassage = {
+                itemId: item.id,
+                label,
+                rect,
+                need,
+                free: Math.round(free),
+            };
+            const hit = hits[gaps.indexOf(nearest)];
+            if (hit && passage.free < need) {
+                const x = hit.x + hit.width / 2;
+                const y = hit.y + hit.depth / 2;
+                if (side === "top" || side === "bottom") {
+                    const start = face[side];
+                    passage.crossing = {
+                        x1: x,
+                        y1: start,
+                        x2: x,
+                        y2: start + (side === "bottom" ? free : -free),
+                    };
+                } else if (side === "left" || side === "right") {
+                    const start = face[side];
+                    passage.crossing = {
+                        x1: start,
+                        y1: y,
+                        x2: start + (side === "right" ? free : -free),
+                        y2: y,
+                    };
+                } else {
+                    passage.crossing = { x1: x, y1: y, x2: x, y2: y };
+                }
+            }
+            return passage;
         };
         const hard = geometry.hardClearanceRects.map((zone) => measure(zone, zone.label));
         const either = geometry.alternativeClearanceRects.map((zone) => measure(zone, zone.label));

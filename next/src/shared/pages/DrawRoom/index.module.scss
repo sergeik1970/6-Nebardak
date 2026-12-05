@@ -373,6 +373,27 @@
     background: #fbfcfa;
 }
 
+.stepControls {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.stepNext {
+    flex: none;
+    min-height: 38px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 4px;
+    background: var(--draw-orange-strong);
+    color: white;
+    font: 760 12px/1 var(--font-primary);
+    cursor: pointer;
+    &:disabled {
+        opacity: 0.5;
+        cursor: default;
+    }
+}
 .stepTabs {
     min-width: 0;
     display: flex;
@@ -563,7 +584,15 @@
         min-width: 44px;
     }
 }
-@media (max-width: 700px) {
+@media (max-width: 760px) {
+    .stepControls {
+        order: 1;
+        flex: 1 0 100%;
+        justify-content: space-between;
+    }
+    .stepNext {
+        min-height: 44px;
+    }
     .stepTabs {
         margin-left: 0;
     }
@@ -607,6 +636,28 @@
     margin-left: 3px;
     color: #56666d;
     font: 800 10px/1 var(--font-primary);
+}
+.finishDoorSeries,
+.partitionAction {
+    flex: none;
+    min-height: 28px;
+    border: 1px solid var(--draw-orange);
+    border-radius: 4px;
+    padding: 4px 10px;
+    background: #fff0da;
+    color: #713c00;
+    font: inherit;
+    font-weight: 750;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+        color: #fff;
+        background: #884800;
+    }
+}
+.finishDoorSeries {
+    min-height: 44px;
 }
 .roomInspectorToggle,
 .roomInspectorReturnTools {
@@ -1392,6 +1443,24 @@
     gap: 9px;
     margin-bottom: 13px;
 }
+.openingInspector[data-draw-room-opening-inspector="door"] .openingInspectorHeading {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 82px) minmax(0, 72px) auto;
+    gap: 4px;
+    .openingInspectorMark {
+        display: none;
+    }
+}
+.repeatDoorButton {
+    max-width: 100px;
+    min-height: 44px;
+    border: 1px solid #bfcccf;
+    border-radius: 4px;
+    padding: 3px 7px;
+    background: #fff;
+    color: #43565d;
+    font: 760 12px/1.15 var(--font-primary);
+    cursor: pointer;
+}
 .openingInspectorMark {
     width: 34px;
     height: 34px;
@@ -1716,6 +1785,7 @@
 }
 .roomInspectorItem select {
     grid-column: 2;
+    scroll-margin-block: 6px;
     min-width: 0;
     min-height: 32px;
     border: 1px solid #bfcccf;
@@ -1723,6 +1793,12 @@
     color: var(--draw-graphite);
     background: #fff;
     font: 650 12px/1 var(--font-primary);
+}
+.roomDesignNote {
+    grid-column: 2;
+    margin: 0;
+    color: var(--draw-graphite);
+    font: 500 12px/1.4 var(--font-primary);
 }
 .roomInspectorItem input:focus-visible,
 .roomInspectorItem select:focus-visible {
@@ -1772,6 +1848,11 @@
     stroke: #22856b;
     stroke-width: 20;
     vector-effect: non-scaling-stroke;
+}
+@media (max-width: 900px) {
+    .rightAngleFeedback path {
+        stroke-width: 2px;
+    }
 }
 .rightAngleFeedback text {
     fill: #176b56;
@@ -2004,14 +2085,6 @@
     margin: 6px 12px;
     background: #4a5860;
 }
-.clearButton {
-    color: #d9e0df;
-}
-.clearButton:hover,
-.clearButton:focus-visible {
-    color: #fff;
-    background: #634139;
-}
 
 .statusBar {
     min-height: 40px;
@@ -2119,8 +2192,7 @@
         justify-content: center;
         padding: 0;
     }
-    .toolRail > .toolGroupButton > span,
-    .toolRail > .clearButton .toolCopy {
+    .toolRail > .toolGroupButton > span {
         display: none;
     }
     .toolRail .toolGroupPanel {
@@ -2140,20 +2212,22 @@
     .drawingArea[data-draw-room-overlay="keyboard"] .toolGroupPanel {
         display: none;
     }
-    .roomInspector {
+    .roomInspector:not([data-draw-room-result]) {
         display: none;
     }
     /* A selected opening needs the actual room, split H/S labels and
        dimension chains visible at the same time. Reserve a real right-hand
        editing pane instead of laying a full-width sheet over the CAD board. */
-    .drawingArea[data-draw-room-overlay="opening"] .canvasShell {
+    .drawingArea[data-draw-room-overlay="opening"] .canvasShell,
+    .drawingArea[data-draw-room-overlay="wall"] .canvasShell {
         right: 342px;
         /* The inspector is intentionally a child of the scene shell. Let that
            one panel occupy the reserved column without clipping it at the
            shell edge; the SVG itself keeps its own viewport. */
         overflow: visible;
     }
-    .drawingArea[data-draw-room-overlay="opening"] .openingInspector {
+    .drawingArea[data-draw-room-overlay="opening"] .openingInspector,
+    .drawingArea[data-draw-room-overlay="wall"] .openingInspector {
         top: 18px;
         /* `openingInspector` lives in `canvasShell`; its containing block is
            the narrowed drawing shell, not the whole drawing area. */
@@ -2207,18 +2281,14 @@
     .separator {
         margin: 0 1px;
     }
-    .primary {
-        width: 36px;
-        min-width: 36px !important;
-        padding: 0;
-        font-size: 0;
-        white-space: nowrap;
-    }
-    .primary::before {
-        content: "→";
-        font-size: 20px;
-        font-weight: 700;
-        line-height: 1;
+    .topTools .primary {
+        max-width: 50px;
+        padding: 0 4px;
+        color: var(--draw-graphite) !important;
+        background: transparent !important;
+        box-shadow: none;
+        font-size: 12px;
+        line-height: 1.1;
     }
     .resetDialogBackdrop {
         padding: 14px;
@@ -2233,6 +2303,21 @@
         gap: 6px;
         padding: 5px 10px;
         font-size: 11px;
+    }
+    .canvasMeta:has(.partitionAction) {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+
+        .partitionAction {
+            grid-row: 2;
+            grid-column: 1 / -1;
+            justify-self: start;
+            min-height: 36px;
+        }
+        .keyboardEntryTrigger {
+            grid-row: 1;
+            grid-column: 3;
+        }
     }
     .canvasNotice {
         font-weight: 750;
@@ -2277,6 +2362,18 @@
         bottom: 310px;
         height: calc(100% - 310px);
     }
+    .drawingArea[data-draw-room-overlay="wall"] {
+        --wall-inspector-height: min(156px, 32%);
+    }
+    .drawingArea[data-draw-room-overlay="wall"] .canvas {
+        bottom: calc(82px + var(--wall-inspector-height));
+        height: calc(100% - 82px - var(--wall-inspector-height));
+    }
+    .drawingArea[data-draw-room-overlay="wall"] .openingInspector {
+        left: 10px;
+        width: auto;
+        max-height: var(--wall-inspector-height);
+    }
     .openingInspector,
     .keyboardEntry {
         top: auto;
@@ -2286,6 +2383,31 @@
         max-height: 224px;
         overflow: auto;
         padding: 10px;
+    }
+    .openingInspector[data-draw-room-opening-inspector="door"] {
+        left: 10px;
+        width: auto;
+        .openingWidthHint {
+            display: none;
+        }
+        .openingControl input {
+            width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
+        }
+        .doorDirections,
+        .slidingSettings {
+            display: grid;
+            grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+            gap: 8px;
+        }
+        .doorDirections fieldset,
+        .slidingSettings select {
+            min-width: 0;
+        }
+        .slidingSettings select {
+            width: 100%;
+        }
     }
     .openingInspector {
         box-sizing: border-box;
@@ -2407,9 +2529,6 @@
         display: block;
         padding-left: 52px;
     }
-    .clearButton {
-        width: 25% !important;
-    }
     .roomInspector {
         top: auto;
         right: 10px;
@@ -2500,6 +2619,94 @@
     }
 }
 
+.mobileToolDock {
+    display: none;
+}
+.snapToggle {
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    font: 700 14px var(--font-primary);
+    cursor: pointer;
+}
+.snapToggle[aria-pressed="true"] {
+    color: #a5ebcd;
+}
+@media (min-width: 761px) and (max-width: 900px) {
+    .toolRail:not(:has(.toolGroupPanel)) {
+        display: none;
+    }
+}
+@media (max-width: 760px) {
+    .drawingArea[data-floating-tools][data-draw-room-overlay="tools"] .canvas {
+        bottom: 0;
+        height: 100%;
+    }
+    .topTools .dockedUndo {
+        display: none;
+    }
+    .toolRail,
+    .toolRail:hover,
+    .toolRail:focus-within {
+        right: 12px;
+        left: auto;
+        bottom: 10px;
+        width: max-content;
+        height: auto;
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+        pointer-events: none;
+    }
+    .mobileToolDock {
+        display: flex;
+        gap: 6px;
+    }
+    .mobileToolDock button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-width: 44px;
+        min-height: 44px;
+        padding: 0 12px;
+        border: 1px solid #46525a;
+        border-radius: 12px;
+        background: var(--draw-graphite);
+        color: #fff;
+        font: 750 14px var(--font-primary);
+        box-shadow: 0 2px 8px rgba(20, 29, 34, 0.18);
+        pointer-events: auto;
+    }
+    .mobileToolDock svg {
+        width: 20px;
+        height: 20px;
+    }
+    .mobileToolDock button:disabled {
+        color: #abb5b9;
+    }
+    .toolRail .toolGroupPanel {
+        left: auto;
+        right: 0;
+        bottom: calc(100% + 6px);
+        width: min(218px, calc(100vw - 44px));
+        border-radius: 12px;
+        background: var(--draw-graphite);
+        pointer-events: auto;
+    }
+    .toolRail[data-collapsed="true"] .toolGroupPanel,
+    .toolGroupPanel .toolButton[data-draw-room-tool="wall"] small,
+    .toolGroupPanel .toolButton[data-draw-room-tool="select"] small {
+        display: none;
+    }
+    .snapToggle {
+        width: 100%;
+        text-align: left;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .toolRail,
     .toolButton {
@@ -2572,6 +2779,15 @@
     }
 }
 
+.editor[data-furnishing="true"] {
+    .persistentWallDimensions,
+    .architecturalDimensions,
+    .closedBranchDimensions,
+    .liveWallDimensions,
+    .openingHeightTags {
+        opacity: 0.36;
+    }
+}
 .editor[data-show-dimensions="false"] {
     .persistentWallDimensions,
     .architecturalDimensions,
@@ -2593,19 +2809,10 @@
 }
 
 .wallLengthPanel {
-    position: absolute;
-    z-index: 5;
-    top: 14px;
-    right: 16px;
-    width: 250px;
-    max-width: calc(100% - 100px);
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 14px;
-    background: #fffdfa;
-    border: 1px solid #bbc6c4;
-    border-radius: 6px;
+    gap: 6px;
+    margin-top: 10px;
     font-size: 13px;
     label {
         display: flex;
@@ -2918,33 +3125,83 @@
     color: #6a7b80;
     font-size: 12px;
 }
-.resultActions {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    margin-top: 12px;
-    button {
-        min-height: 36px;
-        border: 1px solid var(--draw-orange-strong);
-        color: #fff;
+.resultViewToggle {
+    min-height: 36px;
+    padding: 6px 12px;
+    border: 1px solid var(--draw-orange-strong);
+    border-radius: 4px;
+    background: var(--sf-color-surface);
+    color: var(--sf-color-brand-active);
+    font: 700 13px/1.2 var(--font-primary);
+    cursor: pointer;
+
+    &[aria-pressed="true"] {
         background: var(--draw-orange-strong);
-        font: 760 13px/1 var(--font-primary);
-        cursor: pointer;
+        color: white;
     }
-    button + button {
-        color: #8a4900;
-        background: #fff;
+}
+.resultHeading {
+    position: sticky;
+    top: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    background: #fffdfa;
+    b,
+    small {
+        display: block;
     }
-    button:disabled {
+    b {
+        font-size: 14px;
+    }
+    small {
+        color: #66787e;
+        font-size: 11px;
+    }
+}
+.resultMore,
+.resultDownload {
+    flex: none;
+    white-space: nowrap;
+}
+.resultMore {
+    min-height: 44px;
+    border: 0;
+    padding: 0 4px;
+    color: #874200;
+    background: transparent;
+    font: 700 12px/1.2 var(--font-primary);
+    cursor: pointer;
+}
+.resultDownload,
+.resultPrint {
+    min-height: 44px;
+    padding: 6px 12px;
+    border: 1px solid var(--draw-orange-strong);
+    border-radius: 4px;
+    color: #fff;
+    background: var(--draw-orange-strong);
+    font: 760 13px/1 var(--font-primary);
+    cursor: pointer;
+    &:disabled {
         opacity: 0.6;
         cursor: progress;
     }
 }
+.resultPrint {
+    margin-top: 12px;
+    color: #8a4900;
+    background: #fff;
+}
 .resultStatus {
-    min-height: 16px;
-    margin: 8px 0 0;
+    margin: 0;
     color: #42735c;
     font-size: 12px;
+    &:not(:empty) {
+        margin-bottom: 6px;
+    }
 }
 .printSheet {
     display: none;
@@ -2972,6 +3229,19 @@
         height: auto;
         break-after: page;
     }
+}
+
+.kitchenRun {
+    fill: #d5e2d9;
+    stroke: #536e60;
+    stroke-width: 16;
+}
+
+.kitchenPassage {
+    fill: rgba(92, 132, 109, 0.06);
+    stroke: #81988a;
+    stroke-width: 10;
+    stroke-dasharray: 44 28;
 }
 
 // «Привязки»: the planner's magnets, on or off for this browser.
@@ -3198,5 +3468,105 @@
     .dimensionEditor input {
         min-height: 44px;
         font-size: 16px;
+    }
+}
+.roomInspector.resultExpanded {
+    box-sizing: border-box;
+    top: auto;
+    bottom: 10px;
+    max-height: calc(100% - 20px);
+    width: min(460px, calc(100% - 20px));
+}
+
+// Keep the drawing and its scrollable inventory alongside each other on a short phone.
+@media (orientation: landscape) and (max-height: 540px) {
+    .drawingArea[data-draw-room-overlay="regions"]:has([data-draw-room-result]) {
+        --inventory-width: min(48%, 360px);
+        .canvas {
+            inset: 0 auto 0 8px;
+            width: calc(100% - var(--inventory-width) - 20px);
+            height: 100%;
+        }
+        .roomInspector {
+            inset: 4px 6px 4px auto;
+            width: var(--inventory-width);
+            max-height: none;
+            padding: 6px 8px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            align-items: stretch;
+            > * {
+                flex-shrink: 0;
+            }
+            .resultHeading {
+                gap: 4px;
+                padding-bottom: 2px;
+            }
+            .resultRoom {
+                padding-block: 4px;
+                h3 {
+                    margin-bottom: 2px;
+                }
+            }
+            .resultViewToggle,
+            .resultPrint {
+                order: 1;
+                align-self: flex-start;
+            }
+        }
+        .roomInspector.resultExpanded {
+            width: max(var(--inventory-width), 60%);
+        }
+    }
+    .editor:has([data-draw-room-result]) {
+        .stepControls {
+            flex: 1 1 0;
+        }
+        .statusBar {
+            display: flex;
+            white-space: nowrap;
+        }
+        .appBar,
+        .statusBar {
+            min-height: 0;
+            padding-block: 2px;
+        }
+    }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+    .editor[data-furnishing="true"] {
+        --furniture-sidebar-width: min(38%, 300px);
+        .canvas {
+            inset: 0 auto 0 6px;
+            width: calc(100% - var(--furniture-sidebar-width) - 18px);
+            height: 100%;
+        }
+        .stepControls {
+            flex: 1 1 0;
+        }
+        .statusBar {
+            display: flex;
+            white-space: nowrap;
+        }
+        .appBar,
+        .statusBar {
+            min-height: 0;
+            padding-block: 2px;
+        }
+    }
+}
+
+@media (max-width: 760px) {
+    .editor[data-furnishing="true"] .tutorialHint {
+        display: none;
+    }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+    .editor:has([data-draw-room-result]) .tutorialHint,
+    .editor[data-furnishing="true"] .tutorialHint {
+        display: none;
     }
 }
