@@ -3451,7 +3451,7 @@ test("a radiator is placed on the drawing, keeps furniture away and stays after 
     await expect(radiator).toHaveCount(1);
 });
 
-test("the result step lists each room's furniture, saves a PNG and prints the plan", async ({
+test("the result step lists each room's furniture, saves a PDF and prints the plan", async ({
     page,
 }, testInfo) => {
     test.skip(
@@ -3469,28 +3469,28 @@ test("the result step lists each room's furniture, saves a PNG and prints the pl
     await page.getByRole("button", { name: "Вместить" }).click();
     await page.locator("[data-draw-room-step='rooms']").click();
     const kinds = page.locator("[data-draw-room-region-item] select");
-    await kinds.nth(0).selectOption("kitchen");
+    await kinds.nth(0).selectOption("kitchen-living");
     await kinds.nth(1).selectOption("bedroom");
 
     await openFurnitureEditor(page);
-    await chooseFurniture(page, "kitchen-sink");
-    const sink = await getBoardScreenPoint(page, 5000, 2400);
-    await page.mouse.move(sink.x, sink.y);
-    await page.mouse.click(sink.x, sink.y);
+    await chooseFurniture(page, "pouf");
+    const spot = await getBoardScreenPoint(page, 5000, 2400);
+    await page.mouse.move(spot.x, spot.y);
+    await page.mouse.click(spot.x, spot.y);
     await expect(page.locator("[data-draw-furniture^='furniture-']")).toHaveCount(1);
 
     await page.locator("[data-draw-room-step='result']").click();
     const result = page.locator("[data-draw-room-result='true']");
     await expect(result.locator("[data-draw-room-result-room]")).toHaveCount(2);
     await expect(result.locator("[data-draw-room-result-room]").first()).toContainText(
-        "Мойка с тумбой 80 см",
+        "Пуф",
     );
     await expect(result.locator("[data-draw-room-result-room]").nth(1)).toContainText(
         "Мебели пока нет",
     );
 
     const download = page.waitForEvent("download");
-    await result.getByRole("button", { name: "Скачать чертежи (PDF)" }).click();
+    await result.getByRole("button", { name: "Скачать PDF", exact: true }).click();
     const file = await download;
     expect(file.suggestedFilename()).toMatch(/\.pdf$/);
     const bytes = await (await file.createReadStream()).toArray();
