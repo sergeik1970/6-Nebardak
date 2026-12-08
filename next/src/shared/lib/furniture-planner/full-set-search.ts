@@ -1,5 +1,6 @@
 import { getFurniture, relationTargetsDefinition } from "./catalog";
 import {
+    connectedPassageWidth,
     hasFurnishingAccess,
     breaksSearchRules,
     DEFAULT_BODY_GAP,
@@ -223,7 +224,9 @@ export function searchFullSet(
                 !validateLayout(actual, placements, preferences).valid
             )
                 return null;
-            return hasFurnishingAccess(actual, placements) ? placements : null;
+            return hasFurnishingAccess(actual, placements, connectedPassageWidth(preferences))
+                ? placements
+                : null;
         };
         const placements = tryComplete(chosenPlacements, 0);
         return placements ? { placements, kitchen, exploredNodes: nodes } : null;

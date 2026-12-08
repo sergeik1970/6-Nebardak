@@ -11,6 +11,7 @@ import {
     buildPlanSheets,
     getDoorHandedness,
 } from "./plan-sheets";
+import { getDwgFurnitureSymbol } from "./dwg-furniture-symbols";
 import { getDrawRoomRegions } from "./room-regions";
 import {
     FALLBACK_FACE,
@@ -272,6 +273,9 @@ const letterHeights = (svg: string) =>
 
 /** One plain room, so the only places a size can come from are the dimensions. */
 const plain: Room = { ...room, partitions: [], doors: [], windows: [] };
+/** The sheet without the pieces' own dimensions (from the DWG library). */
+const withoutFurnitureDims = (svg: string) =>
+    svg.replace(/<g data-furniture-dims="[^"]*">.*?<\/g>/g, "");
 
 describe("plan sheets as drawings", () => {
     it("letters every sheet in GOST heights only", () => {
@@ -310,9 +314,98 @@ describe("plan sheets as drawings", () => {
         expect(furniture.svg).toContain(">4200<");
         // Window and door chains along the outside.
         expect(furniture.svg).toContain(">1500<");
+        // The pieces' own dimensions aside, the same figures as the measurement plan.
         const figures = (svg: string) =>
-            Array.from(svg.matchAll(/>(\d{3,5})</g), (match) => match[1]).sort();
+            Array.from(
+                withoutFurnitureDims(svg).matchAll(/>(\d{3,5})</g),
+                (match) => match[1],
+            ).sort();
         expect(figures(furniture.svg)).toEqual(figures(measurement.svg));
+    });
+
+    it("dimensions each piece as the DWG library does, figures upright and off the wall", () => {
+        const spec = buildDrawingPlanSpecification({
+            room: plain,
+            placements: [
+                { instanceId: "bed", definitionId: "double-bed", x: 1000, y: 0, rotation: 0 },
+                {
+                    instanceId: "wardrobe",
+                    definitionId: "wardrobe-medium",
+                    x: 0,
+                    y: 2000,
+                    rotation: 270,
+                    width: 1500,
+                    depth: 600,
+                },
+                { instanceId: "sofa", definitionId: "sofa-three", x: 3000, y: 3000, rotation: 180 },
+            ],
+            conflictCount: 0,
+            generatedAt: "2026-12-05T12:00:00.000Z",
+        });
+        const sheet = buildPlanSheets(spec)[1];
+        const group = (id: string) =>
+            new RegExp(`<g data-furniture-dims="${id}">(.*?)</g>`).exec(sheet.svg)?.[1] ?? "";
+        const shown = (id: string) =>
+            Array.from(group(id).matchAll(/>(\d{3,5})</g), (match) => Number(match[1])).sort();
+        expect(shown("bed")).toEqual([1800, 2000]);
+        expect(shown("wardrobe")).toEqual([1500, 600]);
+        expect(shown("sofa")).toEqual([2200, 950]);
+        // Upright: never turned past a quarter, whatever the piece's rotation.
+        for (const id of ["bed", "wardrobe", "sofa"])
+            for (const [, angle] of Array.from(group(id).matchAll(/rotate\((-?[\d.]+)/g)))
+                expect(Math.abs(Number(angle))).toBeLessThanOrEqual(90);
+        // The wardrobe's 1500 stood on its wall side: it folds back into the room,
+        // its figures clear of the wall.
+        const rooms = roomsOnPaper(sheet, plain).flat();
+        const left = Math.min(...rooms.map((rect) => rect.left));
+        const xs = Array.from(group("wardrobe").matchAll(/<text x="([\d.]+)"/g), (m) =>
+            Number(m[1]),
+        );
+        expect(xs.length).toBeGreaterThan(0);
+        xs.forEach((x) => expect(x).toBeGreaterThan(left));
+    });
+
+    it("draws furniture with the designer's DWG symbols, line art only where they have none", () => {
+        const spec = buildDrawingPlanSpecification({
+            room,
+            placements: [
+                {
+                    instanceId: "bed",
+                    definitionId: "double-bed",
+                    x: 400,
+                    y: 400,
+                    rotation: 0 as const,
+                },
+                {
+                    instanceId: "sink",
+                    definitionId: "kitchen-sink",
+                    x: 3400,
+                    y: 200,
+                    rotation: 0 as const,
+                },
+            ],
+            conflictCount: 0,
+            generatedAt: "2026-11-01T12:00:00.000Z",
+        });
+        const bed = getDwgFurnitureSymbol("double-bed", 1800, 2000)!;
+        const furniture = buildPlanSheets(spec, {
+            furnitureArt: (item) => `<path d="M0 0" data-art="${item.definitionId}"/>`,
+        })[1].svg;
+        expect(furniture).toContain(`d="${bed.d}"`);
+        expect(furniture).not.toContain('data-art="double-bed"');
+        expect(furniture).toContain('data-art="kitchen-sink"');
+    });
+
+    it("dimensions in the DWG's «Арх» style: 2.5 mm ticks, 1.25 mm overshoot", () => {
+        const furniture = withoutFurnitureDims(buildPlanSheets(specification())[1].svg);
+        const ticks = Array.from(
+            furniture.matchAll(
+                /<line x1="([\d.-]+)" y1="([\d.-]+)" x2="([\d.-]+)" y2="([\d.-]+)" stroke="#1a1a1a" stroke-width="0.5"\/>/g,
+            ),
+            ([, x1, y1, x2, y2]) => [Number(x2) - Number(x1), Number(y1) - Number(y2)],
+        ).filter(([dx, dy]) => Math.abs(dx - dy) < 0.01 && dx > 0);
+        expect(ticks.length).toBeGreaterThan(0);
+        ticks.forEach(([dx]) => expect(dx).toBeCloseTo(2.5, 2));
     });
 
     it("gives every room its clear width and depth inside, a lone room too", () => {
@@ -425,14 +518,11 @@ describe("plan sheets as drawings", () => {
         letterHeights(svg).forEach((height) => expect(height).toBeGreaterThanOrEqual(2.5));
     });
 
-    it("numbers furniture in 6 mm tags with 3.5 mm figures", () => {
+    it("draws no numbered squares on the furniture, only the rooms' round tags", () => {
         const plan = buildPlanSheets(specification(1))[1].svg;
-        expect(plan).toMatch(
-            new RegExp(
-                `<rect [^>]*width="6" height="6" fill="#fff" stroke="#1a1a1a" stroke-width="0.18"/><text [^>]*font-size="${emFor(3.5)}" text-anchor="middle" font-weight="400">1<`,
-            ),
-        );
-        // Rooms get bigger round tags too: 5 mm figures in a 10 mm circle.
+        expect(plan).not.toMatch(/<rect [^>]*width="6" height="6" fill="#fff"/);
+        expect(plan).not.toContain("Позиция по спецификации мебели");
+        // Rooms keep their round tags: 5 mm figures in a 10 mm circle.
         expect(plan).toMatch(
             new RegExp(`<circle [^>]*r="5"[^>]*/><text [^>]*font-size="${emFor(5)}"[^>]*>1<`),
         );
@@ -447,7 +537,7 @@ describe("plan sheets as drawings", () => {
         );
     });
 
-    it("tags a piece too small for its number just outside, with a leader", () => {
+    it("leaves a small piece untagged: no leader, no square beside it", () => {
         const flat: Room = { ...plain, width: 16_000, depth: 9_000 };
         const table = buildDrawingPlanSpecification({
             room: flat,
@@ -465,16 +555,8 @@ describe("plan sheets as drawings", () => {
             generatedAt: "2026-11-01T12:00:00.000Z",
         });
         const plan = buildPlanSheets(table)[1].svg;
-        const scale = scaleOf(plan);
-        expect(400 / scale).toBeLessThan(7.5);
-        const dot = /<circle cx="([\d.]+)" cy="([\d.]+)" r="0.45"/.exec(plan);
-        expect(dot).not.toBeNull();
-        const tag = /<rect x="([\d.]+)" y="([\d.]+)" width="6" height="6"/.exec(plan)!;
-        const [tagX, tagY] = [Number(tag[1]), Number(tag[2])];
-        const [dotX, dotY] = [Number(dot![1]), Number(dot![2])];
-        // The tag stands off the piece, not on top of it.
-        const inside = dotX > tagX && dotX < tagX + 6 && dotY > tagY && dotY < tagY + 6;
-        expect(inside).toBe(false);
+        expect(plan).not.toMatch(/<circle [^>]*r="0.45"/);
+        expect(plan).not.toMatch(/<rect [^>]*width="6" height="6"/);
     });
 
     it("draws the window frame at the measured reveal from the room's face", () => {

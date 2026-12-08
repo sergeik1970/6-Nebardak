@@ -20,6 +20,8 @@ test.beforeEach(async ({ page }) => {
         document.addEventListener("DOMContentLoaded", () => document.head.append(style));
         try {
             localStorage.setItem("stylefinder:tutorial-hint-dismissed:v1", "1");
+            // The help tour on «Итог» takes focus; it is tested in planner-tutorials.spec.ts.
+            localStorage.setItem("stylefinder:help-tour-seen:v1", "1");
         } catch {
             // about:blank before the first navigation has no storage.
         }
@@ -5324,9 +5326,12 @@ test("a piece auto layout cannot fit stays on the plan for the next try", async 
 
     // The armchair is still there, and the column says why it found no spot.
     await expect(pieces).toHaveCount(4);
-    await expect(auto.getByRole("status")).toContainText(
-        "Кресло, схема 900 × 900 мм: нет подходящего места (нужно 700 мм спереди, не у окна) — оставлено на прежнем месте, передвиньте вручную.",
+    // The designer's rules also keep 750 mm in front of the dresser, so it may stay too.
+    const status = auto.getByRole("status");
+    await expect(status).toContainText(
+        "Кресло, схема 900 × 900 мм: нет подходящего места (нужно 700 мм спереди, не у окна)",
     );
+    await expect(status).toContainText("оставлено на прежнем месте, передвиньте вручную.");
     // The next try counts it again.
     await expect(auto.locator("[data-auto-layout-item='armchair']")).toBeVisible();
 });

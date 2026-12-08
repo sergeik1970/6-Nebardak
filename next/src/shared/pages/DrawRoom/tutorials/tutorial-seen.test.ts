@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+    HELP_TOUR_SEEN_KEY,
     TUTORIAL_HINT_DISMISSED_KEY,
     TUTORIAL_SEEN_KEY,
     dismissTutorialHint,
     hasSeenTutorial,
+    markHelpTourSeen,
     markTutorialSeen,
     readSeenTutorials,
+    shouldOfferHelpTour,
     shouldOfferTutorialHint,
 } from "./tutorial-seen";
 
@@ -97,5 +100,29 @@ describe("first-visit tutorial hint", () => {
         });
         expect(shouldOfferTutorialHint()).toBe(false);
         expect(() => dismissTutorialHint()).not.toThrow();
+    });
+});
+
+describe("help tour flag", () => {
+    it("offers the tour of the «?» buttons once per browser", () => {
+        const storage = memoryStorage();
+        vi.stubGlobal("localStorage", storage);
+        expect(shouldOfferHelpTour()).toBe(true);
+        markHelpTourSeen();
+        expect(storage.getItem(HELP_TOUR_SEEN_KEY)).toBe("1");
+        expect(shouldOfferHelpTour()).toBe(false);
+    });
+
+    it("stays quiet without storage", () => {
+        vi.stubGlobal("localStorage", {
+            getItem: () => {
+                throw new Error("blocked");
+            },
+            setItem: () => {
+                throw new Error("blocked");
+            },
+        });
+        expect(shouldOfferHelpTour()).toBe(false);
+        expect(() => markHelpTourSeen()).not.toThrow();
     });
 });

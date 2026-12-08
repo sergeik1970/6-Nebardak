@@ -15,7 +15,13 @@ export {
 } from "./kitchen-zone";
 import { searchFullSet } from "./full-set-search";
 import { buildFurnitureInstances, getFurniture } from "./catalog";
-import { breaksSearchRules, hasFurnishingAccess, getBounds, validateLayout } from "./geometry";
+import {
+    breaksSearchRules,
+    connectedPassageWidth,
+    hasFurnishingAccess,
+    getBounds,
+    validateLayout,
+} from "./geometry";
 import { getLayoutStructureSignature } from "./layout-identity";
 import { getRoomArea } from "./room-geometry";
 import {
@@ -26,6 +32,7 @@ import {
     solveRoomVariants,
     solveWithPreferredPlacementFallback,
 } from "./solver";
+import { seededUnit, shakeSelection } from "./placement-rules";
 import type {
     FurnitureInstance,
     FurnitureSelection,
@@ -56,7 +63,7 @@ export interface RoomBrief {
 
 export type FurnishableRoomKind = Extract<
     RoomKind,
-    "bedroom" | "living" | "kitchen-living" | "children" | "office" | "hallway"
+    "bedroom" | "living" | "kitchen-living" | "children" | "office" | "hallway" | "wardrobe-room"
 >;
 
 export const isFurnishableRoomKind = (kind: RoomKind | undefined): kind is FurnishableRoomKind =>
@@ -65,7 +72,8 @@ export const isFurnishableRoomKind = (kind: RoomKind | undefined): kind is Furni
     kind === "kitchen-living" ||
     kind === "children" ||
     kind === "office" ||
-    kind === "hallway";
+    kind === "hallway" ||
+    kind === "wardrobe-room";
 
 export interface SelectedPiece {
     definitionId: string;
@@ -156,6 +164,8 @@ export const fullFurnitureSet = (
         }
         case "hallway":
             return [piece("wardrobe-medium")];
+        case "wardrobe-room":
+            return wardrobeRoomSet(areaM2);
         case "office":
             return [
                 piece("desk"),
@@ -164,6 +174,22 @@ export const fullFurnitureSet = (
             ];
     }
 };
+
+/**
+ * A walk-in wardrobe: its walls lined with wardrobes and a dresser, never a bed
+ * or a sofa. The first wardrobe is the main piece.
+ */
+export const wardrobeRoomSet = (areaM2: number): SelectedPiece[] =>
+    areaM2 < 5
+        ? [piece("wardrobe-medium"), piece("wardrobe-small")]
+        : areaM2 < 8
+          ? [piece("wardrobe-large"), piece("wardrobe-medium"), piece("dresser")]
+          : [
+                piece("wardrobe-large"),
+                piece("wardrobe-corner"),
+                piece("wardrobe-medium"),
+                piece("dresser"),
+            ];
 
 /**
  * What a person may rank in the brief: the rungs that touch what matters
@@ -408,6 +434,47 @@ const LADDERS: Record<FurnishableRoomKind, (Move | "wardrobe-sizes")[]> = {
             concern: "storage",
             definitionId: "wardrobe-small",
             reason: "шкафу не хватает места",
+        },
+    ],
+    // Extra wardrobes go before the main one shrinks; only the main one never goes.
+    "wardrobe-room": [
+        {
+            kind: "less",
+            concern: "storage",
+            definitionId: "dresser",
+            reason: "комоду не хватает места",
+        },
+        {
+            kind: "less",
+            concern: "storage",
+            definitionId: "wardrobe-corner",
+            reason: "угловому шкафу не хватает места",
+        },
+        {
+            kind: "less",
+            concern: "storage",
+            definitionId: "wardrobe-small",
+            reason: "шкафу не хватает места",
+        },
+        {
+            kind: "less",
+            concern: "storage",
+            definitionId: "wardrobe-medium",
+            reason: "шкафу не хватает места",
+        },
+        {
+            kind: "swap",
+            concern: "storage",
+            definitionId: "wardrobe-large",
+            to: "wardrobe-medium",
+            reason: "большой шкаф не помещается",
+        },
+        {
+            kind: "swap",
+            concern: "storage",
+            definitionId: "wardrobe-medium",
+            to: "wardrobe-small",
+            reason: "средний шкаф не помещается",
         },
     ],
     office: [
@@ -732,8 +799,17 @@ const rectArea = (rect: Rect) => rect.width * rect.depth;
 export const livingAreaAfterKitchen = (room: Room, zone = kitchenZoneCandidates(room)[0]) =>
     getRoomArea(room) - (zone ? rectArea(zone.run) + rectArea(zone.passage) : 0);
 
-const preferencesFor = (kind: FurnishableRoomKind): LayoutPreferences =>
-    kind === "living" || kind === "kitchen-living" ? { tvTargetCategory: "living" } : {};
+const preferencesFor = (
+    kind: FurnishableRoomKind,
+    options: FurnishOptions = {},
+): LayoutPreferences => ({
+    ...(kind === "living" || kind === "kitchen-living"
+        ? { tvTargetCategory: "living" as const }
+        : {}),
+    ...(options.allowNarrowPassage ? { allowNarrowPassage: true } : {}),
+    ...(options.shakeSeed !== undefined ? { shakeSeed: options.shakeSeed } : {}),
+    ...options.preferences,
+});
 
 /** A set chosen elsewhere, e.g. by the apartment brief, and the person's ranking. */
 export interface FurnishOptions {
@@ -762,6 +838,20 @@ export interface FurnishOptions {
      * or swapped. Plans include it at this spot.
      */
     mainAt?: Placement;
+    /**
+     * «Встряхнуть»: a deterministic seed that varies which catalogue pieces and
+     * sizes the set takes, adds a few optional pieces and reorders the search,
+     * so each seed gives another plan. The same seed gives the same plan.
+     * When the shaken set does not fit in full, the room is furnished as without it.
+     */
+    shakeSeed?: number;
+    /** Let the passage from the door narrow to 600 mm when 700 mm leaves no plan. */
+    allowNarrowPassage?: boolean;
+    /**
+     * Layout preferences laid over the room kind's own, e.g. from the planner's
+     * «проходы 600 мм» checkbox. Its `shakeSeed` also shakes the set, as {@link shakeSeed} does.
+     */
+    preferences?: Partial<LayoutPreferences>;
 }
 
 /**
@@ -799,7 +889,7 @@ const furnishWithOriginalRun = (
     const baseline = original ? undefined : furnishings();
     if (baseline && full(baseline)) return baseline;
     const instances = selectionInstances(pieces);
-    const preferences = preferencesFor(kind);
+    const preferences = preferencesFor(kind, options);
     const found = searchFullSet(
         room,
         instances,
@@ -826,13 +916,48 @@ export const furnishRoom = (
     brief: RoomBrief = {},
     options: FurnishOptions = {},
 ): FurnishResult => {
+    const seed = options.shakeSeed ?? options.preferences?.shakeSeed;
+    // A pinned main piece or more plans of a shown rung keep the set as it was.
+    if (seed === undefined || options.rung !== undefined || options.mainAt)
+        return furnishRoomOnce(room, kind, brief, options);
+    const base = options.pieces ?? fullFurnitureSet(kind, getRoomArea(room) / 1_000_000, brief);
+    const shaken = shakeSelection(kind, base, seed);
+    const tries = [
+        [...shaken.pieces, ...shaken.extras.map((id) => piece(id))],
+        ...(shaken.extras.length ? [shaken.pieces] : []),
+    ];
+    for (const pieces of tries) {
+        const result = furnishRoomOnce(room, kind, brief, { ...options, pieces }, 0);
+        if (result.status === "furnished") return result;
+    }
+    return furnishRoomOnce(room, kind, brief, options);
+};
+
+/** The seed a room gets from the apartment's: each room shakes its own way. */
+export const roomShakeSeed = (seed: number, signature: string): number =>
+    Math.floor(seededUnit(seed, signature) * 2 ** 31);
+
+/**
+ * One set, as given: the original kitchen run first, then a shorter one. A
+ * constrained request, or a trial of the full set only, goes straight to the
+ * ladder.
+ */
+const furnishRoomOnce = (
+    room: Room,
+    kind: FurnishableRoomKind,
+    brief: RoomBrief,
+    options: FurnishOptions,
+    /** Only the first rungs, up to this one, with no partial fallback. */
+    lastRung?: number,
+): FurnishResult => {
     if (
+        lastRung !== undefined ||
         options.alternatives ||
         options.rung !== undefined ||
         options.mainAt ||
         options.excludedLayouts?.length
     )
-        return furnishConstrained(room, kind, brief, options);
+        return furnishConstrained(room, kind, brief, options, lastRung);
     const kept = furnishWithOriginalRun(room, kind, brief, options);
     const original = kept.kitchenZone;
     if (!original || !kept.placements.length) return kept;
@@ -841,7 +966,7 @@ export const furnishRoom = (
         options.pieces ??
         fullFurnitureSet(kind, livingAreaAfterKitchen(room, original) / 1_000_000, brief);
     const instances = selectionInstances(initial);
-    const preferences = preferencesFor(kind);
+    const preferences = preferencesFor(kind, options);
     for (
         let length = Math.max(original.run.width, original.run.depth);
         length > KITCHEN_RUN_MIN_MM;
@@ -863,7 +988,7 @@ export const furnishRoom = (
                 const actual = withKitchenZone(room, zone);
                 if (
                     validateLayout(actual, kept.placements, preferences).valid &&
-                    hasFurnishingAccess(actual, kept.placements)
+                    hasFurnishingAccess(actual, kept.placements, connectedPassageWidth(preferences))
                 )
                     return {
                         ...kept,
@@ -890,16 +1015,18 @@ export const furnishRoom = (
 const furnishConstrained = (
     room: Room,
     kind: FurnishableRoomKind,
-    brief: RoomBrief = {},
-    options: FurnishOptions = {},
+    brief: RoomBrief,
+    options: FurnishOptions,
+    /** Only the first rungs, up to this one, with no partial fallback. */
+    lastRung?: number,
 ): FurnishResult => {
     if (kind !== "kitchen-living")
-        return furnishWithin(room, kind, getRoomArea(room), brief, options);
+        return furnishWithin(room, kind, getRoomArea(room), brief, options, lastRung);
 
     const zones = kitchenZoneCandidates(room).slice(0, KITCHEN_ZONE_TRIALS);
     if (zones.length === 0)
         return {
-            ...furnishWithin(room, kind, getRoomArea(room), brief, options),
+            ...furnishWithin(room, kind, getRoomArea(room), brief, options, lastRung),
             kitchenZone: null,
         };
     const furnishAround = (zone: KitchenZone, lastRung?: number): FurnishResult => ({
@@ -924,11 +1051,15 @@ const furnishConstrained = (
     }
     // Each wall gets one try with the full set; only if none holds it does the
     // first wall walk the whole ladder. Walking it on every wall is what is slow.
+    let first: FurnishResult | undefined;
     for (const zone of zones) {
         const full = furnishAround(zone, 0);
         if (full.status === "furnished") return full;
+        first ??= full;
     }
-    return furnishAround(zones[0]);
+    // A trial of the full set only: the first wall says what found no room.
+    if (lastRung === 0 && first) return first;
+    return furnishAround(zones[0], lastRung);
 };
 
 const furnishWithin = (
@@ -941,12 +1072,10 @@ const furnishWithin = (
     lastRung?: number,
 ): FurnishResult => {
     const { mainAt } = options;
-    const variantSearch = Boolean(
-        options.alternatives ||
-            options.rung !== undefined ||
-            mainAt ||
-            options.excludedLayouts?.length,
-    );
+    // More plans of a shown rung, and alternatives beside a plain result, walk
+    // the same ladder as the plain call: rung n must be the set already on
+    // screen. Only a pinned main piece compares distinct cabinet models.
+    const variantSearch = Boolean(mainAt);
     // A pinned main piece keeps its size and its kind: rungs that would change it are not offered.
     const pieces = options.pieces ?? fullFurnitureSet(kind, areaMm2 / 1_000_000, brief);
     const steps = variantSearch
@@ -968,7 +1097,7 @@ const furnishWithin = (
             unplaced: [],
         };
     const ladder = lastRung === undefined ? fullLadder : fullLadder.slice(0, lastRung + 1);
-    const preferences = preferencesFor(kind);
+    const preferences = preferencesFor(kind, options);
     const mainFits = new Map<string, boolean>();
     const exactRung =
         options.rung === undefined
@@ -1090,7 +1219,9 @@ const furnishWithin = (
             ? result.status === "success"
                 ? result.variants
                 : []
-            : complete.filter((v) => hasFurnishingAccess(room, v.placements));
+            : complete.filter((v) =>
+                  hasFurnishingAccess(room, v.placements, connectedPassageWidth(preferences)),
+              );
         if (!variantSearch && complete.length && !variants.length) {
             const rerouted = searchFullSet(room, instances, preferences);
             if (rerouted)
@@ -1111,7 +1242,9 @@ const furnishWithin = (
             ? withoutArmchairs?.status === "success"
                 ? withoutArmchairs.variants
                 : []
-            : withoutArmchairs?.variants.filter((v) => hasFurnishingAccess(room, v.placements));
+            : withoutArmchairs?.variants.filter((v) =>
+                  hasFurnishingAccess(room, v.placements, connectedPassageWidth(preferences)),
+              );
         if (seated?.length) {
             const armchairs = instances.filter((instance) => instance.definitionId === "armchair");
             return withAlternatives({
@@ -1155,7 +1288,11 @@ const furnishWithin = (
         };
     }
     const fallback = solveWithPreferredPlacementFallback(room, instances, preferences);
-    const placements = hasFurnishingAccess(room, fallback.result.placements)
+    const placements = hasFurnishingAccess(
+        room,
+        fallback.result.placements,
+        connectedPassageWidth(preferences),
+    )
         ? fallback.result.placements
         : [];
     return {

@@ -10,6 +10,7 @@ import {
     withKitchenZone,
 } from "./furniture-selection";
 import {
+    MIN_CONNECTED_PASSAGE_WIDTH,
     analyzeConnectedAccess,
     getDoorFurnitureObstacles,
     getWorldBodyRects,
@@ -36,7 +37,8 @@ describe("furniture selection", () => {
         ["facing", 2800],
         ["side-door", 2800],
         ["corner-door", 2800],
-        ["radiator", 2800],
+        // The designer's TV distance and windows take 200 mm more of the run here.
+        ["radiator", 2600],
         ["two-windows", 2600],
         ["long-window", 2400],
     ] as const)(
@@ -74,7 +76,14 @@ describe("furniture selection", () => {
                 expect(
                     validateLayout(actual, placements, { tvTargetCategory: "living" }).valid,
                 ).toBe(true);
-                expect(analyzeConnectedAccess(actual, placements, "full-width")).toMatchObject({
+                expect(
+                    analyzeConnectedAccess(
+                        actual,
+                        placements,
+                        MIN_CONNECTED_PASSAGE_WIDTH,
+                        "full-width",
+                    ),
+                ).toMatchObject({
                     applicable: true,
                     connected: true,
                 });
@@ -134,7 +143,12 @@ describe("furniture selection", () => {
             for (const variant of result.variants) {
                 expect(validateLayout(actual, variant.placements).valid).toBe(true);
                 expect(
-                    analyzeConnectedAccess(actual, variant.placements, "full-width"),
+                    analyzeConnectedAccess(
+                        actual,
+                        variant.placements,
+                        MIN_CONNECTED_PASSAGE_WIDTH,
+                        "full-width",
+                    ),
                 ).toMatchObject({ applicable: true, connected: true });
             }
         },
@@ -358,7 +372,7 @@ describe("furniture selection", () => {
         };
 
         it.each([1200, 1250])(
-            "keeps the full set with dining on either side of the Ryazansky kitchen (return at %i mm)",
+            "keeps the full set and a full-length kitchen in the Ryazansky kitchen (return at %i mm)",
             (wallReturn) => {
                 const room: Room = {
                     width: 6200,
@@ -396,10 +410,16 @@ describe("furniture selection", () => {
                     rung: 0,
                     step: { changes: [] },
                 });
+                // The designer's rules (TV at 2735 mm or more, nothing over a
+                // window) leave the first wall too tight for the set, so the
+                // kitchen keeps its length on another wall.
                 const zone = result.kitchenZone!;
-                expect(zone.passage).toEqual({ x: 600, y: 0, width: 1200, depth: 2150 });
-                const sides = new Set<boolean>();
-                const facings = new Set<number>();
+                const original = kitchenZoneCandidates(room)[0];
+                expect(Math.max(zone.run.width, zone.run.depth)).toBe(
+                    Math.max(original.run.width, original.run.depth),
+                );
+                expect(Math.min(zone.passage.width, zone.passage.depth)).toBe(1200);
+                expect(result.variants.length).toBeGreaterThan(0);
                 for (const variant of result.variants) {
                     const ids = variant.placements.map((p) => p.definitionId).sort();
                     expect(ids).toEqual(
@@ -412,21 +432,12 @@ describe("furniture selection", () => {
                             "dining-rect-four",
                         ].sort(),
                     );
-                    const table = variant.placements.find(
-                        (p) => p.definitionId === "dining-rect-four",
-                    )!;
-                    const sofa = variant.placements.find((p) => p.definitionId === "sofa-three")!;
-                    const tableBox = getWorldBodyRects(table)[0];
-                    sides.add(tableBox.x + tableBox.width / 2 < room.width / 2);
-                    facings.add(sofa.rotation);
                     expect(
                         validateLayout(withKitchenZone(room, zone), variant.placements, {
                             tvTargetCategory: "living",
                         }).valid,
                     ).toBe(true);
                 }
-                expect(sides.size).toBe(2);
-                expect(facings).toEqual(new Set([0, 180]));
             },
         );
 
