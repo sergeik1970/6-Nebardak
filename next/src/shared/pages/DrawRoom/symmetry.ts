@@ -132,6 +132,7 @@ export const symmetrizeRoom = ({
         result.push(copy);
         mirrored += 1;
     });
+    if (!mirrored) return { furniture: [...furniture], mirrored, skipped, removed: 0 };
     return { furniture: result, mirrored, skipped, removed: furniture.length - kept.length };
 };
 

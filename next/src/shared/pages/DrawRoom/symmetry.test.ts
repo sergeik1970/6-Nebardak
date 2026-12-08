@@ -183,6 +183,28 @@ describe("symmetrizeRoom", () => {
         expect(result.furniture.map((item) => item.id)).toEqual(["left", "pinned"]);
     });
 
+    it.each([false, true])(
+        "keeps the existing half when no copy lands (has source: %s)",
+        (hasSource) => {
+            const furniture = [chair("right", 2600)];
+            if (hasSource) furniture.push(chair("left", 100));
+            const result = symmetrizeRoom({
+                furniture,
+                room,
+                axis,
+                source: "start",
+                fits: () => false,
+                makeId: (original) => `${original.id}-mirror`,
+            });
+            expect(result).toEqual({
+                furniture,
+                mirrored: 0,
+                skipped: Number(hasSource),
+                removed: 0,
+            });
+        },
+    );
+
     it("leaves pieces on the axis and in other rooms alone", () => {
         const elsewhere = chair("kitchen", 6000);
         const result = symmetrizeRoom({
