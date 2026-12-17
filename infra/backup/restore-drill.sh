@@ -15,7 +15,7 @@ CONFIG=${STYLEFINDER_DRILL_CONFIG:-$HOME/.config/stylefinder/drill.env}
 [ -f "$CONFIG" ] && . "$CONFIG"
 
 : "${AGE_IDENTITY:?Set AGE_IDENTITY (path to the age private key) in $CONFIG}"
-POSTGRES_IMAGE=postgres:16.15-alpine3.24@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+POSTGRES_IMAGE=postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
 EMPTY_SHA=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 
 WORK=$(mktemp -d)

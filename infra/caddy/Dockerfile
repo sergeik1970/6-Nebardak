@@ -24,10 +24,12 @@ COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 
 # The base image's brotli-libs 1.2.0-r0 has CVE-2026-111497 (out-of-bounds
 # write in the decoder) and its curl 8.22.0-r0 has CVE-2026-92392 (HTTP/2
-# upload use-after-free); take the fixed Alpine packages until upstream does.
+# upload use-after-free); take the fixed Alpine packages until upstream does,
+# and upgrade the rest of the base (BusyBox, musl, zlib...) the same way.
 # COPY drops file capabilities; restore the one upstream sets so the
 # non-root user can still bind 80/443.
-RUN apk add --no-cache --upgrade "brotli-libs>=1.2.1-r0" "curl>=8.23.0-r0" "libcurl>=8.23.0-r0" \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache --upgrade "brotli-libs>=1.2.1-r0" "curl>=8.23.0-r0" "libcurl>=8.23.0-r0" \
     && setcap cap_net_bind_service=+ep /usr/bin/caddy \
     && addgroup -S -g 10001 caddy \
     && adduser -S -D -h /home/caddy -s /sbin/nologin -u 10001 -G caddy caddy \

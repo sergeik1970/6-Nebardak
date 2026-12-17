@@ -3482,9 +3482,7 @@ test("the result step lists each room's furniture, saves a PDF and prints the pl
     await page.locator("[data-draw-room-step='result']").click();
     const result = page.locator("[data-draw-room-result='true']");
     await expect(result.locator("[data-draw-room-result-room]")).toHaveCount(2);
-    await expect(result.locator("[data-draw-room-result-room]").first()).toContainText(
-        "Пуф",
-    );
+    await expect(result.locator("[data-draw-room-result-room]").first()).toContainText("Пуф");
     await expect(result.locator("[data-draw-room-result-room]").nth(1)).toContainText(
         "Мебели пока нет",
     );

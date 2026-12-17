@@ -179,7 +179,7 @@ services:
         logging: *default-logging
 
     db:
-        image: postgres:16.15-alpine3.24@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+        image: postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
         environment:
             POSTGRES_DB: "${POSTGRES_DB:?Set POSTGRES_DB in .env.server}"
             POSTGRES_USER: "${POSTGRES_ADMIN_USER:?Set POSTGRES_ADMIN_USER in .env.server}"
@@ -202,7 +202,7 @@ services:
         logging: *default-logging
 
     db-roles:
-        image: postgres:16.15-alpine3.24@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+        image: postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
         profiles: ["tools"]
         user: "999:999"
         environment:

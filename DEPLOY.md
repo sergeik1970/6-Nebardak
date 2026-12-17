@@ -426,7 +426,7 @@ sudo chmod 600 "$BACKUP_FILE"
 sudo test -s "$BACKUP_FILE"
 sudo docker run --rm \
   -v /var/backups/stylefinder:/backup:ro \
-  postgres:16.15-alpine3.24@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea \
+  postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139 \
   pg_restore --list "/backup/$(basename "$BACKUP_FILE")" | head
 ```
 
