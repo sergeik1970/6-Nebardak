@@ -8,9 +8,20 @@ const PUBLIC_ROUTES = [
     { path: "/privacy", name: "политика обработки данных" },
     { path: "/consent", name: "согласие на обработку данных" },
     { path: "/analytics-consent", name: "согласие на веб-аналитику" },
+    { path: "/pricing", name: "тарифы" },
+    { path: "/offer", name: "публичная оферта" },
+    { path: "/refund", name: "условия возврата" },
+    { path: "/payment/success", name: "оплата прошла" },
+    { path: "/payment/fail", name: "оплата не прошла" },
     { path: "/account", name: "личный кабинет" },
     { path: "/auth/forgot", name: "восстановление пароля" },
 ] as const;
+
+// A transparent 1×1 GIF: the visit counter pixel the API would answer with.
+const VISIT_PIXEL = Buffer.from(
+    "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    "base64",
+);
 
 const captureRuntimeErrors = (page: Page) => {
     const errors: string[] = [];
@@ -27,6 +38,10 @@ for (const route of PUBLIC_ROUTES) {
     test(`${route.name}: renders without runtime, overflow or serious accessibility errors`, async ({
         page,
     }) => {
+        // These checks run without the API; its visit counter must not read as a page error.
+        await page.route("**/api/site-traffic/visit.gif", (request) =>
+            request.fulfill({ status: 200, contentType: "image/gif", body: VISIT_PIXEL }),
+        );
         const runtimeErrors = captureRuntimeErrors(page);
         const response = await page.goto(route.path, { waitUntil: "networkidle" });
 

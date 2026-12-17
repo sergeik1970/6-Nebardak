@@ -2910,6 +2910,14 @@
     }
 }
 
+// A room drawn before the paywall: said once, above the offer.
+.plannerLockedNote {
+    flex-basis: 100%;
+    color: #6b4a10;
+    font-size: 12px;
+    font-weight: 600;
+}
+
 // «Впервые здесь?»: a quiet pointer to the «?» beside the tabs until it is
 // closed or a tutorial has been opened. Never a modal: the plan stays usable.
 .tutorialHint {
@@ -3194,6 +3202,24 @@
     margin-top: 12px;
     color: #8a4900;
     background: #fff;
+}
+// «Доработка плана профессионалом»: a paid offer under the free result.
+.resultDesigner {
+    min-height: 44px;
+    margin-top: 8px;
+    padding: 6px 12px;
+    border: 1px solid #d48620;
+    border-radius: 4px;
+    color: #6b4a10;
+    background: #fff8ec;
+    font: 760 13px/1.2 var(--font-primary);
+    text-align: center;
+    cursor: pointer;
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
 }
 .resultStatus {
     margin: 0;

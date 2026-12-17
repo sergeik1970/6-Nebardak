@@ -2,10 +2,11 @@ import Head from "next/head";
 import Link from "next/link";
 import React, { useEffect, useId, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import { isAuthEnabled } from "@/shared/config/runtime";
+import { isAuthEnabled, isPaymentsEnabled } from "@/shared/config/runtime";
 import Footer from "@/shared/components/Footer";
 import InputText from "@/shared/components/InputText";
 import Navigation from "@/shared/components/Navigation";
+import SubscriptionSection from "./SubscriptionSection";
 import styles from "./index.module.scss";
 
 type Feedback = { kind: "success" | "error"; text: string } | null;
@@ -375,6 +376,7 @@ const Account: React.FC = () => {
         return (
             <>
                 <ProfileSection />
+                {isPaymentsEnabled ? <SubscriptionSection /> : null}
                 <PasswordSection />
                 <SessionsSection />
                 <DeleteSection onDeleted={() => setWasDeleted(true)} />

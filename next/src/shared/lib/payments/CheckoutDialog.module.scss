@@ -1,0 +1,36 @@
+.form {
+    display: grid;
+    gap: var(--sf-space-2);
+
+    p {
+        margin: 0;
+    }
+}
+
+.price {
+    color: var(--sf-color-ink);
+    font: 700 24px / 1.2 var(--font-primary);
+}
+
+.consent {
+    font-size: 14px;
+
+    a {
+        color: var(--sf-color-brand-active);
+        font-weight: 700;
+        text-underline-offset: 3px;
+    }
+}
+
+.note {
+    font-size: 14px;
+}
+
+.error {
+    padding: 10px 12px;
+    border: 1px solid var(--sf-color-error);
+    border-radius: var(--sf-radius-md);
+    background: var(--sf-color-error-surface);
+    color: var(--sf-color-error);
+    font-size: 14px;
+}

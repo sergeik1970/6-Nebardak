@@ -72,6 +72,20 @@ services:
             TRUST_PROXY_HOPS: "${TRUST_PROXY_HOPS:-1}"
             RATE_LIMIT_TTL_MS: "${RATE_LIMIT_TTL_MS:-60000}"
             RATE_LIMIT_REQUESTS: "${RATE_LIMIT_REQUESTS:-120}"
+            PAYMENTS_ENABLED: "${PAYMENTS_ENABLED:-}"
+            PAYMENTS_NOTIFY_EMAIL: "${PAYMENTS_NOTIFY_EMAIL:-}"
+            ROBOKASSA_MERCHANT_LOGIN: "${ROBOKASSA_MERCHANT_LOGIN:-}"
+            ROBOKASSA_PASSWORD1: "${ROBOKASSA_PASSWORD1:-}"
+            ROBOKASSA_PASSWORD2: "${ROBOKASSA_PASSWORD2:-}"
+            ROBOKASSA_TEST_MODE: "${ROBOKASSA_TEST_MODE:-}"
+            ROBOKASSA_TEST_PASSWORD1: "${ROBOKASSA_TEST_PASSWORD1:-}"
+            ROBOKASSA_TEST_PASSWORD2: "${ROBOKASSA_TEST_PASSWORD2:-}"
+            ROBOKASSA_HASH: "${ROBOKASSA_HASH:-}"
+            ROBOKASSA_SNO: "${ROBOKASSA_SNO:-}"
+            ROBOKASSA_TAX: "${ROBOKASSA_TAX:-}"
+            ROBOKASSA_RECURRING_ENABLED: "${ROBOKASSA_RECURRING_ENABLED:-}"
+            ROBOKASSA_RELAY_HOST: "${ROBOKASSA_RELAY_HOST:-}"
+            ROBOKASSA_RELAY_PORT: "${ROBOKASSA_RELAY_PORT:-}"
         expose:
             - "3001"
         depends_on:
@@ -81,6 +95,7 @@ services:
             - api_internal
             - database_internal
             - smtp_internal
+            - robokassa_internal
         # Migrations are a controlled deployment step; see DEPLOY.md.
         command: ["node", "dist/src/main"]
         healthcheck:
@@ -115,6 +130,26 @@ services:
         restart: unless-stopped
         logging: *default-logging
 
+    # Outbound HTTPS to Robokassa (recurring charges) for Nest; one host:port only.
+    robokassa-relay:
+        build:
+            context: ./infra/robokassa-relay
+        image: stylefinder-robokassa-relay:alpine3.24
+        expose:
+            - "8443"
+        networks:
+            - robokassa_internal
+            - robokassa_egress
+        read_only: true
+        init: true
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        pids_limit: 64
+        restart: unless-stopped
+        logging: *default-logging
+
     next:
         <<: *node-security
         build:
@@ -124,6 +159,7 @@ services:
                 NEXT_PUBLIC_AUTH_ENABLED: "${NEXT_PUBLIC_AUTH_ENABLED:-false}"
                 NEXT_PUBLIC_AUTH_REGISTRATION_ENABLED: "${NEXT_PUBLIC_AUTH_REGISTRATION_ENABLED:-false}"
                 NEXT_PUBLIC_BETA_BADGE_ENABLED: "${NEXT_PUBLIC_BETA_BADGE_ENABLED:-true}"
+                NEXT_PUBLIC_PAYMENTS_ENABLED: "${NEXT_PUBLIC_PAYMENTS_ENABLED:-false}"
                 # stylefinder.online counter; set it empty to build without analytics.
                 NEXT_PUBLIC_YM_COUNTER_ID: "${NEXT_PUBLIC_YM_COUNTER_ID-113737739}"
         environment:
@@ -231,3 +267,6 @@ networks:
     smtp_internal:
         internal: true
     smtp_egress:
+    robokassa_internal:
+        internal: true
+    robokassa_egress:

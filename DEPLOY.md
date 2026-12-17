@@ -125,9 +125,11 @@ docker compose --env-file .env.server -f docker-compose.yml --profile tools run 
 PostgreSQL получает только admin-переменные. One-off сервис
 `db-roles` создаёт отдельного владельца миграций и runtime-роль без права менять
 схему. Сервис `nest` получает только runtime-реквизиты, `migrate` — только
-миграционные. Runtime-роль получает DML для таблиц `user`, `user_session`, `email_token`, `login_challenge`, `trusted_device` и `project`, `SELECT`, `INSERT`
-и `UPDATE` для `planner_observations` и `USAGE` только для `user_id_seq` и
-`planner_observations_id_seq`; доступ к migration history, созданию временных объектов
+миграционные. Runtime-роль получает DML для таблиц `user`, `user_session`, `email_token`, `login_challenge`, `trusted_device`, `project` и `subscription`, `SELECT`, `INSERT`
+и `UPDATE` (без `DELETE`: это учётные записи об оплатах) для `planner_observations`,
+`payment_order` и `designer_request`, `USAGE` для `user_id_seq` и
+`planner_observations_id_seq` и `USAGE`/`SELECT` для `payment_order_inv_id_seq`
+(номера счетов Робокассы); доступ к migration history, созданию временных объектов
 и остальным sequence отсутствует. Все роли должны иметь разные имена и пароли.
 
 Если база уже существует, `POSTGRES_ADMIN_USER` и
@@ -165,6 +167,130 @@ NEXT_PUBLIC_YM_COUNTER_ID=113737739
 Не помещайте в переменные с префиксом `NEXT_PUBLIC_` секреты: браузер всё равно
 сможет их прочитать.
 
+### Оплата через Робокассу
+
+Платный планировщик (подписка «Своя комната» 500 ₽ в месяц и разовая
+«Доработка плана профессионалом» 3000 ₽) по умолчанию выключен: в шаблоне
+`PAYMENTS_ENABLED=false` и `NEXT_PUBLIC_PAYMENTS_ENABLED=false`, все маршруты
+`/api/payments/*` отвечают 404, планировщик работает как раньше. Оплата требует
+аккаунтов: при `PAYMENTS_ENABLED=true` без `AUTH_ENABLED=true` API в production
+не запустится. Серверный и публичный флаги включаются и выключаются вместе;
+публичный читается при сборке, поэтому после его смены сайт пересобирается
+(`infra/update-server.sh`).
+
+```env
+NEXT_PUBLIC_PAYMENTS_ENABLED=true
+PAYMENTS_ENABLED=true
+PAYMENTS_NOTIFY_EMAIL=orders@example.ru
+ROBOKASSA_MERCHANT_LOGIN=REPLACE_WITH_SHOP_ID
+ROBOKASSA_TEST_MODE=true
+ROBOKASSA_TEST_PASSWORD1=REPLACE_WITH_TEST_PASSWORD_1
+ROBOKASSA_TEST_PASSWORD2=REPLACE_WITH_TEST_PASSWORD_2
+ROBOKASSA_PASSWORD1=
+ROBOKASSA_PASSWORD2=
+ROBOKASSA_HASH=md5
+ROBOKASSA_SNO=usn_income
+ROBOKASSA_TAX=none
+ROBOKASSA_RECURRING_ENABLED=false
+ROBOKASSA_RELAY_HOST=
+ROBOKASSA_RELAY_PORT=
+```
+
+- `ROBOKASSA_MERCHANT_LOGIN` — идентификатор магазина из кабинета Робокассы.
+- **Тестовые и боевые пароли.** В кабинете у магазина две пары паролей:
+  боевые (Пароль №1 и №2) и тестовые (раздел тестовых параметров).
+  `ROBOKASSA_TEST_MODE=true` отправляет платежи с `IsTest=1` и подписывает их
+  тестовыми паролями (`ROBOKASSA_TEST_PASSWORD1/2`), `false` — боевыми
+  (`ROBOKASSA_PASSWORD1/2`). При включённой оплате в production режим нужно
+  указать явно, а пароли активной пары обязательны. Пароль №1 подписывает
+  переход на страницу оплаты, Пароль №2 проверяет уведомление об оплате. Пароли
+  хранятся только в `.env.server`, никогда в `NEXT_PUBLIC_*`, в Git или в
+  переписке; API не пишет в журналы ни пароли, ни подписи.
+- `ROBOKASSA_HASH` — алгоритм подписи: `md5` (по умолчанию), `sha1`, `sha256`,
+  `sha384` или `sha512`. **Он должен совпадать с алгоритмом, выбранным в
+  технических настройках магазина**, иначе Робокасса отклонит переход на оплату,
+  а API — уведомления о ней.
+- Чеки (Робочеки): `ROBOKASSA_SNO` — система налогообложения ООО (`osn`,
+  `usn_income`, `usn_income_outcome`, `esn`, `patent`), `ROBOKASSA_TAX` — ставка
+  НДС (`none`, `vat0`, `vat5`, `vat7`, `vat10`, `vat20`, `vat22`). Пустой
+  `ROBOKASSA_TAX` — данные чека не передаются, Робокасса берёт настройки
+  кабинета. Значения уточните у бухгалтера.
+- `PAYMENTS_NOTIFY_EMAIL` — куда приходят письма о заказах доработки плана
+  (номер заказа, сегмент цены, контакты клиента). Письма идут через тот же SMTP,
+  что и письма аккаунтов.
+
+В технических настройках магазина в кабинете Робокассы укажите адреса только
+на основном домене (с `www` идёт редирект, а повторный POST после редиректа
+Робокасса может не выполнить):
+
+| Поле | Адрес | Метод |
+| --- | --- | --- |
+| Result URL | `https://stilfanya.ru/api/payments/robokassa/result` | POST |
+| Success URL | `https://stilfanya.ru/payment/success` | GET |
+| Fail URL | `https://stilfanya.ru/payment/fail` | GET |
+
+Доступ выдаётся только по Result URL — уведомлению Робокассы, подписанному
+Паролем №2; страницы Success и Fail лишь показывают статус заказа. Повторное
+уведомление по тому же счёту ничего не меняет. Страница оплаты открывается
+переходом на `https://auth.robokassa.ru`, этот адрес разрешён в CSP
+(`form-action` в `infra/Caddyfile`).
+
+**Автопродление.** Рекуррентные платежи Робокасса включает только по отдельной
+заявке после проверки магазина. Пока одобрения нет, оставьте
+`ROBOKASSA_RECURRING_ENABLED=false`: подписка продаётся как доступ на месяц, за
+3 дня до окончания приходит письмо-напоминание. С `true` при оформлении
+появляется обязательная галочка согласия на ежемесячное автосписание, а API раз
+в час сам списывает следующий месяц через
+`https://auth.robokassa.ru/Merchant/Recurring` (оплату и здесь подтверждает
+Result URL). У Nest нет выхода в интернет, поэтому эти запросы идут через
+сервис `robokassa-relay`: он пробрасывает TCP только на `auth.robokassa.ru:443`,
+TLS устанавливается между Nest и Робокассой напрямую. Пустые
+`ROBOKASSA_RELAY_HOST`/`ROBOKASSA_RELAY_PORT` означают `robokassa-relay:8443`.
+Если списание не проходит 3 дня, автопродление выключается и клиент получает
+письмо. «Отменить автопродление» в личном кабинете оставляет доступ до конца
+оплаченного срока. В тестовом режиме Робокасса повторные списания не проводит,
+их можно проверить только боевыми платежами. Если ответ Робокассы на списание
+потерялся (обрыв связи, нет уведомления на Result URL), API не списывает
+повторно, пока Робокасса через OpStateExt не подтвердит, что первое списание
+не прошло; такие случаи видны в журнале как `payment.recurring_state_unknown`.
+Подписки, закончившиеся больше 3 дней назад, автоматически не списываются.
+
+Порядок запуска:
+
+1. **Аккаунты.** Включить `AUTH_ENABLED` и `NEXT_PUBLIC_AUTH_ENABLED`, настроить
+   SMTP и выполнить требования 152-ФЗ (выше и в
+   [`docs/launch-checklist.md`](docs/launch-checklist.md)). На сайте должны быть
+   публичная оферта (`/offer`), условия возврата (`/refund`), цены (`/pricing`)
+   и реквизиты ООО — без них магазин не пройдёт модерацию Робокассы. До подачи
+   на модерацию заполнить в `next/src/shared/legal/payment-terms.ts` реквизиты
+   продавца `LEGAL_SELLER` (полное наименование ООО, ИНН из 10 цифр, КПП, ОГРН,
+   юридический и почтовый адрес) и сроки доработки `DESIGNER_SERVICE_TERMS`
+   (п. 4.3 оферты), отдать оферту и условия возврата юристу, а после его
+   согласования убрать `draft` у `<LegalDocument>` в
+   `next/src/shared/pages/Legal/PublicOffer.tsx` и `RefundTerms.tsx`. Пока
+   хоть одно значение в квадратных скобках, страницы показывают плашку
+   «Черновик».
+2. **Оплата в тестовом режиме.** Вписать идентификатор магазина и тестовые
+   пароли, `ROBOKASSA_TEST_MODE=true`, `PAYMENTS_ENABLED=true`,
+   `NEXT_PUBLIC_PAYMENTS_ENABLED=true`, обновить сайт. Проверить:
+   `https://stilfanya.ru/api/payments/products` отдаёт список цен; тестовая
+   покупка подписки открывает свою комнату в планировщике; тестовая покупка
+   доработки показывает форму, а письмо приходит на `PAYMENTS_NOTIFY_EMAIL`.
+   В этот период тестовой оплатой (без денег) может воспользоваться любой
+   посетитель сайта. Такие подписки помечаются как тестовые (`is_test`) и
+   действуют только пока `ROBOKASSA_TEST_MODE=true`: после перехода в боевой
+   режим они перестают давать доступ, не продлеваются автоматически, а
+   настоящая оплата начинает новый месяц с сегодняшнего дня. Тестовые заказы
+   и подписки остаются в базе для истории; удалять их не нужно.
+3. **Боевой режим.** После модерации магазина вписать боевые пароли,
+   `ROBOKASSA_TEST_MODE=false`, обновить сайт и провести одну настоящую оплату
+   (вернуть её можно из кабинета Робокассы). `ROBOKASSA_RECURRING_ENABLED=true`
+   — только после одобрения рекуррентных платежей.
+
+Выключить оплату: `PAYMENTS_ENABLED=false` и
+`NEXT_PUBLIC_PAYMENTS_ENABLED=false`, затем обновить сайт. Заказы и подписки
+остаются в базе, планировщик снова работает без ограничений.
+
 ## 2. DNS и HTTPS
 
 Для production создайте у регистратора:
@@ -200,7 +326,7 @@ SITE_ADDRESS=:80
 
 ```bash
 docker compose --env-file .env.server -f docker-compose.yml config --quiet
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay robokassa-relay migrate
 docker compose --env-file .env.server -f docker-compose.yml up -d db
 ```
 
@@ -269,7 +395,7 @@ git pull --ff-only
 FAILED_RELEASE_SHA="$(git rev-parse HEAD)"
 printf 'Candidate release: %s\n' "$FAILED_RELEASE_SHA"
 docker compose --env-file .env.server -f docker-compose.yml config --quiet
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay robokassa-relay migrate
 docker compose --env-file .env.server -f docker-compose.yml up -d db
 docker compose --env-file .env.server -f docker-compose.yml --profile tools run --rm db-roles
 docker compose --env-file .env.server -f docker-compose.yml --profile tools run --rm migrate
@@ -396,11 +522,13 @@ bash infra/backup/restore-drill.sh
 
 Если старое приложение совместимо с уже применённой схемой, миграцию не
 откатывайте. Верните код и обязательно пересоберите также migrator, чтобы
-следующий запуск не использовал образ от другого коммита:
+следующий запуск не использовал образ от другого коммита. Список сервисов в
+`build` не указывается: собираются все сервисы из compose-файла того релиза,
+на который возвращаетесь (в релизах до оплаты нет `robokassa-relay`):
 
 ```bash
 git checkout "$PREVIOUS_RELEASE_SHA"
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build
 docker compose --env-file .env.server -f docker-compose.yml up -d --no-build --remove-orphans
 ```
 
@@ -413,7 +541,7 @@ checkout`. В этот момент локальный `migrate` image ещё о
 test "$(git rev-parse HEAD)" = "$FAILED_RELEASE_SHA"
 docker compose --env-file .env.server -f docker-compose.yml --profile tools run --rm --no-deps migrate npm run typeorm:revert-migration:prod
 git checkout "$PREVIOUS_RELEASE_SHA"
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build
 docker compose --env-file .env.server -f docker-compose.yml up -d --no-build --remove-orphans
 ```
 

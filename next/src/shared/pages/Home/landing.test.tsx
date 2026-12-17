@@ -19,7 +19,7 @@ vi.mock("@/contexts/AuthModalContext", () => ({
     useAuthModal: () => ({ openAuthModal: vi.fn() }),
 }));
 
-import Compare from "./components/Compare";
+import Compare, { usPrice } from "./components/Compare";
 import Hero from "./components/Hero";
 import HowItWorks from "./components/HowItWorks";
 import { landingImages } from "./landing-images";
@@ -101,7 +101,9 @@ describe("home comparison", () => {
     it("keeps the copy's spelling fixes", () => {
         const text = accessibleText(markup);
 
+        // Payments are off in this build: the price line stays as it was.
         expect(text).toContain("От 790 руб. за дизайн-проект");
+        expect(usPrice(true)).toBe("Подписка 500 руб. в месяц");
         expect(text).toContain("От 90 000 руб. за дизайн-проект (30 м²)");
         expect(text).toContain("Доп. планы работ по отделке");
         expect(text).toContain("Для комнаты 15 м²");

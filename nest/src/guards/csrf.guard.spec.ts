@@ -1,12 +1,32 @@
 import { ExecutionContext, ForbiddenException } from "@nestjs/common";
+import { Reflector } from "@nestjs/core";
 import { CsrfGuard } from "./csrf.guard";
+import { SkipCsrf } from "./skip-csrf.decorator";
+
+class Handlers {
+    regular(): void {}
+
+    @SkipCsrf()
+    callback(): void {}
+}
+
+@SkipCsrf()
+class MarkedController {
+    regular(): void {}
+}
 
 function makeContext(
     method: string,
     headers: Record<string, string>,
+    // eslint-disable-next-line @typescript-eslint/ban-types
+    handler: Function = Handlers.prototype.regular,
+    // eslint-disable-next-line @typescript-eslint/ban-types
+    controller: Function = Handlers,
 ): ExecutionContext {
     return {
         getType: () => "http",
+        getHandler: () => handler,
+        getClass: () => controller,
         switchToHttp: () => ({
             getRequest: () => ({ method, headers }),
         }),
@@ -14,7 +34,7 @@ function makeContext(
 }
 
 describe("CsrfGuard", () => {
-    const guard = new CsrfGuard();
+    const guard = new CsrfGuard(new Reflector());
     const originalEnvironment = {
         NODE_ENV: process.env.NODE_ENV,
         PUBLIC_ORIGIN: process.env.PUBLIC_ORIGIN,
@@ -93,5 +113,33 @@ describe("CsrfGuard", () => {
         expect(() => guard.canActivate(makeContext("POST", headers))).toThrow(
             ForbiddenException,
         );
+    });
+
+    it("lets a handler marked @SkipCsrf() through without the marker or a same Origin", () => {
+        expect(
+            guard.canActivate(
+                makeContext(
+                    "POST",
+                    {
+                        origin: "https://auth.robokassa.ru",
+                        "sec-fetch-site": "cross-site",
+                    },
+                    Handlers.prototype.callback,
+                ),
+            ),
+        ).toBe(true);
+    });
+
+    it("does not let a class-level marker exempt every handler", () => {
+        expect(() =>
+            guard.canActivate(
+                makeContext(
+                    "POST",
+                    {},
+                    MarkedController.prototype.regular,
+                    MarkedController,
+                ),
+            ),
+        ).toThrow(ForbiddenException);
     });
 });

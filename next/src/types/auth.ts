@@ -6,6 +6,11 @@ export interface User {
     email: string;
     role: UserRole;
     emailVerified: boolean;
+    /**
+     * ISO time the paid «Своя комната» subscription runs until, or null. Absent
+     * from an API that predates payments, which reads as no subscription.
+     */
+    subscriptionActiveUntil?: string | null;
 }
 
 export interface AuthResponse {

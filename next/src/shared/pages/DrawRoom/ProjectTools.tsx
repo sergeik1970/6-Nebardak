@@ -35,6 +35,7 @@ export default function ProjectTools({
     onFurnitureDistances,
     onHelp,
     helpTitle,
+    locked = false,
 }: {
     measuring: boolean;
     onMeasure: () => void;
@@ -56,6 +57,11 @@ export default function ProjectTools({
     onLayers: (layers: DrawingLayers) => void;
     /** The drawing's step tabs share this row so the canvas keeps its height. */
     steps?: React.ReactNode;
+    /**
+     * Without the «Своя комната» subscription no drawing file opens and
+     * clearing brings the sample room back.
+     */
+    locked?: boolean;
 }) {
     const fileInput = useRef<HTMLInputElement>(null);
     const toolbar = useRef<HTMLDivElement>(null);
@@ -111,9 +117,11 @@ export default function ProjectTools({
                     <button type="button" onClick={exportFile}>
                         Скачать чертёж
                     </button>
-                    <button type="button" onClick={() => fileInput.current?.click()}>
-                        Открыть файл чертежа
-                    </button>
+                    {!locked && (
+                        <button type="button" onClick={() => fileInput.current?.click()}>
+                            Открыть файл чертежа
+                        </button>
+                    )}
                     <small>Файл содержит стены, проёмы, мебель и названия помещений.</small>
                     <button
                         type="button"
@@ -122,10 +130,10 @@ export default function ProjectTools({
                             onClear();
                         }}
                     >
-                        Очистить чертёж…
+                        {locked ? "Вернуть комнату-образец…" : "Очистить чертёж…"}
                     </button>
                     {message && <p role="status">{message}</p>}
-                    {incoming && (
+                    {incoming && !locked && (
                         <section aria-label="Открытие чертежа">
                             <b>{incoming.name}</b>
                             <p>
@@ -247,6 +255,7 @@ export default function ProjectTools({
             <input
                 ref={fileInput}
                 type="file"
+                disabled={locked}
                 accept=".json,application/json"
                 aria-label="Файл чертежа"
                 hidden

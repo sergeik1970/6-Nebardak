@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
     HELP_TOUR_ITEMS,
     isPointable,
+    type HelpTourItem,
     tourArrow,
     tourCardPosition,
     type TourArrow,
@@ -16,6 +17,8 @@ export interface HelpTourProps {
     onClose: () => void;
     /** «Открыть урок»: the tutorial on the drawings step. */
     onOpenLesson: () => void;
+    /** What the tour says; the locked planner leaves out its closed tabs. */
+    items?: readonly HelpTourItem[];
 }
 
 interface Measured {
@@ -44,7 +47,12 @@ const onTop = (element: Element) => {
  * each one explains. Not modal: the plan behind stays usable, and the card
  * takes focus only so that Esc and Enter close it.
  */
-export default function HelpTour({ open, onClose, onOpenLesson }: HelpTourProps) {
+export default function HelpTour({
+    open,
+    onClose,
+    onOpenLesson,
+    items = HELP_TOUR_ITEMS,
+}: HelpTourProps) {
     const cardRef = useRef<HTMLDivElement>(null);
     const closeRef = useRef<HTMLButtonElement>(null);
     const [measured, setMeasured] = useState<Measured | null>(null);
@@ -55,7 +63,7 @@ export default function HelpTour({ open, onClose, onOpenLesson }: HelpTourProps)
         const card = cardRef.current;
         if (!card) return;
         const viewport = { width: window.innerWidth, height: window.innerHeight };
-        const found = HELP_TOUR_ITEMS.flatMap((item, index) =>
+        const found = items.flatMap((item, index) =>
             Array.from(document.querySelectorAll(item.selector))
                 // A «?» scrolled out of the step tabs is still inside the viewport
                 // but hidden by the tabs' overflow: only one on top at its centre counts.
@@ -82,7 +90,7 @@ export default function HelpTour({ open, onClose, onOpenLesson }: HelpTourProps)
                 arrow: tourArrow(cardRect, target.rect),
             })),
         });
-    }, []);
+    }, [items]);
 
     useLayoutEffect(() => {
         if (!open) {
@@ -131,7 +139,7 @@ export default function HelpTour({ open, onClose, onOpenLesson }: HelpTourProps)
                     </marker>
                 </defs>
                 {measured?.targets.map(({ item, rect, arrow }, index) => (
-                    <g key={index} data-help-tour-arrow={HELP_TOUR_ITEMS[item].id}>
+                    <g key={index} data-help-tour-arrow={items[item].id}>
                         <rect
                             className={styles.tourRing}
                             x={rect.left - 4}
@@ -175,7 +183,7 @@ export default function HelpTour({ open, onClose, onOpenLesson }: HelpTourProps)
             >
                 <h2 id={headingId}>Где найти подсказки</h2>
                 <ol>
-                    {HELP_TOUR_ITEMS.map((item, index) => (
+                    {items.map((item, index) => (
                         <li key={item.id} data-help-tour-item={item.id}>
                             <span className={styles.tourNumber} aria-hidden="true">
                                 {index + 1}

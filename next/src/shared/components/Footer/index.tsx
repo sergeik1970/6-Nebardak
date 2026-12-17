@@ -75,8 +75,12 @@ const Footer: React.FC = () => {
                         </nav>
                     </div>
                 </div>
-                {/* Always visible: 152-ФЗ requires the policy to be freely accessible. */}
+                {/* Always visible: 152-ФЗ requires the policy to be freely accessible, and the
+                    payment service requires prices, the offer and refund terms on every page. */}
                 <p className={styles["footer-legal"]}>
+                    <Link href="/pricing">Тарифы</Link>
+                    <Link href="/offer">Публичная оферта</Link>
+                    <Link href="/refund">Условия возврата</Link>
                     <Link href="/privacy">Политика обработки персональных данных</Link>
                     <Link href="/consent">Согласие на обработку данных</Link>
                     <Link href="/analytics-consent">Согласие на веб-аналитику</Link>

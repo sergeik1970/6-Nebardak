@@ -156,7 +156,9 @@ import {
     type PlannerObservationVerdict,
 } from "@/services/plannerObservationService";
 import { useAuth } from "@/contexts/AuthContext";
-import { isAuthEnabled } from "@/shared/config/runtime";
+import { isAuthEnabled, isPaymentsEnabled } from "@/shared/config/runtime";
+import { useSubscription } from "@/shared/lib/payments/useSubscription";
+import { useProjectId } from "@/shared/lib/project-scope/ProjectScope";
 import {
     buildRegionSolverRoom,
     buildRoomInstances,
@@ -197,6 +199,18 @@ import { RECT_TEMPLATE_LIMITS, createRectTemplateRoom, roomToDrawingScene } from
 
 import { validDrawingKitchens, type DrawingKitchen } from "./project-file";
 import ProjectTools, { DEFAULT_DRAWING_LAYERS } from "./ProjectTools";
+import {
+    LOCKED_START_STEP,
+    PAYWALL_TEXT,
+    canChooseInitialScene,
+    createSampleRoomScene,
+    isEditAllowedWhileLocked,
+    isOwnRoom,
+    isPlannerLocked,
+    isStepLocked,
+    keepsStoredRoom,
+} from "./paywall";
+import { usePlannerPurchase } from "./PlannerPurchase";
 import { trackGoal } from "@/shared/lib/analytics";
 import {
     CEILING_HEIGHT_MM,
@@ -248,6 +262,7 @@ import {
     TutorialButton,
     TutorialDialog,
     dismissTutorialHint,
+    helpTourItems,
     isTutorialTopicId,
     markHelpTourSeen,
     shouldOfferHelpTour,
@@ -4813,8 +4828,29 @@ const getRoomSummaryPlacement = (
     };
 };
 
+/**
+ * The paywall needs accounts: a build with payments on but accounts off
+ * leaves the planner open, as the payment pages do, rather than locking
+ * everyone in with no way to subscribe.
+ */
+const PLANNER_PAYMENTS = isPaymentsEnabled && isAuthEnabled;
+
 const DrawRoom: React.FC = () => {
     const router = useRouter();
+    // Without the «Своя комната» subscription the walls, openings and
+    // radiators stay as they are: the sample room, or a room drawn before.
+    const subscription = useSubscription();
+    const plannerLocked = isPlannerLocked(PLANNER_PAYMENTS, subscription);
+    const plannerLockedRef = useRef(plannerLocked);
+    useEffect(() => {
+        plannerLockedRef.current = plannerLocked;
+    }, [plannerLocked]);
+    // The own room the locked planner opened with: «Отменить» may bring it
+    // back after «Вернуть комнату-образец».
+    const keptOwnRoomRef = useRef<Scene | null>(null);
+    const initialSceneChoosable = canChooseInitialScene(PLANNER_PAYMENTS, subscription);
+    const projectId = useProjectId();
+    const { purchase, dialog: purchaseDialog } = usePlannerPurchase(projectId);
     const boardRef = useRef<SVGSVGElement>(null);
     const openingTapRef = useRef<{ kind: OpeningKind; point: Point } | null>(null);
     const [tool, setTool] = useState<Tool>("wall");
@@ -5033,6 +5069,8 @@ const DrawRoom: React.FC = () => {
     const [planNotice, setPlanNotice] = useState<string | null>(null);
 
     const scene = history.present;
+    // A room of one's own, drawn before the paywall: furnished freely, walls locked.
+    const lockedOwnRoom = useMemo(() => plannerLocked && isOwnRoom(scene), [plannerLocked, scene]);
     const sceneSnapMm = getSceneSnapMm(scene);
     const previews = useMemo(() => getRoomPreviews(scene), [scene]);
     const furnitureDoorObstacles = useMemo(
@@ -5860,9 +5898,15 @@ const DrawRoom: React.FC = () => {
         sceneForInteractionRef.current = scene;
     }, [scene]);
 
+    // Chosen once. With payments on it waits for the session: whether the
+    // stored room opens or the sample does depends on the subscription.
+    const initialSceneChosenRef = useRef(false);
     useEffect(() => {
+        if (!initialSceneChoosable || initialSceneChosenRef.current) return;
+        initialSceneChosenRef.current = true;
         const saved = readEditorSession();
         const plannerRoom = readPlannerRoom();
+        let loaded: Scene | null = null;
         if (saved) {
             const withOpenings = plannerRoom ? takePlannerOpenings(saved, plannerRoom) : saved;
             // A layout made on the former layout step lives beside the drawing;
@@ -5884,6 +5928,7 @@ const DrawRoom: React.FC = () => {
             if (plannerRoom) setNewerPlannerRoom(getNewerPlannerRoom(restored, plannerRoom));
             sceneForInteractionRef.current = restored;
             setHistory({ past: [], present: restored, future: [] });
+            loaded = restored;
             if (restored.segments.length && window.matchMedia(TOOL_SHEET_MEDIA_QUERY).matches) {
                 fitAfterSceneChangeRef.current = true;
             }
@@ -5897,6 +5942,7 @@ const DrawRoom: React.FC = () => {
                 const scene = bindLegacyOpenings(cloneScene(converted));
                 sceneForInteractionRef.current = scene;
                 setHistory({ past: [], present: scene, future: [] });
+                loaded = scene;
                 setTool("select");
                 fitAfterSceneChangeRef.current = true;
                 setNotice(
@@ -5906,8 +5952,29 @@ const DrawRoom: React.FC = () => {
                 );
             }
         }
+        if (plannerLockedRef.current) {
+            // A room drawn before stays, locked; the stored draft is never
+            // overwritten by the sample. Without one the sample room opens,
+            // keeping the family's answers.
+            if (loaded && keepsStoredRoom(loaded)) {
+                if (isOwnRoom(loaded)) keptOwnRoomRef.current = cloneScene(loaded);
+                setNotice(isOwnRoom(loaded) ? PAYWALL_TEXT.ownRoomKept : PAYWALL_TEXT.sampleOpened);
+            } else {
+                const sample = keepBrief(
+                    bindLegacyOpenings(cloneScene(createSampleRoomScene())),
+                    loaded ?? EMPTY_SCENE,
+                );
+                sceneForInteractionRef.current = sample;
+                setHistory({ past: [], present: sample, future: [] });
+                fitAfterSceneChangeRef.current = true;
+                setNotice(PAYWALL_TEXT.sampleOpened);
+            }
+            setNewerPlannerRoom(null);
+            setTool("select");
+            setActiveToolGroup(LOCKED_START_STEP);
+        }
         setEditorSessionReady(true);
-    }, []);
+    }, [initialSceneChoosable]);
 
     useEffect(() => {
         if (!editorSessionReady || typeof window === "undefined") return;
@@ -5942,6 +6009,17 @@ const DrawRoom: React.FC = () => {
      */
     const commitScene = useCallback((next: Scene, source?: string) => {
         const current = bindLegacyOpenings(sceneForInteractionRef.current);
+        // The one gate every plan edit passes: without the subscription the
+        // walls, openings and radiators stay; furniture, rooms and the brief
+        // change freely, and the sample room may always come back.
+        if (
+            plannerLockedRef.current &&
+            !isEditAllowedWhileLocked(next, current, keptOwnRoomRef.current)
+        ) {
+            // After the caller's own message, which would otherwise claim the change.
+            window.setTimeout(() => setNotice(PAYWALL_TEXT.rejected), 0);
+            return;
+        }
         next = {
             ...next,
             doors: next.doors.map((item) => ({
@@ -6033,6 +6111,11 @@ const DrawRoom: React.FC = () => {
 
     const selectTool = useCallback(
         (nextTool: Tool, nextDoorKind?: DoorKind) => {
+            // Walls, doors, windows and radiators are drawn with the subscription only.
+            if (nextTool !== "select" && plannerLockedRef.current) {
+                setNotice(PAYWALL_TEXT.rejected);
+                return;
+            }
             setMeasuring(false);
             setRepeatDoor(null);
             if (nextTool !== "wall") {
@@ -6095,6 +6178,26 @@ const DrawRoom: React.FC = () => {
         [preview, rememberWallChainStep],
     );
 
+    // The lock can also arrive mid-session (signing out, a subscription that
+    // ran out): the room stays, the drawing tools and steps close.
+    useEffect(() => {
+        if (!plannerLocked) return;
+        setTool("select");
+        setKeyboardEntryOpen(false);
+        setTemplateOpen(false);
+        setNewerPlannerRoom(null);
+        setSelectedContourWallEdge(null);
+        setSelectedSegmentWallId(null);
+        setSelectedOpening(null);
+        setActiveToolGroup((group) => (isStepLocked(true, group) ? LOCKED_START_STEP : group));
+    }, [plannerLocked]);
+    // Doors and windows answer the keyboard too; their cards edit the room.
+    useEffect(() => {
+        if (!plannerLocked) return;
+        if (selectedOpening) setSelectedOpening(null);
+        if (selectedRadiatorId) setSelectedRadiatorId(null);
+    }, [plannerLocked, selectedOpening, selectedRadiatorId]);
+
     const startDoorRepeat = (door: DoorOpening, continuous: boolean) => {
         setActiveToolGroup("openings");
         setSelectedOpening(null);
@@ -6121,7 +6224,8 @@ const DrawRoom: React.FC = () => {
 
     const selectContourWall = useCallback(
         (event: React.PointerEvent<SVGElement>, edgeIndex: number) => {
-            if (!preview || tool !== "select" || !event.isPrimary) return;
+            if (!preview || tool !== "select" || !event.isPrimary || plannerLockedRef.current)
+                return;
             event.preventDefault();
             event.stopPropagation();
             setActiveToolGroup("walls");
@@ -6138,7 +6242,7 @@ const DrawRoom: React.FC = () => {
 
     const selectSegmentWall = useCallback(
         (event: React.PointerEvent<SVGElement>, segmentId: string) => {
-            if (tool !== "select" || !event.isPrimary) return;
+            if (tool !== "select" || !event.isPrimary || plannerLockedRef.current) return;
             event.preventDefault();
             event.stopPropagation();
             setSelectedContourWallEdge(null);
@@ -7325,6 +7429,8 @@ const DrawRoom: React.FC = () => {
 
     const openKeyboardEntry = useCallback(
         (requestedTool?: KeyboardTool) => {
+            // Typed coordinates add walls and openings: not without the subscription.
+            if (plannerLockedRef.current) return;
             // Radiators are placed on the plan only; typed entry starts a wall.
             const nextTool =
                 requestedTool ?? (tool === "select" || tool === "radiator" ? "wall" : tool);
@@ -8359,6 +8465,7 @@ const DrawRoom: React.FC = () => {
             if (
                 activeToolGroup !== "furniture" &&
                 !placingDoorSeries &&
+                !plannerLocked &&
                 openingId &&
                 (openingKind === "door" || openingKind === "window") &&
                 (tool === "select" || tool === "door" || tool === "window")
@@ -8425,6 +8532,8 @@ const DrawRoom: React.FC = () => {
                 startPan(event, roomToEdit);
                 return;
             }
+            // The drawing tools stay closed without the subscription.
+            if (plannerLocked) return;
             // Do not round before resolving a magnetic candidate: the hit area
             // is measured from where the pointer actually went down.  A free
             // point is still snapped by the graph to the common 50 mm datum.
@@ -8455,6 +8564,7 @@ const DrawRoom: React.FC = () => {
             beginWallDrawing,
             clickNextWallPoint,
             followAlt,
+            plannerLocked,
             pointFromEvent,
             renderedRoomRegions,
             spacePan,
@@ -9116,6 +9226,19 @@ const DrawRoom: React.FC = () => {
                 setNotice(direction === "undo" ? "Отменять больше нечего." : "Возвращать нечего.");
                 return;
             }
+            // A lock that arrived mid-session (signing out) leaves wall edits
+            // in the history: stepping back to them would rebuild the room.
+            if (
+                plannerLockedRef.current &&
+                !isEditAllowedWhileLocked(
+                    restored,
+                    bindLegacyOpenings(history.present),
+                    keptOwnRoomRef.current,
+                )
+            ) {
+                setNotice(PAYWALL_TEXT.rejected);
+                return;
+            }
             keepPlanFieldFocus();
             setHistory((current) => {
                 const moved = direction === "undo" ? undoHistory(current) : redoHistory(current);
@@ -9165,6 +9288,33 @@ const DrawRoom: React.FC = () => {
     const redo = useCallback(() => stepThroughHistory("redo"), [stepThroughHistory]);
 
     const clearScene = useCallback(() => {
+        if (plannerLockedRef.current) {
+            // Without the subscription a clean sheet is the sample room again.
+            // Over an own room that is a loss the user must see coming.
+            const overOwnRoom = isOwnRoom(sceneForInteractionRef.current);
+            if (
+                !window.confirm(
+                    overOwnRoom ? PAYWALL_TEXT.confirmSampleOverOwn : PAYWALL_TEXT.confirmSample,
+                )
+            )
+                return;
+            commitScene(
+                keepBrief(
+                    bindLegacyOpenings(cloneScene(createSampleRoomScene())),
+                    sceneForInteractionRef.current,
+                ),
+            );
+            setSelectedContourWallEdge(null);
+            setSelectedSegmentWallId(null);
+            setSelectedOpening(null);
+            setTool("select");
+            setActiveToolGroup(LOCKED_START_STEP);
+            fitAfterSceneChangeRef.current = true;
+            setNotice(
+                overOwnRoom ? PAYWALL_TEXT.sampleRestoredOverOwn : PAYWALL_TEXT.sampleRestored,
+            );
+            return;
+        }
         if (
             !scene.segments.length &&
             !scene.doors.length &&
@@ -9446,14 +9596,19 @@ const DrawRoom: React.FC = () => {
         }
         // The blank sheet keeps the family's answers, as «Очистить» and a
         // template do: the walls go, the people stay. The dialog says so.
-        const blank = keepBrief(EMPTY_SCENE, sceneForInteractionRef.current);
+        // Without the subscription the sheet is the sample room instead.
+        const locked = plannerLockedRef.current;
+        const blank = keepBrief(
+            locked ? bindLegacyOpenings(cloneScene(createSampleRoomScene())) : EMPTY_SCENE,
+            sceneForInteractionRef.current,
+        );
         sceneForInteractionRef.current = cloneScene(blank);
         setSelectedContourWallEdge(null);
         setSelectedSegmentWallId(null);
         setSelectedOpening(null);
         // The notice below invites drawing, so the blank sheet starts with walls.
-        setTool("wall");
-        setActiveToolGroup("walls");
+        setTool(locked ? "select" : "wall");
+        setActiveToolGroup(locked ? LOCKED_START_STEP : "walls");
         setHistory({ past: [], present: blank, future: [] });
         setHoverPoint(null);
         setCursorPoint(null);
@@ -9461,6 +9616,11 @@ const DrawRoom: React.FC = () => {
         viewBoxRef.current = nextViewBox;
         setViewBox(nextViewBox);
         setResetConfirmationOpen(false);
+        if (locked) {
+            fitAfterSceneChangeRef.current = true;
+            setNotice(PAYWALL_TEXT.sampleRestored);
+            return;
+        }
         // With answers kept, the autosave writes the blank sheet and them.
         if (!blank.brief) {
             try {
@@ -9881,6 +10041,9 @@ const DrawRoom: React.FC = () => {
     const liveDimensionLayout =
         ghost && liveWallLength > 0 && liveWallDimensions.length < 4 ? "compact" : "full";
     const roomInspectorOpen = activeToolGroup === "rooms" && renderedRoomRegions.length > 0;
+    // The wall steps' tool rail; the locked planner has no drawing tools.
+    const drawingToolsShown =
+        !plannerLocked && (activeToolGroup === "walls" || activeToolGroup === "openings");
     // Room H/S labels would sit on top of the pieces being placed.
     const navigationSteps = [
         ...DRAW_STEPS.slice(0, -1),
@@ -10841,11 +11004,13 @@ const DrawRoom: React.FC = () => {
         if (helpTourOpen && activeToolGroup !== "result") closeHelpTour();
     }, [activeToolGroup, closeHelpTour, helpTourOpen]);
     const stepAvailable = (group: ToolGroup) =>
-        group === "rooms"
-            ? renderedRoomRegions.length > 0
-            : group === "furniture" || group === "result"
-              ? Boolean(preview)
-              : true;
+        isStepLocked(plannerLocked, group)
+            ? false
+            : group === "rooms"
+              ? renderedRoomRegions.length > 0
+              : group === "furniture" || group === "result"
+                ? Boolean(preview)
+                : true;
     const selectStep = (group: ToolGroup) => {
         // «Итог» lists the saved plan: a variant still on show would contradict it.
         if (group === "result" && (furnishSession || apartmentRunningRef.current))
@@ -11131,6 +11296,7 @@ const DrawRoom: React.FC = () => {
             | { type: "chain"; low: ChainStop | null; high: ChainStop | null };
     };
     const dimensionTargetsActive =
+        !plannerLocked &&
         tool === "select" &&
         !furnitureStep &&
         !resultStep &&
@@ -11533,38 +11699,43 @@ const DrawRoom: React.FC = () => {
                         >
                             <ToolIcon name="redo" />
                         </button>
-                        <button
-                            type="button"
-                            className={`${styles.resetButton} ${styles.templateButton}`}
-                            data-draw-room-tool="rect-template"
-                            onClick={() => setTemplateOpen(true)}
-                            aria-haspopup="dialog"
-                            aria-label="Прямоугольная комната по размерам"
-                            title="Прямоугольная комната по размерам"
-                        >
-                            <svg
-                                viewBox="0 0 24 24"
-                                aria-hidden="true"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.8"
-                            >
-                                <rect x="4" y="6" width="16" height="12" />
-                                <path d="M4 3v2M20 3v2M4 4h16" />
-                            </svg>
-                            <span>Комната по размерам</span>
-                        </button>
-                        <button
-                            type="button"
-                            className={styles.resetButton}
-                            onClick={requestResetToOriginal}
-                            aria-haspopup="dialog"
-                            aria-label="Вернуться к исходнику"
-                            title="Вернуться к исходнику"
-                        >
-                            <ToolIcon name="reset" />
-                            <span>Вернуться к исходнику</span>
-                        </button>
+                        {/* Building a room of one's own needs the subscription. */}
+                        {!plannerLocked && (
+                            <>
+                                <button
+                                    type="button"
+                                    className={`${styles.resetButton} ${styles.templateButton}`}
+                                    data-draw-room-tool="rect-template"
+                                    onClick={() => setTemplateOpen(true)}
+                                    aria-haspopup="dialog"
+                                    aria-label="Прямоугольная комната по размерам"
+                                    title="Прямоугольная комната по размерам"
+                                >
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        aria-hidden="true"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="1.8"
+                                    >
+                                        <rect x="4" y="6" width="16" height="12" />
+                                        <path d="M4 3v2M20 3v2M4 4h16" />
+                                    </svg>
+                                    <span>Комната по размерам</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={styles.resetButton}
+                                    onClick={requestResetToOriginal}
+                                    aria-haspopup="dialog"
+                                    aria-label="Вернуться к исходнику"
+                                    title="Вернуться к исходнику"
+                                >
+                                    <ToolIcon name="reset" />
+                                    <span>Вернуться к исходнику</span>
+                                </button>
+                            </>
+                        )}
                         <span className={styles.separator} aria-hidden="true" />
                         <button
                             type="button"
@@ -11639,6 +11810,7 @@ const DrawRoom: React.FC = () => {
                 </header>
                 <ProjectTools
                     onClear={clearScene}
+                    locked={plannerLocked}
                     scene={{
                         ...scene,
                         regions: {
@@ -11763,20 +11935,25 @@ const DrawRoom: React.FC = () => {
                                             title={
                                                 stepAvailable(step.group)
                                                     ? undefined
-                                                    : step.group === "rooms"
-                                                      ? "Помещения появятся, когда стены замкнут контур"
-                                                      : "Сначала замкните стены"
+                                                    : isStepLocked(plannerLocked, step.group)
+                                                      ? PAYWALL_TEXT.lockedStep
+                                                      : step.group === "rooms"
+                                                        ? "Помещения появятся, когда стены замкнут контур"
+                                                        : "Сначала замкните стены"
                                             }
                                             onClick={() => selectStep(step.group)}
                                         >
                                             <span aria-hidden="true">{step.number}</span>
                                             {step.label}
                                         </button>
-                                        <TutorialButton
-                                            topic={tutorialTopicForStep(step.group) ?? "walls"}
-                                            onOpen={requestTutorial}
-                                            className={styles.stepHelp}
-                                        />
+                                        {/* No lesson on tools the locked planner keeps closed. */}
+                                        {!isStepLocked(plannerLocked, step.group) && (
+                                            <TutorialButton
+                                                topic={tutorialTopicForStep(step.group) ?? "walls"}
+                                                onOpen={requestTutorial}
+                                                className={styles.stepHelp}
+                                            />
+                                        )}
                                     </React.Fragment>
                                 ))}
                             </nav>
@@ -11998,7 +12175,9 @@ const DrawRoom: React.FC = () => {
                     onClose={() => setTutorialTopic(null)}
                     onTopicChange={setTutorialTopic}
                 />
+                {PLANNER_PAYMENTS && purchaseDialog}
                 <HelpTour
+                    items={helpTourItems(plannerLocked)}
                     open={helpTourOpen && !tutorialOpen}
                     onClose={closeHelpTour}
                     onOpenLesson={() => {
@@ -12100,7 +12279,7 @@ const DrawRoom: React.FC = () => {
                             Готово
                         </button>
                     )}
-                    {canStartPartition && (
+                    {canStartPartition && !plannerLocked && (
                         <button
                             type="button"
                             className={styles.partitionAction}
@@ -12128,7 +12307,23 @@ const DrawRoom: React.FC = () => {
                             </button>
                         </span>
                     )}
-                    {newerPlannerRoom && (
+                    {plannerLocked && (
+                        <span className={styles.plannerRoomOffer} data-planner-paywall="offer">
+                            {lockedOwnRoom && (
+                                <small
+                                    className={styles.plannerLockedNote}
+                                    data-planner-paywall="own-room"
+                                >
+                                    {PAYWALL_TEXT.lockedOwnRoom}
+                                </small>
+                            )}
+                            {PAYWALL_TEXT.offer}{" "}
+                            <button type="button" onClick={() => purchase("subscription_month")}>
+                                {PAYWALL_TEXT.subscribe}
+                            </button>
+                        </span>
+                    )}
+                    {newerPlannerRoom && !plannerLocked && (
                         <span
                             className={styles.plannerRoomOffer}
                             data-draw-room-planner-room="newer"
@@ -12139,22 +12334,26 @@ const DrawRoom: React.FC = () => {
                             </button>
                         </span>
                     )}
-                    <button
-                        type="button"
-                        className={styles.keyboardEntryTrigger}
-                        onClick={() => openKeyboardEntry()}
-                        aria-keyshortcuts="Alt+K"
-                        aria-haspopup="dialog"
-                    >
-                        Координаты <kbd>⌥K</kbd>
-                    </button>
+                    {!plannerLocked && (
+                        <button
+                            type="button"
+                            className={styles.keyboardEntryTrigger}
+                            onClick={() => openKeyboardEntry()}
+                            aria-keyshortcuts="Alt+K"
+                            aria-haspopup="dialog"
+                        >
+                            Координаты <kbd>⌥K</kbd>
+                        </button>
+                    )}
                     {!hasBoundary && (tool === "door" || tool === "window") && (
                         <span id="draw-room-openings-hint" className={styles.openingHint}>
                             Инструмент уже выбран. Завершите внешний контур и нажмите на стену.
                         </span>
                     )}
                     <span id="draw-room-keyboard-hint" className={styles.openingHint}>
-                        Для точного ввода без мыши нажмите Alt+K или кнопку «Координаты».
+                        {plannerLocked
+                            ? PAYWALL_TEXT.lockedStep
+                            : "Для точного ввода без мыши нажмите Alt+K или кнопку «Координаты»."}
                     </span>
                 </div>
 
@@ -12177,7 +12376,7 @@ const DrawRoom: React.FC = () => {
                     }
                 >
                     {/* Rooms and furniture bring their own panels; drawing tools belong to the wall steps. */}
-                    {(activeToolGroup === "walls" || activeToolGroup === "openings") && (
+                    {drawingToolsShown && (
                         <aside
                             className={styles.toolRail}
                             aria-label="Инструменты чертежа"
@@ -12791,6 +12990,8 @@ const DrawRoom: React.FC = () => {
                                     });
                                     const selected = radiator.id === selectedRadiatorId;
                                     const select = () => {
+                                        // A locked room's radiators stay where they are.
+                                        if (plannerLocked) return;
                                         setSelectedOpening(null);
                                         setSelectedContourWallEdge(null);
                                         setSelectedSegmentWallId(null);
@@ -15164,6 +15365,18 @@ const DrawRoom: React.FC = () => {
                                 busy={resultBusy}
                                 onDownload={() => void downloadResult()}
                                 onPrint={() => void printResult()}
+                                extra={
+                                    PLANNER_PAYMENTS ? (
+                                        <button
+                                            type="button"
+                                            className={styles.resultDesigner}
+                                            data-planner-paywall="designer"
+                                            onClick={() => purchase("designer_service")}
+                                        >
+                                            {PAYWALL_TEXT.designer}
+                                        </button>
+                                    ) : undefined
+                                }
                             />
                         )}
                         {printImageUrls.length > 0 &&

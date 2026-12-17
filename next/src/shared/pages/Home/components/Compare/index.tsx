@@ -1,5 +1,7 @@
 import React from "react";
 import { BRAND_NAME_RU } from "@/shared/components/BrandLogo";
+import { isAuthEnabled, isPaymentsEnabled } from "@/shared/config/runtime";
+import { SUBSCRIPTION_PRICE_RUB } from "@/shared/legal/payment-terms";
 import { Big, Lettering, Line } from "../../Lettering";
 import { ClockIcon, PlusIcon, RubleIcon } from "../../icons";
 import styles from "./index.module.scss";
@@ -12,9 +14,13 @@ interface Offer {
     gets: string[];
 }
 
+/** Our price line: the subscription once payments are on, today's line until then. */
+export const usPrice = (paymentsOn: boolean): string =>
+    paymentsOn ? `Подписка ${SUBSCRIPTION_PRICE_RUB} руб. в месяц` : "От 790 руб. за дизайн-проект";
+
 const US: Offer = {
     id: "us",
-    price: "От 790 руб. за дизайн-проект",
+    price: usPrice(isPaymentsEnabled && isAuthEnabled),
     time: "До 15 мин",
     approach: "Коробочный подход с учётом психологических особенностей и функций пространства.",
     gets: [

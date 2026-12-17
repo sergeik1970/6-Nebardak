@@ -51,12 +51,10 @@ test("a phone repeats doors and frames a furnished apartment on each step", asyn
         await expect(action).toBeInViewport({ ratio: 1 });
         await action.tap();
         await expect(
-            page
-                .getByRole("navigation", { name: "Шаги чертежа" })
-                .getByRole("button", {
-                    name: name === "Мебель" ? "Мебель вручную" : name,
-                    exact: true,
-                }),
+            page.getByRole("navigation", { name: "Шаги чертежа" }).getByRole("button", {
+                name: name === "Мебель" ? "Мебель вручную" : name,
+                exact: true,
+            }),
         ).toHaveAttribute("aria-current", "step");
     };
     await wall(3000, 2000, 12500, 2000);

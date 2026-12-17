@@ -21,15 +21,26 @@ export interface PublicUser {
     email: string;
     role: UserRole;
     emailVerified: boolean;
+    /**
+     * End of the «Своя комната» subscription (ISO), past or future; null when
+     * there has never been one or payments are off.
+     */
+    subscriptionActiveUntil: string | null;
 }
 
-export function toPublicUser(user: User): PublicUser {
+export function toPublicUser(
+    user: User,
+    subscriptionActiveUntil: Date | null = null,
+): PublicUser {
     return {
         id: user.id,
         name: user.name,
         email: user.email,
         role: user.role,
         emailVerified: Boolean(user.emailVerifiedAt),
+        subscriptionActiveUntil: subscriptionActiveUntil
+            ? subscriptionActiveUntil.toISOString()
+            : null,
     };
 }
 

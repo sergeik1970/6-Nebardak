@@ -41,6 +41,7 @@ jobs:
           NEXT_PUBLIC_AUTH_REGISTRATION_ENABLED: "false"
           NEXT_PUBLIC_BETA_BADGE_ENABLED: "true"
           NEXT_PUBLIC_KITCHEN_BATH_DESIGN: "on"
+          NEXT_PUBLIC_PAYMENTS_ENABLED: "false"
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
         env:
@@ -49,6 +50,7 @@ jobs:
           NEXT_PUBLIC_AUTH_REGISTRATION_ENABLED: "false"
           NEXT_PUBLIC_BETA_BADGE_ENABLED: "true"
           NEXT_PUBLIC_KITCHEN_BATH_DESIGN: "on"
+          NEXT_PUBLIC_PAYMENTS_ENABLED: "false"
       - name: Preserve Playwright diagnostics
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -195,7 +197,7 @@ jobs:
         run: cmp -s docker-compose.yml docker-compose.prod.yml
       - run: docker compose --env-file .env.server -f docker-compose.yml config --quiet
       - run: docker compose --env-file .env.server -f docker-compose.prod.yml config --quiet
-      - run: docker compose --project-name stylefinder-ci --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay migrate
+      - run: docker compose --project-name stylefinder-ci --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay robokassa-relay migrate
       - name: Verify database role secret preflight
         run: sh infra/postgres/test-role-preflight.sh
       - name: Validate Caddy configuration
@@ -242,6 +244,10 @@ jobs:
           # without the CSRF marker the API refuses before routing (403).
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST -H 'content-type: application/json' -H 'X-Requested-With: stylefinder' --data '{"email":"ci@example.test","password":"private-password"}' http://127.0.0.1/api/auth/login)" = "404"
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST -H 'content-type: application/json' --data '{"email":"ci@example.test","password":"private-password"}' http://127.0.0.1/api/auth/login)" = "403"
+          # Payments are off too: every /api/payments route answers 404, and the
+          # Robokassa callback (exempt from the CSRF marker) is not reachable either.
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1/api/payments/products)" = "404"
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' -X POST --data 'OutSum=500.00&InvId=1000&SignatureValue=0' http://127.0.0.1/api/payments/robokassa/result)" = "404"
           curl --fail --silent --show-error --dump-header - --output /dev/null http://127.0.0.1/api/health/live | grep -qi '^cache-control: no-store'
           next_id="$(docker compose --project-name stylefinder-ci --env-file .env.server -f docker-compose.yml ps -q next)"
           nest_id="$(docker compose --project-name stylefinder-ci --env-file .env.server -f docker-compose.yml ps -q nest)"

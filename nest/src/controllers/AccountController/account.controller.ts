@@ -3,6 +3,7 @@ import {
     Controller,
     ForbiddenException,
     HttpCode,
+    Optional,
     Patch,
     Post,
     Req,
@@ -18,6 +19,7 @@ import {
 } from "../../dto/account/account.dto";
 import { AuthEnabledGuard } from "../../guards/auth-enabled.guard";
 import { AuthGuard, AuthenticatedRequest } from "../../guards/auth.guard";
+import { SubscriptionLookup } from "../../payments/subscription-lookup.service";
 import { clearSessionCookie } from "../../security/session-cookie";
 import {
     AuthService,
@@ -42,6 +44,7 @@ export class AccountController {
         private readonly trustedDevices: TrustedDeviceService,
         private readonly emailTokens: EmailTokenService,
         private readonly logger: OperationalLogger,
+        @Optional() private readonly subscriptions?: SubscriptionLookup,
     ) {}
 
     @Patch("profile")
@@ -53,7 +56,15 @@ export class AccountController {
             request.user.id,
             dto.name,
         );
-        return { user: toPublicUser(user ?? request.user) };
+        const profile = user ?? request.user;
+        let activeUntil: Date | null = null;
+        try {
+            activeUntil =
+                (await this.subscriptions?.activeUntil(profile.id)) ?? null;
+        } catch {
+            activeUntil = null;
+        }
+        return { user: toPublicUser(profile, activeUntil) };
     }
 
     /**

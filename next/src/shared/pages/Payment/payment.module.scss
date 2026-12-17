@@ -1,0 +1,98 @@
+.segments {
+    display: grid;
+    gap: var(--sf-space-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+
+    legend {
+        margin-bottom: var(--sf-space-2);
+        padding: 0;
+        font-size: 14px;
+        font-weight: 700;
+    }
+}
+
+.segment {
+    display: flex;
+    gap: var(--sf-space-3);
+    align-items: flex-start;
+    padding: var(--sf-space-3);
+    border: 1px solid var(--sf-color-line-strong);
+    border-radius: var(--sf-radius-md);
+    background: var(--sf-color-surface);
+    cursor: pointer;
+
+    &:has(input:checked) {
+        border-color: var(--sf-color-brand);
+        background: var(--sf-color-brand-soft);
+    }
+
+    &:has(input:focus-visible) {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
+
+    input {
+        flex: none;
+        width: 18px;
+        height: 18px;
+        margin: 2px 0 0;
+        accent-color: var(--sf-color-brand);
+    }
+}
+
+.segmentText {
+    display: grid;
+    gap: 2px;
+
+    strong {
+        font-size: 15px;
+    }
+
+    span {
+        color: var(--sf-color-ink-muted);
+        font-size: 13px;
+    }
+}
+
+.textarea {
+    display: block;
+    width: 100%;
+    min-height: 6.5rem;
+    padding: 10px 12px;
+    border: 1px solid var(--sf-color-line-strong);
+    border-radius: var(--sf-radius-md);
+    background-color: var(--sf-color-surface);
+    color: var(--sf-color-ink);
+    font: inherit;
+    line-height: 1.45;
+    resize: vertical;
+
+    &:hover {
+        border-color: var(--sf-color-brand-hover);
+    }
+
+    &:focus-visible {
+        border-color: var(--sf-color-brand);
+        outline: none;
+        box-shadow: 0 0 0 1px var(--sf-color-brand);
+    }
+
+    &[aria-invalid="true"] {
+        border-color: var(--sf-color-error);
+        background-color: var(--sf-color-error-surface);
+    }
+}
+
+.fieldError {
+    margin: 0;
+    color: var(--sf-color-error);
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.optional {
+    color: var(--sf-color-ink-muted);
+    font-weight: 400;
+}

@@ -29,6 +29,12 @@ export const authUiMode = resolveAuthUiMode(isAuthEnabled, isAuthRegistrationEna
 
 export const isBetaBadgeEnabled = readPublicFlag(process.env.NEXT_PUBLIC_BETA_BADGE_ENABLED, true);
 
+/**
+ * Paid plans (Robokassa). Off keeps the planner fully open, as before payments
+ * existed; the API also has to run with PAYMENTS_ENABLED and accounts on.
+ */
+export const isPaymentsEnabled = readPublicFlag(process.env.NEXT_PUBLIC_PAYMENTS_ENABLED, false);
+
 export const readCounterId = (value: string | undefined): number | null => {
     const trimmed = value?.trim();
     return trimmed && /^\d+$/.test(trimmed) ? Number(trimmed) : null;

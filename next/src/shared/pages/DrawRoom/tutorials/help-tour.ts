@@ -43,6 +43,20 @@ export const HELP_TOUR_ITEMS: readonly HelpTourItem[] = [
     },
 ];
 
+/**
+ * The locked planner (no «Своя комната» subscription) hides the walls and
+ * openings tabs with their «?», so the tour speaks of the tabs it still has.
+ */
+const LOCKED_HELP_TOUR_ITEMS: readonly HelpTourItem[] = HELP_TOUR_ITEMS.map((item) =>
+    item.id === "other-tabs"
+        ? { ...item, text: "Короткий урок по ней: помещения и расстановка мебели." }
+        : item,
+);
+
+/** The tour's lines for the planner as it is; the same array each time. */
+export const helpTourItems = (locked: boolean): readonly HelpTourItem[] =>
+    locked ? LOCKED_HELP_TOUR_ITEMS : HELP_TOUR_ITEMS;
+
 export interface TourArrow {
     /** On the card's edge facing the target. */
     from: { x: number; y: number };

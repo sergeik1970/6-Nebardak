@@ -5,7 +5,7 @@ export interface MailMessage {
     html: string;
 }
 
-const escapeHtml = (value: string): string =>
+export const escapeHtml = (value: string): string =>
     value
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
@@ -13,7 +13,7 @@ const escapeHtml = (value: string): string =>
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#39;");
 
-interface LayoutInput {
+export interface LayoutInput {
     to: string;
     subject: string;
     name: string;
@@ -27,7 +27,7 @@ interface LayoutInput {
  * Plain, image-free letters: no tracking pixels or remote assets, and the
  * same content in text for clients that do not render HTML.
  */
-function layout(input: LayoutInput): MailMessage {
+export function layout(input: LayoutInput): MailMessage {
     const text = [
         `Здравствуйте, ${input.name}!`,
         "",

@@ -30,6 +30,7 @@ export default function ResultPanel({
     busy,
     onDownload,
     onPrint,
+    extra,
 }: {
     furnitureOnly: boolean;
     onToggleFurnitureOnly: () => void;
@@ -41,6 +42,8 @@ export default function ResultPanel({
     busy: boolean;
     onDownload: () => void;
     onPrint: () => void;
+    /** Shown under «Печать», e.g. the offer of a professional's refinement. */
+    extra?: React.ReactNode;
 }) {
     const total = rooms.reduce((sum, room) => sum + room.items.length, unassigned.length);
     const panelRef = useRef<HTMLElement>(null);
@@ -167,6 +170,7 @@ export default function ResultPanel({
             <button type="button" className={styles.resultPrint} disabled={busy} onClick={onPrint}>
                 Печать
             </button>
+            {extra}
         </aside>
     );
 }
