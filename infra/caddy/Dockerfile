@@ -2,9 +2,11 @@
 # golang.org/x/net v0.59.0 (CVE-2026-78667, CVE-2026-78669, CVE-2026-97031);
 # Go 1.26.10 also fixes CVE-2026-111943 in crypto/x509, and go-jose v4.1.6
 # fixes CVE-2026-116587 (DoS via crafted RSA parameters in JWKs).
+# Go 1.26.12 and x/net v0.64.0 fix CVE-2026-78661, CVE-2026-97044/97047/
+# 97048/97049/97053; klauspost/compress v1.20.2 fixes CVE-2026-116591 (zstd).
 # Rebuild the same Caddy release with patched toolchain and x/net until an
 # upstream image includes the fixes, then drop this stage.
-FROM golang:1.26.10-alpine3.23@sha256:a07f231c19b03e6106cf442f02a5bcf262147e744d15b7b5e4b6d81d420c70a0 AS builder
+FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS builder
 
 ENV CGO_ENABLED=0 \
     GOTOOLCHAIN=local
@@ -14,7 +16,8 @@ RUN apk add --no-cache git \
 
 RUN xcaddy build v2.11.7 \
         --output /usr/bin/caddy \
-        --replace golang.org/x/net=golang.org/x/net@v0.60.0 \
+        --replace golang.org/x/net=golang.org/x/net@v0.64.0 \
+        --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2 \
         --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.6 \
     && /usr/bin/caddy version
 
