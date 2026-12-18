@@ -12,7 +12,7 @@ services:
         image: nebardak-caddy:2.11.7-nonroot
         user: "10001:10001"
         environment:
-            SITE_ADDRESS: "stylefinder.online, www.stylefinder.online"
+            SITE_ADDRESS: "stilfanya.ru, www.stilfanya.ru, stylefinder.online, www.stylefinder.online"
         ports:
             - "80:80"
             - "443:443"

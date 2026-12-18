@@ -288,7 +288,7 @@ export const getPlanExportFilename = (generatedAt: string): string => {
     const parsed = new Date(generatedAt);
     const date = Number.isNaN(parsed.getTime()) ? new Date(0) : parsed;
 
-    return `stylefinder-plan-${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(
+    return `stilfanya-plan-${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(
         date.getUTCDate(),
     )}.pdf`;
 };

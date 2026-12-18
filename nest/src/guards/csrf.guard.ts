@@ -4,8 +4,10 @@ import {
     ForbiddenException,
     Injectable,
 } from "@nestjs/common";
+import { Reflector } from "@nestjs/core";
 import { Request } from "express";
 import { getRuntimeConfig } from "../config/runtime.config";
+import { SKIP_CSRF_KEY } from "./skip-csrf.decorator";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export const CSRF_HEADER = "x-requested-with";
@@ -19,8 +21,14 @@ export const CSRF_HEADER_VALUE = "stylefinder";
  */
 @Injectable()
 export class CsrfGuard implements CanActivate {
+    constructor(private readonly reflector: Reflector) {}
+
     canActivate(context: ExecutionContext): boolean {
         if (context.getType() !== "http") return true;
+        // Only the exact handler opts out; a class-level marker does not count.
+        if (this.reflector.get<boolean>(SKIP_CSRF_KEY, context.getHandler())) {
+            return true;
+        }
 
         const request = context.switchToHttp().getRequest<Request>();
         if (SAFE_METHODS.has(request.method.toUpperCase())) return true;

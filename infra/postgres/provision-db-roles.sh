@@ -140,15 +140,26 @@ SELECT format(
 FROM pg_tables
 WHERE schemaname = 'public' AND tablename = 'user' \gexec
 
--- Sessions, email links, admin sign-in codes, trusted devices and projects are created, changed
--- and deleted by the API. Their primary key is a UUID default, so no sequence grant is needed.
+-- Sessions, email links, admin sign-in codes, trusted devices, projects and subscriptions are
+-- created, changed and deleted by the API. Their keys are UUID defaults or the user id, so no
+-- sequence grant is needed.
 SELECT format(
     'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.%I TO %I',
     schemaname, tablename, :'app_user'
 )
 FROM pg_tables
 WHERE schemaname = 'public'
-  AND tablename IN ('user_session', 'email_token', 'login_challenge', 'trusted_device', 'project') \gexec
+  AND tablename IN ('user_session', 'email_token', 'login_challenge', 'trusted_device', 'project', 'subscription') \gexec
+
+-- Payment orders and refinement briefs are accounting records: the API creates
+-- and updates them but never deletes them. Account deletion detaches them
+-- (ON DELETE SET NULL) as the table owner.
+SELECT format(
+    'GRANT SELECT, INSERT, UPDATE ON TABLE %I.%I TO %I',
+    schemaname, tablename, :'app_user'
+)
+FROM pg_tables
+WHERE schemaname = 'public' AND tablename IN ('payment_order', 'designer_request') \gexec
 
 -- Planner observations are written and triaged by the API but never deleted
 -- by it; user deletion cascades as the table owner.
@@ -157,7 +168,12 @@ SELECT format(
     schemaname, tablename, :'app_user'
 )
 FROM pg_tables
-WHERE schemaname = 'public' AND tablename = 'planner_observations' \gexec
+WHERE schemaname = 'public' AND tablename IN ('planner_observations', 'site_traffic_day') \gexec
+
+SELECT format('GRANT SELECT, UPDATE (day, salt) ON TABLE site_traffic_key TO %I', :'app_user')
+WHERE to_regclass('public.site_traffic_key') IS NOT NULL \gexec
+SELECT format('GRANT SELECT ON TABLE site_traffic_report TO %I', :'app_user')
+WHERE to_regclass('public.site_traffic_report') IS NOT NULL \gexec
 
 SELECT format(
     'GRANT USAGE ON SEQUENCE %I.%I TO %I',
@@ -166,6 +182,15 @@ SELECT format(
 FROM information_schema.sequences
 WHERE sequence_schema = 'public'
   AND sequence_name IN ('user_id_seq', 'planner_observations_id_seq') \gexec
+
+-- Robokassa invoice numbers come from this sequence's default.
+SELECT format(
+    'GRANT USAGE, SELECT ON SEQUENCE %I.%I TO %I',
+    sequence_schema, sequence_name, :'app_user'
+)
+FROM information_schema.sequences
+WHERE sequence_schema = 'public'
+  AND sequence_name = 'payment_order_inv_id_seq' \gexec
 
 SELECT format(
     'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TABLES FROM %I',

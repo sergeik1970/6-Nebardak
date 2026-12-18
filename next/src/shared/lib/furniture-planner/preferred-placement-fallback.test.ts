@@ -41,7 +41,7 @@ describe("preferred placement fallback", () => {
         expect(result.unplacedInstances).toEqual([]);
     });
 
-    it("keeps the full planner set in the standard room when every item fits", () => {
+    it("keeps the planner set in the standard room, giving up only what the designer rules leave no spot for", () => {
         const selection: FurnitureSelection = {
             "double-bed": { count: 1, priority: "required", required: true },
             bookcase: { count: 1, priority: "preferred", required: false },
@@ -72,11 +72,11 @@ describe("preferred placement fallback", () => {
         expect(
             result.result.placements.some((item) => item.definitionId === "sofa-four-left"),
         ).toBe(true);
-        expect(result.result.placements.some((item) => item.definitionId === "coffee-table")).toBe(
-            true,
-        );
-        expect(result.result.placements.some((item) => item.definitionId === "desk")).toBe(true);
-        expect(result.unplacedInstances).toEqual([]);
+        // With wardrobes 600 mm off the window, their doors kept clear and the bed's sides
+        // free, this crowded bedroom may give up the desk and the coffee table, nothing else.
+        for (const instance of result.unplacedInstances)
+            expect(["desk", "coffee-table"]).toContain(instance.definitionId);
+        expect(result.result.placements.length + result.unplacedInstances.length).toBe(11);
     });
 
     it("keeps a dense all-required questionnaire usable", () => {

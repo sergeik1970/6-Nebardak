@@ -249,6 +249,87 @@ describe("StyleFinder project draft", () => {
         expect(readProjectDraft({ storage })).toEqual({ status: "success", value: draft });
     });
 
+    it("keeps which walls bear load and a thick custom outer wall", () => {
+        const storage = new MemoryStorage();
+        const draft = createValidDraft();
+        if (!draft.planner) throw new Error("Expected planner data.");
+
+        draft.planner.room.wallThickness = 380;
+        draft.planner.room.nonBearingWalls = ["rect-left"];
+        draft.planner.room.partitions = [
+            {
+                id: "partition-bearing",
+                start: { x: 3000, y: 0 },
+                end: { x: 3000, y: 4600 },
+                thickness: 250,
+                loadBearing: true,
+            },
+            {
+                id: "partition-light",
+                start: { x: 4500, y: 0 },
+                end: { x: 4500, y: 2000 },
+                thickness: 80,
+            },
+        ];
+
+        expect(saveProjectDraft(draft, { storage })).toEqual({ status: "success", value: draft });
+        const read = readProjectDraft({ storage });
+        expect(read).toEqual({ status: "success", value: draft });
+        if (read.status !== "success") return;
+        expect(read.value.planner?.room.partitions?.[0].loadBearing).toBe(true);
+        expect(read.value.planner?.room.nonBearingWalls).toEqual(["rect-left"]);
+    });
+
+    it("drops a wall type label that names no side of the room, not the room", () => {
+        const base = createValidDraft();
+        if (!base.planner) throw new Error("Expected planner data.");
+        const normalized = normalizeProjectDraft({
+            ...base,
+            planner: {
+                ...base.planner,
+                room: {
+                    ...base.planner.room,
+                    nonBearingWalls: ["rect-top", "no-such-wall", 7, "rect-top"],
+                    partitions: [
+                        {
+                            id: "partition-main",
+                            start: { x: 3000, y: 0 },
+                            end: { x: 3000, y: 4600 },
+                            thickness: 100,
+                            loadBearing: "yes",
+                        },
+                    ],
+                },
+            },
+        });
+        expect(normalized.status).toBe("success");
+        if (normalized.status !== "success") return;
+        expect(normalized.value.planner?.room.nonBearingWalls).toEqual(["rect-top"]);
+        expect(normalized.value.planner?.room.partitions?.[0]).not.toHaveProperty("loadBearing");
+    });
+
+    it("keeps every window of a drawn apartment with the radiator under each", () => {
+        const storage = new MemoryStorage();
+        const draft = createValidDraft();
+        if (!draft.planner) throw new Error("Expected planner data.");
+        const radiator = { width: 850, depth: 80, clearanceDepth: 300 };
+        const top = { wall: "top" as const, segmentId: "rect-top" };
+        const left = { wall: "left" as const, segmentId: "rect-left" };
+        draft.planner.room.windows = [
+            { id: "window-1", ...top, offset: 600, width: 1200 },
+            { id: "window-2", ...top, offset: 3800, width: 1200 },
+            { id: "window-3", ...left, offset: 1600, width: 1200 },
+        ];
+        draft.planner.room.radiators = [
+            { id: "radiator-1", ...top, offset: 775, ...radiator },
+            { id: "radiator-2", ...top, offset: 3975, ...radiator },
+            { id: "radiator-3", ...left, offset: 1775, ...radiator },
+        ];
+
+        expect(saveProjectDraft(draft, { storage })).toEqual({ status: "success", value: draft });
+        expect(readProjectDraft({ storage })).toEqual({ status: "success", value: draft });
+    });
+
     it("retains bounded design-lab feedback without rejecting an older usable draft", () => {
         const storage = new MemoryStorage();
         const base = createValidDraft();
@@ -304,19 +385,17 @@ describe("StyleFinder project draft", () => {
             { ...room, doors: [{ ...TEST_DOOR }, { ...TEST_DOOR, id: "door-second" }] },
             {
                 ...room,
-                windows: [
-                    { ...window, id: "window-1" },
-                    { ...window, id: "window-2" },
-                    { ...window, id: "window-3" },
-                ],
+                windows: Array.from({ length: 13 }, (_, index) => ({
+                    ...window,
+                    id: `window-${index + 1}`,
+                })),
             },
             {
                 ...room,
-                radiators: [
-                    { ...radiator, id: "radiator-1" },
-                    { ...radiator, id: "radiator-2" },
-                    { ...radiator, id: "radiator-3" },
-                ],
+                radiators: Array.from({ length: 13 }, (_, index) => ({
+                    ...radiator,
+                    id: `radiator-${index + 1}`,
+                })),
             },
             { ...room, windows: [{ ...window, id: TEST_DOOR.id }] },
             { ...room, windows: [{ ...window, id: "../../unsafe" }] },

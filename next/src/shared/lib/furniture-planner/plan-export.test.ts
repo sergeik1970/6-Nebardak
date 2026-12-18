@@ -203,9 +203,9 @@ describe("plan export", () => {
 
     it("creates a stable UTC filename and falls back safely for a bad date", () => {
         expect(getPlanExportFilename("2026-07-17T22:30:00-03:00")).toBe(
-            "stylefinder-plan-2026-07-18.pdf",
+            "stilfanya-plan-2026-07-18.pdf",
         );
-        expect(getPlanExportFilename("bad-date")).toBe("stylefinder-plan-1970-01-01.pdf");
+        expect(getPlanExportFilename("bad-date")).toBe("stilfanya-plan-1970-01-01.pdf");
     });
 });
 

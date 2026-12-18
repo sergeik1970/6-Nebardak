@@ -26,19 +26,25 @@
     align-items: center;
 }
 
+// The same lockup as the header: the hare in the logo's orange, the name in a
+// darker tone so the words keep 4.5:1 on the footer's cream.
 .footer-title {
-    font-family: var(--font-brand);
-    display: inline-block;
-    font-size: 24px;
-    font-weight: 700;
-    color: var(--sf-color-brand-active);
-    margin: 0;
-    letter-spacing: 1px;
-    text-transform: none;
-    text-decoration: none;
-    min-height: 44px;
     display: inline-flex;
     align-items: center;
+    gap: var(--sf-space-2);
+    min-height: 44px;
+    margin: 0;
+    color: var(--sf-color-brand-active);
+    font: 750 24px/1.2 var(--font-primary);
+    letter-spacing: -0.01em;
+    text-decoration: none;
+}
+
+.footer-mark {
+    flex: none;
+    width: auto;
+    height: 1.5em;
+    color: #e76700;
 }
 
 .footer-contacts {

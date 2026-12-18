@@ -2,10 +2,11 @@ import Head from "next/head";
 import Link from "next/link";
 import React, { useEffect, useId, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import { isAuthEnabled } from "@/shared/config/runtime";
+import { isAuthEnabled, isPaymentsEnabled } from "@/shared/config/runtime";
 import Footer from "@/shared/components/Footer";
 import InputText from "@/shared/components/InputText";
 import Navigation from "@/shared/components/Navigation";
+import SubscriptionSection from "./SubscriptionSection";
 import styles from "./index.module.scss";
 
 type Feedback = { kind: "success" | "error"; text: string } | null;
@@ -227,7 +228,8 @@ const SessionsSection: React.FC = () => {
         setIsBusy(true);
         setFeedback(null);
         try {
-            await logoutEverywhere();
+            // Staying to keep unsaved project edits leaves the button usable.
+            if (!(await logoutEverywhere())) setIsBusy(false);
         } catch (caught) {
             setFeedback({ kind: "error", text: errorText(caught, "Не удалось завершить сеансы") });
             setIsBusy(false);
@@ -346,7 +348,7 @@ const Account: React.FC = () => {
                 <section className={styles.section} aria-live="polite">
                     <h2>Аккаунт удалён</h2>
                     <p className={styles.text}>
-                        Мы удалили аккаунт и все проекты. Спасибо, что пользовались StyleFinder.
+                        Мы удалили аккаунт и все проекты. Спасибо, что пользовались StilFanya.
                     </p>
                     <div className={styles.actions}>
                         <Link className={styles.primary} href="/">
@@ -374,6 +376,7 @@ const Account: React.FC = () => {
         return (
             <>
                 <ProfileSection />
+                {isPaymentsEnabled ? <SubscriptionSection /> : null}
                 <PasswordSection />
                 <SessionsSection />
                 <DeleteSection onDeleted={() => setWasDeleted(true)} />
@@ -384,7 +387,7 @@ const Account: React.FC = () => {
     return (
         <div className={styles.page}>
             <Head>
-                <title>Личный кабинет · StyleFinder</title>
+                <title>Личный кабинет · StilFanya</title>
                 <meta name="robots" content="noindex, nofollow" />
             </Head>
             <Navigation />

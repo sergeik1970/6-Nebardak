@@ -5,6 +5,7 @@ import {
     Get,
     GoneException,
     HttpCode,
+    Optional,
     Post,
     Req,
     Res,
@@ -36,6 +37,7 @@ import { User } from "../../entities/User/user.entity";
 import { AuthGuard, AuthenticatedRequest } from "../../guards/auth.guard";
 import { RegistrationEnabledGuard } from "../../guards/registration-enabled.guard";
 import { AuthEnabledGuard } from "../../guards/auth-enabled.guard";
+import { SubscriptionLookup } from "../../payments/subscription-lookup.service";
 import {
     clearSessionCookie,
     clearTrustedDeviceCookie,
@@ -60,6 +62,7 @@ export class AuthController {
         private readonly recovery: AccountRecoveryService,
         private readonly loginCodes: AdminLoginCodeService,
         private readonly trustedDevices: TrustedDeviceService,
+        @Optional() private readonly subscriptions?: SubscriptionLookup,
     ) {}
 
     @Throttle({
@@ -189,7 +192,7 @@ export class AuthController {
     ): Promise<{ user: PublicUser }> {
         const user = await this.recovery.verifyEmail(dto.token);
         if (!user) throw this.invalidLink();
-        return { user: toPublicUser(user) };
+        return { user: await this.publicUser(user) };
     }
 
     @Throttle({
@@ -252,14 +255,34 @@ export class AuthController {
             readSessionToken(request),
         );
         return {
-            user: authenticated ? toPublicUser(authenticated.user) : null,
+            user: authenticated
+                ? await this.publicUser(authenticated.user)
+                : null,
         };
     }
 
     @UseGuards(AuthGuard)
     @Get("me")
-    getProfile(@Req() request: AuthenticatedRequest): { user: PublicUser } {
-        return { user: toPublicUser(request.user) };
+    async getProfile(
+        @Req() request: AuthenticatedRequest,
+    ): Promise<{ user: PublicUser }> {
+        return { user: await this.publicUser(request.user) };
+    }
+
+    /**
+     * The profile plus the subscription end, so the planner learns its lock
+     * state from the page-load probe. A failed lookup reads as "none": the
+     * free plan stays usable and the probe never fails because of it.
+     */
+    private async publicUser(user: User): Promise<PublicUser> {
+        let activeUntil: Date | null = null;
+        try {
+            activeUntil =
+                (await this.subscriptions?.activeUntil(user.id)) ?? null;
+        } catch {
+            activeUntil = null;
+        }
+        return toPublicUser(user, activeUntil);
     }
 
     private invalidLink(): BadRequestException {
@@ -295,6 +318,6 @@ export class AuthController {
             options,
         );
         setSessionCookie(response, token, user.role);
-        return { user: toPublicUser(user) };
+        return { user: await this.publicUser(user) };
     }
 }

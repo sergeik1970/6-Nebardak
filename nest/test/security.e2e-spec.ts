@@ -295,6 +295,8 @@ describe("Nest 11 / Express 5 security HTTP behavior", () => {
                 email: "maria@example.com",
                 role: "designer",
                 emailVerified: false,
+                // Payments are off in this harness: no subscription to report.
+                subscriptionActiveUntil: null,
             },
         });
         expect(JSON.stringify(response.body)).not.toContain(SESSION_TOKEN);

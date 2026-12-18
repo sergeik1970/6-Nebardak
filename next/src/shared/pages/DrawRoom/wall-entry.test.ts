@@ -11,9 +11,12 @@ import {
     nextWallChainStep,
     pushContourWallsOut,
     resolveTypedWall,
+    resolveTypedWallAim,
+    typedWallDirection,
     type WallChainStep,
     type WallEntryPoint,
 } from "./wall-entry";
+import { wallAim } from "./wall-alignment";
 
 const right = { x: 1, y: 0 };
 const left = { x: -1, y: 0 };
@@ -181,5 +184,70 @@ describe("typed wall lengths", () => {
         });
         expect(wall.start).toEqual({ x: 4000, y: 0 });
         expect(wall.end).toEqual({ x: 4000, y: 3100 });
+    });
+
+    it("reads a rough aim as the axis it leans to", () => {
+        const from = { x: 1000, y: 1000 };
+        expect(typedWallDirection(from, { x: 3000, y: 1400 })).toEqual(right);
+        expect(typedWallDirection(from, { x: 1300, y: -2000 })).toEqual(up);
+        expect(typedWallDirection(from, { x: -500, y: 1100 })).toEqual(left);
+        expect(typedWallDirection(from, { x: 900, y: 4000 })).toEqual(down);
+        // An exact diagonal, or no aim, leaves the way open.
+        expect(typedWallDirection(from, { x: 2000, y: 2000 })).toBeNull();
+        expect(typedWallDirection(from, from)).toBeNull();
+    });
+
+    it("builds a typed wall from an aim the 5° magnet left free", () => {
+        const start = { x: 0, y: 0 };
+        // Ten degrees off the horizontal: past the magnet, so the aim keeps
+        // its angle, and the typed length still runs along the axis.
+        const aim = wallAim(start, { x: 2000, y: 353 }, 10, true);
+        expect(aim.y).not.toBe(0);
+        const wall = {
+            thickness: 100,
+            partition: false,
+            attached: false,
+            previous: nextWallChainStep(null, down, true),
+        };
+        expect(resolveTypedWallAim("3000", start, aim, wall)).toEqual(
+            resolveTypedWall({ ...wall, start, direction: right, innerLength: 3000 }),
+        );
+        expect(resolveTypedWallAim("3000", start, null, wall)).toBeNull();
+        expect(resolveTypedWallAim("3000", start, { x: 500, y: 500 }, wall)).toBeNull();
+        expect(resolveTypedWallAim("", start, aim, wall)).toBeNull();
+    });
+
+    it("closes a room typed with rough aims to the millimetre", () => {
+        const thickness = 100;
+        let segments: DrawWallSegment[] = [];
+        let start = { x: 1003, y: 2007 };
+        let previous: WallChainStep | null = null;
+        // Each aim is off its axis by a few hundred millimetres.
+        for (const [dx, dy, length] of [
+            [2000, 300, "4213"],
+            [-250, 1800, "3177"],
+            [-2000, -400, "4213"],
+            [350, -1800, "3177"],
+        ] as const) {
+            const aim = { x: start.x + dx, y: start.y + dy };
+            const wall = resolveTypedWallAim(length, start, aim, {
+                thickness,
+                partition: false,
+                attached: false,
+                previous,
+            })!;
+            if (previous && (wall.start.x !== start.x || wall.start.y !== start.y)) {
+                segments = moveWallEnd(segments, start, previous.direction, wall.start)!;
+            }
+            const added = addDrawWallSegment(segments, wall.start, wall.end, 1);
+            if (added.status === "invalid") throw new Error(added.message);
+            segments = added.segments;
+            previous = nextWallChainStep(previous, typedWallDirection(start, aim)!, true);
+            start = wall.end;
+        }
+        const room = deriveDrawWallGraphRoom(segments, thickness)!;
+        const inner = getDrawRoomWallFaceContours(room.contour, thickness)!.innerFaceContour;
+        expect(span(inner.map((point) => point.x))).toBe(4213);
+        expect(span(inner.map((point) => point.y))).toBe(3177);
     });
 });

@@ -6,11 +6,13 @@ import {
 import { describe, expect, it } from "vitest";
 import {
     furnitureBelongsToRoom,
+    furnitureEditableInRoom,
     furnitureError,
     furnitureConflicts,
     furnitureInsideRoom,
     snapFurnitureToWalls,
     furnitureWallDistances,
+    furnitureWallGaps,
     furnitureGeometry,
     furniturePassages,
     placeFurniture,
@@ -53,12 +55,60 @@ describe("furniture on the wall drawing", () => {
         expect(furnitureError({ ...item, y: 50 }, [], walls, 100)).toBeNull();
         expect(furnitureError({ ...item, y: 40 }, [], walls, 100)).toContain("стену");
     });
+    it("lets a TV hang over its stand but not over anything else", () => {
+        const stand: DrawFurniture = {
+            id: "stand",
+            definitionId: "tv-console",
+            x: 1000,
+            y: 0,
+            width: 1600,
+            depth: 400,
+            rotation: 0,
+        };
+        // Centred on the stand's wall, as the planner hangs it.
+        const tv: DrawFurniture = {
+            id: "tv",
+            definitionId: "tv",
+            x: 1425,
+            y: 0,
+            width: 750,
+            depth: 100,
+            rotation: 0,
+        };
+        expect(furnitureError(tv, [stand], [], 100)).toBeNull();
+        expect(furnitureError(stand, [tv], [], 100)).toBeNull();
+        expect(furnitureError({ ...tv, x: 1100 }, [stand], [], 100)).toContain("мебелью");
+    });
     it("ignores the moved item itself and rejects overlap with another item", () => {
         expect(furnitureError(item, [item], [], 100)).toBeNull();
         expect(furnitureError({ ...item, id: "other", x: 1100 }, [item], [], 100)).toContain(
             "мебелью",
         );
         expect(furnitureError({ ...item, id: "other", x: 1900 }, [item], [], 100)).toBeNull();
+    });
+    it("lets a TV hang over its stand, as the solver places it, but not over a bed", () => {
+        const stand: DrawFurniture = {
+            id: "stand",
+            definitionId: "tv-console",
+            x: 1000,
+            y: 0,
+            width: 1400,
+            depth: 450,
+            rotation: 0,
+        };
+        const tv: DrawFurniture = {
+            id: "tv",
+            definitionId: "tv",
+            x: 1140,
+            y: 0,
+            width: 1120,
+            depth: 100,
+            rotation: 0,
+        };
+
+        expect(furnitureError(tv, [stand, tv], [], 100)).toBeNull();
+        expect(furnitureError(stand, [stand, tv], [], 100)).toBeNull();
+        expect(furnitureError({ ...tv, x: 1000, y: 1200 }, [item], [], 100)).toContain("мебелью");
     });
 });
 
@@ -228,6 +278,30 @@ describe("furniture editing feedback", () => {
             { side: "bottom", distance: 3050, axis: "y", direction: -1 },
         ]);
     });
+    it("draws each gap where the piece and the wall face each other", () => {
+        const gaps = furnitureWallGaps(item, walls, 100);
+        expect(gaps.find((gap) => gap.side === "left")).toMatchObject({
+            distance: 950,
+            at: 2000,
+            from: 1000,
+            to: 50,
+        });
+        expect(gaps.find((gap) => gap.side === "bottom")).toMatchObject({
+            distance: 1950,
+            at: 1450,
+            from: 3000,
+            to: 4950,
+        });
+        // A thinner partition is measured to its own face.
+        const partition = [
+            { id: "partition", start: { x: 3000, y: 0 }, end: { x: 3000, y: 5000 }, thickness: 50 },
+        ];
+        expect(
+            furnitureWallGaps(item, [...walls, ...partition], 100).find(
+                (gap) => gap.side === "right",
+            ),
+        ).toMatchObject({ distance: 1075, to: 2975 });
+    });
     it("ignores walls beyond the object's span and chooses the closest face", () => {
         const extra = [
             { id: "short", start: { x: 800, y: 0 }, end: { x: 800, y: 500 } },
@@ -276,6 +350,22 @@ describe("furniture in the selected room", () => {
     it("assigns a piece to the room its centre stands in", () => {
         expect(furnitureBelongsToRoom({ ...item, x: 0, y: 0 }, room)).toBe(true);
         expect(furnitureBelongsToRoom({ ...item, x: 5000, y: 0 }, room)).toBe(false);
+    });
+    it("keeps a stray piece outside every room editable, but not another room's", () => {
+        const kitchen = {
+            name: "Кухня",
+            kind: "kitchen" as const,
+            rects: [{ left: 3100, top: 0, right: 6000, bottom: 3000 }],
+        };
+        const rooms = [room, kitchen];
+        expect(furnitureEditableInRoom({ ...item, x: 0, y: 0 }, room, rooms)).toBe(true);
+        // In the kitchen: a quiet layer while the bedroom is chosen.
+        expect(furnitureEditableInRoom({ ...item, x: 4000, y: 0 }, room, rooms)).toBe(false);
+        // Past the contour, as a bed left outside after a wall edit.
+        expect(furnitureEditableInRoom({ ...item, x: 7000, y: 0 }, room, rooms)).toBe(true);
+        // Centred in the wall between the two rooms.
+        expect(furnitureEditableInRoom({ ...item, x: 2600, y: 0 }, room, rooms)).toBe(true);
+        expect(furnitureEditableInRoom({ ...item, x: 7000, y: 0 }, null, rooms)).toBe(true);
     });
     it("pulls a piece flush to a near wall and leaves a far one alone", () => {
         const walls = [
@@ -457,6 +547,33 @@ describe("placing like Remplanner", () => {
         expect(
             turnToNearestWall({ ...bed, x: 1500, y: 150, rotation: 180 }, walls, 100).rotation,
         ).toBe(0);
+    });
+
+    it("sets a piece flush to a partition thinner than the walls and accepts it there", () => {
+        // A 60 mm partition in a drawing of 100 mm walls, as one pinned when the
+        // outer walls were thickened: its face is 30 mm off its centre line.
+        const room = [
+            ...walls,
+            { id: "partition", start: { x: 2000, y: 0 }, end: { x: 2000, y: 3000 }, thickness: 60 },
+        ];
+        const placed = placeFurniture({ ...item, x: 2100, y: 500 }, [], room, 100, {
+            magnets: true,
+            turn: false,
+        });
+        expect(placed.x).toBe(2030);
+        expect(furnitureError(placed, [], room, 100)).toBeNull();
+        expect(furnitureError({ ...placed, x: 2020 }, [], room, 100)).toContain("стену");
+        // Turned to it, a sofa's back lands on the same face.
+        expect(turnToNearestWall({ ...sofa, x: 1230, y: 1000 }, room, 100)).toMatchObject({
+            rotation: 270,
+            x: 2030,
+        });
+        // A 700 mm passage beside the bed is open right up to that face.
+        const passage = furniturePassages([{ ...placed, x: 2730 }], room, 100).find(
+            (entry) => entry.label === "Левый проход",
+        );
+        expect(passage).toMatchObject({ need: 700, free: 700 });
+        expect(passageBlocked(passage!)).toBe(false);
     });
 
     it("keeps the turn of a coffee table and of a piece in the middle", () => {

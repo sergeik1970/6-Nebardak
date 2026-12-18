@@ -68,7 +68,7 @@ describe("runtime configuration", () => {
                 secure: false,
                 username: undefined,
                 password: undefined,
-                from: "StyleFinder <no-reply@stylefinder.local>",
+                from: "StilFanya <no-reply@stylefinder.local>",
             },
             database: {
                 host: "127.0.0.1",
@@ -134,14 +134,14 @@ describe("runtime configuration", () => {
         process.env.SMTP_HOST = "smtp.example.net";
         expect(() => getRuntimeConfig()).toThrow(/SMTP_FROM.*production/);
 
-        process.env.SMTP_FROM = "StyleFinder <no-reply@stylefinder.example>";
+        process.env.SMTP_FROM = "StilFanya <no-reply@stylefinder.example>";
         expect(getRuntimeConfig().mail).toEqual({
             host: "smtp.example.net",
             port: 587,
             secure: false,
             username: undefined,
             password: undefined,
-            from: "StyleFinder <no-reply@stylefinder.example>",
+            from: "StilFanya <no-reply@stylefinder.example>",
         });
     });
 

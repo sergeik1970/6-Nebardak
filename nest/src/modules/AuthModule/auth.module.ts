@@ -19,6 +19,7 @@ import { AccountController } from "../../controllers/AccountController/account.c
 import { AuthGuard } from "../../guards/auth.guard";
 import { RegistrationEnabledGuard } from "../../guards/registration-enabled.guard";
 import { AuthEnabledGuard } from "../../guards/auth-enabled.guard";
+import { SubscriptionLookup } from "../../payments/subscription-lookup.service";
 
 @Module({
     imports: [
@@ -44,7 +45,14 @@ import { AuthEnabledGuard } from "../../guards/auth-enabled.guard";
         AuthGuard,
         AuthEnabledGuard,
         RegistrationEnabledGuard,
+        SubscriptionLookup,
     ],
-    exports: [AuthService, SessionService, AuthGuard, AuthEnabledGuard],
+    exports: [
+        AuthService,
+        SessionService,
+        AuthGuard,
+        AuthEnabledGuard,
+        SubscriptionLookup,
+    ],
 })
 export class AuthModule {}

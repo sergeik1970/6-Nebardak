@@ -1,4 +1,4 @@
-import { buildRectRoom, openAutoLayoutWithBed } from "../e2e/project-flow";
+import { buildRectRoom, openAutoLayoutWithBed, openFurnitureEditor } from "../e2e/project-flow";
 import { expect, expectSaved, loginByUi, projectBar, registerByUi, test } from "./support";
 
 test("a guest's finished project moves into the new account and opens on another device", async ({
@@ -12,7 +12,8 @@ test("a guest's finished project moves into the new account and opens on another
     await buildRectRoom(page, "5", "4");
     await page.locator("[data-draw-room-step='rooms']").click();
     await page.locator("[data-draw-room-region-item] select").first().selectOption("bedroom");
-    await page.locator("[data-draw-room-step='furniture']").click();
+    // Step 4 has no tab: the editor opens from «Мебель вручную» beside the logo.
+    await openFurnitureEditor(page);
     const auto = await openAutoLayoutWithBed(page);
     await auto.getByRole("button", { name: "Подобрать", exact: true }).click();
     await auto.locator("[data-auto-layout-variant='0']").click({ timeout: 60_000 });

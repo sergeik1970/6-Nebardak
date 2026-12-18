@@ -185,7 +185,13 @@ export class ProjectSync {
     notifyChange(): void {
         if (this.disposed || !this.state.ready) return;
         const meta = this.readMeta();
-        if (meta && !meta.dirty) this.writeMeta({ ...meta, dirty: true });
+        // Every tab of this browser shares the meta and the document the page
+        // just wrote, so record the revision *this* tab builds on. Keeping
+        // another tab's newer revision let a reload push this tab's stale copy
+        // over that tab's save as if nothing had happened in between.
+        const revision = this.revision ?? meta?.revision;
+        if (meta && revision !== undefined && (!meta.dirty || meta.revision !== revision))
+            this.writeMeta({ ...meta, revision, dirty: true });
         if (this.saving) {
             this.changedDuringSave = true;
             return;

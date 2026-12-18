@@ -1,0 +1,29 @@
+@use "./landing" as *;
+
+.plain {
+    @include visually-hidden;
+}
+
+.lettered {
+    display: block;
+}
+
+.line {
+    display: block;
+}
+
+// The small capitals are the text's own size; the initial rises above them on
+// the same baseline without opening a gap under the line.
+.big {
+    font-size: calc(var(--big, 2.25) * 1em);
+    line-height: 0.8;
+    text-transform: uppercase;
+}
+
+// On the slides every line keeps the comp's own pitch: a tall initial must not
+// push its line down, so it takes no height in the line box at all.
+@include desktop {
+    .big {
+        line-height: 0;
+    }
+}

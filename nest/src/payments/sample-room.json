@@ -1,0 +1,94 @@
+{
+    "segments": [
+        {
+            "id": "wall-1",
+            "start": {
+                "x": 5850,
+                "y": 3150
+            },
+            "end": {
+                "x": 10150,
+                "y": 3150
+            }
+        },
+        {
+            "id": "wall-2",
+            "start": {
+                "x": 10150,
+                "y": 3150
+            },
+            "end": {
+                "x": 10150,
+                "y": 6850
+            }
+        },
+        {
+            "id": "wall-3",
+            "start": {
+                "x": 10150,
+                "y": 6850
+            },
+            "end": {
+                "x": 5850,
+                "y": 6850
+            }
+        },
+        {
+            "id": "wall-4",
+            "start": {
+                "x": 5850,
+                "y": 6850
+            },
+            "end": {
+                "x": 5850,
+                "y": 3150
+            }
+        }
+    ],
+    "doors": [
+        {
+            "id": "door-main",
+            "wall": "bottom",
+            "offset": 500,
+            "width": 900,
+            "clearanceDepth": 900,
+            "hinge": "start",
+            "swingDirection": "inward",
+            "doorKind": "room",
+            "drawingHostId": "wall-1"
+        }
+    ],
+    "windows": [
+        {
+            "id": "window-main",
+            "wall": "top",
+            "offset": 1200,
+            "width": 1800,
+            "windowKind": "standard",
+            "drawingHostId": "wall-1"
+        }
+    ],
+    "radiators": [
+        {
+            "id": "radiator-1",
+            "wall": "top",
+            "offset": 1680,
+            "width": 850,
+            "depth": 80,
+            "clearanceDepth": 300,
+            "drawingHostId": "wall-1"
+        }
+    ],
+    "furniture": [],
+    "wallThickness": 100,
+    "regions": {
+        "version": 1,
+        "items": [
+            {
+                "signature": "building:wall-1:r1:0,0,4200,3600",
+                "name": "Гостиная",
+                "kind": "living"
+            }
+        ]
+    }
+}

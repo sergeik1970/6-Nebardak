@@ -22,22 +22,46 @@ export const DEFAULT_DRAWING_LAYERS: DrawingLayers = {
 export default function ProjectTools({
     scene,
     onLoad,
+    onClear,
     status,
     layers,
     onLayers,
     measuring,
     onMeasure,
     steps,
+    snapEnabled,
+    onSnapEnabled,
+    furnitureDistances,
+    onFurnitureDistances,
+    onHelp,
+    helpTitle,
+    locked = false,
 }: {
     measuring: boolean;
     onMeasure: () => void;
+    /** «Помощь»: the tutorial on the tab in front of the person. */
+    onHelp?: () => void;
+    /** Names that tab, e.g. «Обучение по вкладке «Стены»». */
+    helpTitle?: string;
+    /** «Привязки»: the planner's magnets, a per-browser preference. */
+    snapEnabled?: boolean;
+    onSnapEnabled?: (enabled: boolean) => void;
+    /** «Размеры до стен» for every piece, not only the chosen one. */
+    furnitureDistances?: boolean;
+    onFurnitureDistances?: (shown: boolean) => void;
     scene: DrawingProjectScene;
     onLoad: (scene: DrawingProjectScene) => void;
+    onClear: () => void;
     status: "loading" | "saved" | "error";
     layers: DrawingLayers;
     onLayers: (layers: DrawingLayers) => void;
     /** The drawing's step tabs share this row so the canvas keeps its height. */
     steps?: React.ReactNode;
+    /**
+     * Without the «Своя комната» subscription no drawing file opens and
+     * clearing brings the sample room back.
+     */
+    locked?: boolean;
 }) {
     const fileInput = useRef<HTMLInputElement>(null);
     const toolbar = useRef<HTMLDivElement>(null);
@@ -93,12 +117,23 @@ export default function ProjectTools({
                     <button type="button" onClick={exportFile}>
                         Скачать чертёж
                     </button>
-                    <button type="button" onClick={() => fileInput.current?.click()}>
-                        Открыть файл чертежа
-                    </button>
+                    {!locked && (
+                        <button type="button" onClick={() => fileInput.current?.click()}>
+                            Открыть файл чертежа
+                        </button>
+                    )}
                     <small>Файл содержит стены, проёмы, мебель и названия помещений.</small>
+                    <button
+                        type="button"
+                        onClick={(event) => {
+                            event.currentTarget.closest("details")?.removeAttribute("open");
+                            onClear();
+                        }}
+                    >
+                        {locked ? "Вернуть комнату-образец…" : "Очистить чертёж…"}
+                    </button>
                     {message && <p role="status">{message}</p>}
-                    {incoming && (
+                    {incoming && !locked && (
                         <section aria-label="Открытие чертежа">
                             <b>{incoming.name}</b>
                             <p>
@@ -154,6 +189,28 @@ export default function ProjectTools({
                             {label}
                         </label>
                     ))}
+                    {onFurnitureDistances && (
+                        <label>
+                            <input
+                                type="checkbox"
+                                data-view-furniture-distances
+                                checked={Boolean(furnitureDistances)}
+                                onChange={(event) => onFurnitureDistances(event.target.checked)}
+                            />
+                            Размеры до стен
+                        </label>
+                    )}
+                    {onSnapEnabled && (
+                        <label>
+                            <input
+                                type="checkbox"
+                                data-view-snap
+                                checked={Boolean(snapEnabled)}
+                                onChange={(event) => onSnapEnabled(event.target.checked)}
+                            />
+                            Привязки
+                        </label>
+                    )}
                     <small>
                         Скрытие объектов не удаляет их и не отключает проверку пересечений.
                     </small>
@@ -168,6 +225,26 @@ export default function ProjectTools({
                 Линейка
             </button>
             {steps}
+            {onHelp && (
+                // After the tabs, so on a phone it stays in view while they scroll.
+                <button
+                    type="button"
+                    className={styles.helpButton}
+                    // The word hides on phones, where the tabs need the room; the name stays.
+                    aria-label="Помощь"
+                    aria-haspopup="dialog"
+                    title={helpTitle}
+                    data-planner-help="true"
+                    onClick={onHelp}
+                >
+                    <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                        <circle cx="10" cy="10" r="8.25" />
+                        <path d="M7.6 7.7a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.6" />
+                        <circle className={styles.helpDot} cx="10" cy="14.6" r="0.9" />
+                    </svg>
+                    <span>Помощь</span>
+                </button>
+            )}
             <span role="status" className={styles.status} data-drawing-save-status={status}>
                 {status === "saved"
                     ? "Сохранено в этом браузере"
@@ -178,6 +255,7 @@ export default function ProjectTools({
             <input
                 ref={fileInput}
                 type="file"
+                disabled={locked}
                 accept=".json,application/json"
                 aria-label="Файл чертежа"
                 hidden

@@ -102,6 +102,9 @@ export const rasterizeSheet = async (sheet: PlanSheet): Promise<PdfPage> => {
     });
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(sheet.svg)}`;
     await loaded;
+    // A sheet may carry its drafting face inline; decoding first lets the browser
+    // finish with it, so the canvas does not catch the fallback face mid-swap.
+    await image.decode?.().catch(() => undefined);
 
     const pixelWidth = Math.round((sheet.width / 25.4) * SHEET_DPI);
     const pixelHeight = Math.round((sheet.height / 25.4) * SHEET_DPI);

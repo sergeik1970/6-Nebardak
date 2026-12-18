@@ -12,11 +12,25 @@ const GuestDraftImport = dynamic(() => import("@/shared/components/GuestDraftImp
     ssr: false,
 });
 
-const App: FC<AppProps> = ({ Component, pageProps }) => {
+const App: FC<AppProps> = ({ Component, pageProps, router }) => {
     return (
         <AuthProvider>
             <AuthModalProvider>
                 <Component {...pageProps} />
+                {process.env.NEXT_PUBLIC_STATIC_EXPORT !== "true" &&
+                !["/_error", "/404", "/500"].includes(router.pathname) &&
+                !router.pathname.startsWith("/admin/") ? (
+                    // Native image loads even without JavaScript. The URL carries no page or account data.
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                        src="/api/site-traffic/visit.gif"
+                        alt=""
+                        width={1}
+                        height={1}
+                        hidden
+                        referrerPolicy="no-referrer"
+                    />
+                ) : null}
                 {isAuthEnabled ? <GuestDraftImport /> : null}
                 {yandexMetrikaCounterId !== null ? (
                     <Analytics counterId={yandexMetrikaCounterId} />

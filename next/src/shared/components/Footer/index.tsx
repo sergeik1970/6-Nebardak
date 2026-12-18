@@ -1,6 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { BRAND_NAME, BrandLogo } from "../BrandLogo";
 import styles from "./index.module.scss";
 
 const Footer: React.FC = () => {
@@ -11,15 +12,16 @@ const Footer: React.FC = () => {
                     {/* Левая колонка - основная информация */}
                     <div className={styles["footer-main"]}>
                         <Link href="/" className={styles["footer-title"]}>
-                            StyleFinder
+                            <BrandLogo className={styles["footer-mark"]} layout="symbol" />
+                            {BRAND_NAME}
                         </Link>
 
                         <address
-                            aria-label="Контакты StyleFinder"
+                            aria-label={`Контакты ${BRAND_NAME}`}
                             className={styles["footer-contacts"]}
                         >
                             <a
-                                aria-label="Написать StyleFinder в Telegram, откроется в новой вкладке"
+                                aria-label={`Написать ${BRAND_NAME} в Telegram, откроется в новой вкладке`}
                                 className={styles["contact-item"]}
                                 href="https://t.me/Keltiel"
                                 target="_blank"
@@ -39,7 +41,7 @@ const Footer: React.FC = () => {
                             </a>
 
                             <a
-                                aria-label="Позвонить в StyleFinder по номеру +7 905 150-52-04"
+                                aria-label={`Позвонить в ${BRAND_NAME} по номеру +7 905 150-52-04`}
                                 className={styles["contact-item"]}
                                 href="tel:+79051505204"
                             >
@@ -73,8 +75,12 @@ const Footer: React.FC = () => {
                         </nav>
                     </div>
                 </div>
-                {/* Always visible: 152-ФЗ requires the policy to be freely accessible. */}
+                {/* Always visible: 152-ФЗ requires the policy to be freely accessible, and the
+                    payment service requires prices, the offer and refund terms on every page. */}
                 <p className={styles["footer-legal"]}>
+                    <Link href="/pricing">Тарифы</Link>
+                    <Link href="/offer">Публичная оферта</Link>
+                    <Link href="/refund">Условия возврата</Link>
                     <Link href="/privacy">Политика обработки персональных данных</Link>
                     <Link href="/consent">Согласие на обработку данных</Link>
                     <Link href="/analytics-consent">Согласие на веб-аналитику</Link>

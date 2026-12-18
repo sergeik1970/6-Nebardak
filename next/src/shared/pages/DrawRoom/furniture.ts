@@ -1,6 +1,8 @@
 import {
     FURNITURE_CATALOG,
+    TV_STAND_ID,
     getRotatedGeometry,
+    isTvOverStand,
     type ClearanceZone,
     type DrawWallSegment,
     type FurnitureDefinition,
@@ -112,6 +114,7 @@ export interface FurnitureConflict {
 
 /** The room furniture is being placed in, as clear rectangles in plan coordinates. */
 export interface FurnitureRoom {
+    kitchenZone?: { run: Rect; passage: Rect };
     name: string;
     kind?: RoomKind;
     rects: readonly { left: number; top: number; right: number; bottom: number }[];
@@ -144,12 +147,101 @@ export const furnitureBelongsToRoom = (item: DrawFurniture, room: FurnitureRoom)
     );
 };
 
-const wallRect = (wall: DrawWallSegment, thickness: number): Rect => ({
-    x: Math.min(wall.start.x, wall.end.x) - thickness / 2,
-    y: Math.min(wall.start.y, wall.end.y) - thickness / 2,
-    width: Math.abs(wall.end.x - wall.start.x) + thickness,
-    depth: Math.abs(wall.end.y - wall.start.y) + thickness,
+/**
+ * The pieces the person works on while this room is chosen: its own, and the
+ * strays whose centre stands in no room at all (outside the contour, in a wall,
+ * left behind by a wall edit). Other rooms' furniture stays a quiet layer; a
+ * stray must not, or nothing could pick it up to move it back or delete it.
+ * `rooms` is every room on the plan, the chosen one included.
+ */
+export const furnitureEditableInRoom = (
+    item: DrawFurniture,
+    room: FurnitureRoom | null,
+    rooms: readonly FurnitureRoom[],
+) =>
+    !room ||
+    furnitureBelongsToRoom(item, room) ||
+    !rooms.some((other) => furnitureBelongsToRoom(item, other));
+
+/** Resolve a tap beside a symbol, keeping neighbouring rooms and clearance zones out of its target. */
+export function pickFurnitureForTouch(
+    items: readonly DrawFurniture[],
+    room: FurnitureRoom,
+    point: { x: number; y: number },
+    minimumSize: number,
+): string | null {
+    let picked: string | null = null;
+    let nearest = Infinity;
+    for (const item of items) {
+        if (!furnitureBelongsToRoom(item, room)) continue;
+        for (const rect of furnitureGeometry(item).bodyRects) {
+            const dx = Math.max(
+                0,
+                Math.abs(point.x - item.x - rect.x - rect.width / 2) - rect.width / 2,
+            );
+            const dy = Math.max(
+                0,
+                Math.abs(point.y - item.y - rect.y - rect.depth / 2) - rect.depth / 2,
+            );
+            if (
+                dx > Math.max(0, minimumSize - rect.width) / 2 ||
+                dy > Math.max(0, minimumSize - rect.depth) / 2
+            )
+                continue;
+            const distance = dx * dx + dy * dy;
+            if (distance <= nearest) {
+                nearest = distance;
+                picked = item.id;
+            }
+        }
+    }
+    return picked;
+}
+
+const asPlacement = (piece: DrawFurniture) => ({
+    instanceId: piece.id,
+    definitionId: piece.definitionId,
+    x: piece.x,
+    y: piece.y,
+    rotation: piece.rotation,
+    width: piece.width,
+    depth: piece.depth,
 });
+
+const isScreen = (piece: DrawFurniture) =>
+    piece.definitionId !== TV_STAND_ID &&
+    furnitureDefinition(piece.definitionId)?.category === "media";
+
+/**
+ * A TV hangs on the wall over its stand and shares its footprint on the plan,
+ * as the planner lays it out; the overlap is not a collision.
+ */
+const tvHangsOverStand = (first: DrawFurniture, second: DrawFurniture) =>
+    (first.definitionId === TV_STAND_ID &&
+        isScreen(second) &&
+        isTvOverStand(asPlacement(second), asPlacement(first))) ||
+    (second.definitionId === TV_STAND_ID &&
+        isScreen(first) &&
+        isTvOverStand(asPlacement(first), asPlacement(second)));
+
+/** A partition keeps its own thickness; every other wall has the drawing's. */
+const wallThickness = (wall: DrawWallSegment, drawingThickness: number) =>
+    wall.thickness ?? drawingThickness;
+
+/**
+ * A wall's material. Collisions, passages, gaps and magnets all measure it
+ * this way, so a piece pulled flush to a thin partition is not then refused
+ * for crossing it.
+ */
+const wallRect = (wall: DrawWallSegment, drawingThickness: number): Rect => {
+    const thickness = wallThickness(wall, drawingThickness);
+    return {
+        x: Math.min(wall.start.x, wall.end.x) - thickness / 2,
+        y: Math.min(wall.start.y, wall.end.y) - thickness / 2,
+        width: Math.abs(wall.end.x - wall.start.x) + thickness,
+        depth: Math.abs(wall.end.y - wall.start.y) + thickness,
+    };
+};
 
 export function furnitureConflicts(
     item: DrawFurniture,
@@ -177,6 +269,20 @@ export function furnitureConflicts(
     }));
     const mounting = furnitureDefinition(item.definitionId)?.mounting;
     const candidates: FurnitureConflict[] = [
+        ...(room?.kitchenZone
+            ? [
+                  {
+                      kind: "furniture" as const,
+                      rect: room.kitchenZone.run,
+                      message: "Это место занимает кухонный гарнитур.",
+                  },
+                  {
+                      kind: "furniture" as const,
+                      rect: room.kitchenZone.passage,
+                      message: "Перед гарнитуром нужен свободный проход 1200 мм.",
+                  },
+              ]
+            : []),
         // A swinging door leaf passes under upper units.
         ...(mounting === "upper" ? [] : doorObstacles).map((rect) => ({
             kind: "door" as const,
@@ -200,7 +306,8 @@ export function furnitureConflicts(
             .filter(
                 (other) =>
                     other.id !== item.id &&
-                    furnitureDefinition(other.definitionId)?.mounting === mounting,
+                    furnitureDefinition(other.definitionId)?.mounting === mounting &&
+                    !tvHangsOverStand(item, other),
             )
             .flatMap((other) =>
                 furnitureGeometry(other).bodyRects.map((body) => ({
@@ -246,6 +353,8 @@ export interface FurniturePassage {
     need: number;
     /** Millimetres clear from the piece's face to the nearest obstacle. */
     free: number;
+    /** The shortest crossing, at the actual overlap with the limiting obstacle. */
+    crossing?: { x1: number; y1: number; x2: number; y2: number };
 }
 
 /** Positive-area intersection; pieces that only touch leave the passage open. */
@@ -330,8 +439,40 @@ export function furniturePassages(
                           ? face.left - (hit.x + hit.width)
                           : 0,
             );
-            const free = Math.max(0, Math.min(need, ...gaps));
-            return { itemId: item.id, label, rect, need, free: Math.round(free) };
+            const nearest = Math.min(need, ...gaps);
+            const free = Math.max(0, nearest);
+            const passage: FurniturePassage = {
+                itemId: item.id,
+                label,
+                rect,
+                need,
+                free: Math.round(free),
+            };
+            const hit = hits[gaps.indexOf(nearest)];
+            if (hit && passage.free < need) {
+                const x = hit.x + hit.width / 2;
+                const y = hit.y + hit.depth / 2;
+                if (side === "top" || side === "bottom") {
+                    const start = face[side];
+                    passage.crossing = {
+                        x1: x,
+                        y1: start,
+                        x2: x,
+                        y2: start + (side === "bottom" ? free : -free),
+                    };
+                } else if (side === "left" || side === "right") {
+                    const start = face[side];
+                    passage.crossing = {
+                        x1: start,
+                        y1: y,
+                        x2: start + (side === "right" ? free : -free),
+                        y2: y,
+                    };
+                } else {
+                    passage.crossing = { x1: x, y1: y, x2: x, y2: y };
+                }
+            }
+            return passage;
         };
         const hard = geometry.hardClearanceRects.map((zone) => measure(zone, zone.label));
         const either = geometry.alternativeClearanceRects.map((zone) => measure(zone, zone.label));
@@ -354,39 +495,88 @@ export interface FurnitureWallDistance {
     direction: 1 | -1;
 }
 
+/**
+ * A gap to the nearest wall, with what a dimension line needs to draw it:
+ * the line runs across the gap at `at` (the middle of the stretch where the
+ * piece and that wall face each other), from the piece's side `from` to the
+ * wall face `to`.
+ */
+export interface FurnitureWallGap extends FurnitureWallDistance {
+    at: number;
+    from: number;
+    to: number;
+}
+
+/**
+ * Nearest wall face on each side whose projection overlaps the furniture
+ * bounding box. A partition is measured with its own thickness.
+ */
+export function furnitureWallGaps(
+    item: DrawFurniture,
+    walls: DrawWallSegment[],
+    thickness: number,
+): FurnitureWallGap[] {
+    const { width, depth } = furnitureGeometry(item);
+    const found = new Map<FurnitureWallDistance["side"], FurnitureWallGap>();
+    const add = (
+        side: FurnitureWallDistance["side"],
+        distance: number,
+        axis: "x" | "y",
+        direction: 1 | -1,
+        at: number,
+    ) => {
+        if (distance < -0.01) return;
+        const current = found.get(side);
+        if (current && distance >= current.distance) return;
+        const clear = Math.max(0, distance);
+        const from =
+            side === "left"
+                ? item.x
+                : side === "right"
+                  ? item.x + width
+                  : side === "top"
+                    ? item.y
+                    : item.y + depth;
+        found.set(side, {
+            side,
+            distance: clear,
+            axis,
+            direction,
+            at,
+            from,
+            to: from - direction * clear,
+        });
+    };
+    walls.forEach((wall) => {
+        const r = wallRect(wall, thickness);
+        if (wall.start.x === wall.end.x && r.y < item.y + depth && r.y + r.depth > item.y) {
+            const at = (Math.max(r.y, item.y) + Math.min(r.y + r.depth, item.y + depth)) / 2;
+            add("left", item.x - r.x - r.width, "x", 1, at);
+            add("right", r.x - item.x - width, "x", -1, at);
+        }
+        if (wall.start.y === wall.end.y && r.x < item.x + width && r.x + r.width > item.x) {
+            const at = (Math.max(r.x, item.x) + Math.min(r.x + r.width, item.x + width)) / 2;
+            add("top", item.y - r.y - r.depth, "y", 1, at);
+            add("bottom", r.y - item.y - depth, "y", -1, at);
+        }
+    });
+    return (["left", "right", "top", "bottom"] as const).flatMap((side) =>
+        found.has(side) ? [found.get(side)!] : [],
+    );
+}
+
 /** Nearest wall face whose projection overlaps the furniture bounding box. */
 export function furnitureWallDistances(
     item: DrawFurniture,
     walls: DrawWallSegment[],
     thickness: number,
 ): FurnitureWallDistance[] {
-    const { width, depth } = furnitureGeometry(item);
-    const found = new Map<FurnitureWallDistance["side"], FurnitureWallDistance>();
-    const add = (
-        side: FurnitureWallDistance["side"],
-        distance: number,
-        axis: "x" | "y",
-        direction: 1 | -1,
-    ) => {
-        if (distance < -0.01) return;
-        const current = found.get(side);
-        if (!current || distance < current.distance)
-            found.set(side, { side, distance: Math.max(0, distance), axis, direction });
-    };
-    walls.forEach((wall) => {
-        const r = wallRect(wall, thickness);
-        if (wall.start.x === wall.end.x && r.y < item.y + depth && r.y + r.depth > item.y) {
-            add("left", item.x - r.x - r.width, "x", 1);
-            add("right", r.x - item.x - width, "x", -1);
-        }
-        if (wall.start.y === wall.end.y && r.x < item.x + width && r.x + r.width > item.x) {
-            add("top", item.y - r.y - r.depth, "y", 1);
-            add("bottom", r.y - item.y - depth, "y", -1);
-        }
-    });
-    return (["left", "right", "top", "bottom"] as const).flatMap((side) =>
-        found.has(side) ? [found.get(side)!] : [],
-    );
+    return furnitureWallGaps(item, walls, thickness).map(({ side, distance, axis, direction }) => ({
+        side,
+        distance,
+        axis,
+        direction,
+    }));
 }
 
 /** Try rotation around the centre, then preserve a nearby corner when against a wall. */
@@ -462,9 +652,9 @@ export function turnToNearestWall(
     if (!turnsToWall(item.definitionId)) return item;
     const current = furnitureGeometry(item);
     const centre = { x: item.x + current.width / 2, y: item.y + current.depth / 2 };
-    const half = thickness / 2;
     const faces: { side: keyof typeof BACK_TO; at: number; distance: number }[] = [];
     for (const wall of walls) {
+        const half = wallThickness(wall, thickness) / 2;
         if (wall.start.x === wall.end.x) {
             const [y0, y1] = [wall.start.y, wall.end.y].sort((a, b) => a - b);
             if (centre.y < y0 || centre.y > y1) continue;

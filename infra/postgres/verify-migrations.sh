@@ -90,8 +90,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 15 THEN
-        RAISE EXCEPTION 'expected 15 applied migrations, got %', applied_migrations;
+    IF applied_migrations <> 17 THEN
+        RAISE EXCEPTION 'expected 17 applied migrations, got %', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table still exists';
@@ -135,6 +135,11 @@ BEGIN
        NOT has_table_privilege(current_user, 'public.user', 'UPDATE') OR
        NOT has_table_privilege(current_user, 'public.user', 'DELETE') THEN
         RAISE EXCEPTION 'runtime role lacks required user-table DML rights';
+    END IF;
+    IF NOT has_table_privilege(current_user, 'public.site_traffic_report', 'SELECT')
+       OR NOT has_column_privilege(current_user, 'public.site_traffic_key', 'salt', 'UPDATE')
+       OR has_table_privilege(current_user, 'public.site_traffic_day', 'DELETE') THEN
+        RAISE EXCEPTION 'incorrect runtime permissions for site traffic';
     END IF;
     IF has_table_privilege(current_user, 'public.migrations', 'SELECT') THEN
         RAISE EXCEPTION 'runtime role can read migration history';
@@ -192,6 +197,38 @@ BEGIN
     IF has_sequence_privilege(current_user, 'public.user_id_seq', 'SELECT') OR
        has_sequence_privilege(current_user, 'public.user_id_seq', 'UPDATE') THEN
         RAISE EXCEPTION 'runtime role has broader sequence rights than required';
+    END IF;
+    -- Payment orders and refinement briefs are accounting records: no DELETE.
+    IF NOT has_table_privilege(current_user, 'public.payment_order', 'SELECT') OR
+       NOT has_table_privilege(current_user, 'public.payment_order', 'INSERT') OR
+       NOT has_table_privilege(current_user, 'public.payment_order', 'UPDATE') THEN
+        RAISE EXCEPTION 'runtime role lacks required payment-order rights';
+    END IF;
+    IF has_table_privilege(current_user, 'public.payment_order', 'DELETE') OR
+       has_table_privilege(current_user, 'public.payment_order', 'TRUNCATE') THEN
+        RAISE EXCEPTION 'runtime role can delete payment orders';
+    END IF;
+    IF NOT has_table_privilege(current_user, 'public.designer_request', 'SELECT') OR
+       NOT has_table_privilege(current_user, 'public.designer_request', 'INSERT') OR
+       NOT has_table_privilege(current_user, 'public.designer_request', 'UPDATE') THEN
+        RAISE EXCEPTION 'runtime role lacks required refinement-brief rights';
+    END IF;
+    IF has_table_privilege(current_user, 'public.designer_request', 'DELETE') OR
+       has_table_privilege(current_user, 'public.designer_request', 'TRUNCATE') THEN
+        RAISE EXCEPTION 'runtime role can delete refinement briefs';
+    END IF;
+    IF NOT has_table_privilege(current_user, 'public.subscription', 'SELECT') OR
+       NOT has_table_privilege(current_user, 'public.subscription', 'INSERT') OR
+       NOT has_table_privilege(current_user, 'public.subscription', 'UPDATE') OR
+       NOT has_table_privilege(current_user, 'public.subscription', 'DELETE') THEN
+        RAISE EXCEPTION 'runtime role lacks required subscription rights';
+    END IF;
+    IF NOT has_sequence_privilege(current_user, 'public.payment_order_inv_id_seq', 'USAGE') OR
+       NOT has_sequence_privilege(current_user, 'public.payment_order_inv_id_seq', 'SELECT') THEN
+        RAISE EXCEPTION 'runtime role cannot allocate invoice numbers';
+    END IF;
+    IF has_sequence_privilege(current_user, 'public.payment_order_inv_id_seq', 'UPDATE') THEN
+        RAISE EXCEPTION 'runtime role can reset invoice numbers';
     END IF;
 
     BEGIN
@@ -267,7 +304,60 @@ INSERT INTO "project" ("owner_user_id", "name", "document", "document_version")
 SELECT "id", 'Runtime CI', '{"version": 4}', 4
 FROM "user" WHERE "email" = 'runtime-ci@example.test';
 UPDATE "project" SET "revision" = "revision" + 1 WHERE "name" = 'Runtime CI';
+-- The payments flow as the API runs it: an invoice from the sequence, the
+-- paid notification, the subscription upsert and a refinement brief.
+INSERT INTO "payment_order" ("user_id", "user_email", "product", "amount_kopecks", "is_test")
+SELECT "id", "email", 'designer_service', 300000, true
+FROM "user" WHERE "email" = 'runtime-ci@example.test';
+SELECT "inv_id" FROM "payment_order"
+WHERE "user_email" = 'runtime-ci@example.test' AND "inv_id" >= 1000 FOR UPDATE;
+UPDATE "payment_order" SET "status" = 'paid', "paid_at" = now()
+WHERE "user_email" = 'runtime-ci@example.test' AND "status" = 'pending';
+INSERT INTO "designer_request" ("order_id", "user_id", "price_segment", "contact_name", "contact")
+SELECT "id", "user_id", 'middle', 'Runtime CI', '@runtime_ci'
+FROM "payment_order" WHERE "user_email" = 'runtime-ci@example.test'
+ON CONFLICT ("order_id") DO NOTHING;
+INSERT INTO "subscription" AS s ("user_id", "active_until", "auto_renew")
+SELECT "id", now() + interval '1 month', false
+FROM "user" WHERE "email" = 'runtime-ci@example.test'
+ON CONFLICT ("user_id") DO UPDATE SET
+    "active_until" = GREATEST(s."active_until", now()) + interval '1 month';
+UPDATE "subscription" SET "auto_renew" = false
+WHERE "user_id" = (SELECT "id" FROM "user" WHERE "email" = 'runtime-ci@example.test');
+DO $$
+BEGIN
+    BEGIN
+        DELETE FROM "payment_order" WHERE "user_email" = 'runtime-ci@example.test';
+        RAISE EXCEPTION 'runtime role unexpectedly deleted a payment order';
+    EXCEPTION
+        WHEN insufficient_privilege THEN NULL;
+    END;
+END
+$$;
+-- Deleting the account keeps the invoice and the brief, detached from it,
+-- and removes the subscription.
 DELETE FROM "user" WHERE "email" = 'runtime-ci@example.test';
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM "payment_order"
+        WHERE "user_email" = 'runtime-ci@example.test' AND "user_id" IS NULL
+    ) THEN
+        RAISE EXCEPTION 'account deletion did not keep the detached payment order';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM "designer_request" r
+        JOIN "payment_order" o ON o."id" = r."order_id"
+        WHERE o."user_email" = 'runtime-ci@example.test' AND r."user_id" IS NULL
+    ) THEN
+        RAISE EXCEPTION 'account deletion did not keep the detached refinement brief';
+    END IF;
+    IF EXISTS (SELECT 1 FROM "subscription" s LEFT JOIN "user" u ON u."id" = s."user_id"
+               WHERE u."id" IS NULL) THEN
+        RAISE EXCEPTION 'account deletion left an orphaned subscription';
+    END IF;
+END
+$$;
 SQL
 
 if dc --profile tools run --rm -T --entrypoint /bin/sh db-roles -c '
@@ -289,11 +379,17 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 15 THEN
-        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 15', applied_migrations;
+    IF applied_migrations <> 17 THEN
+        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 17', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table returned after rollback/reapply';
+    END IF;
+    IF to_regclass('public.payment_order') IS NULL OR
+       to_regclass('public.subscription') IS NULL OR
+       to_regclass('public.designer_request') IS NULL OR
+       to_regclass('public.payment_order_inv_id_seq') IS NULL THEN
+        RAISE EXCEPTION 'payments tables are missing after rollback/reapply';
     END IF;
 END
 $$;

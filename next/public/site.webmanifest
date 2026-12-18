@@ -1,6 +1,6 @@
 {
-    "name": "StyleFinder",
-    "short_name": "StyleFinder",
+    "name": "StilFanya",
+    "short_name": "StilFanya",
     "description": "Тест визуальных предпочтений, подбор мебели и проверка планировки комнаты",
     "lang": "ru",
     "start_url": "/",
@@ -22,6 +22,12 @@
             "src": "/icon-512.png",
             "sizes": "512x512",
             "type": "image/png"
+        },
+        {
+            "src": "/icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
         }
     ]
 }

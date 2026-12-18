@@ -1,4 +1,8 @@
 import {
+    normalizeApartmentBrief,
+    type ApartmentBrief,
+} from "@/shared/lib/furniture-planner/apartment-brief";
+import {
     createProjectDraft,
     normalizeProjectDraft,
     readProjectDraft,
@@ -52,16 +56,28 @@ export type ProjectDocumentReadResult =
 const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Uses the same validator as drawing files, so a bad scene is never stored. */
-const normalizeDrawing = (input: unknown): DrawingProjectScene | null => {
+/** The family's test answers, which the planner keeps with its scene. */
+type DrawingWithBrief = DrawingProjectScene & { brief?: ApartmentBrief };
+
+/**
+ * Uses the same validator as drawing files, so a bad scene is never stored.
+ * The test answers kept with the scene are checked as the planner reads them:
+ * damaged ones are dropped, not the whole drawing.
+ */
+const normalizeDrawing = (input: unknown): DrawingWithBrief | null => {
     if (!isRecord(input)) return null;
+    let drawing: DrawingWithBrief;
     try {
-        return parseDrawingProject(
+        drawing = parseDrawingProject(
             serializeDrawingProject(input as unknown as DrawingProjectScene),
         );
     } catch {
         return null;
     }
+    if (!("brief" in drawing)) return drawing;
+    const { brief, ...rest } = drawing;
+    const valid = normalizeApartmentBrief(brief);
+    return valid ? { ...rest, brief: valid } : rest;
 };
 
 const hasDrawingContent = (drawing: DrawingProjectScene | undefined): boolean =>
@@ -72,6 +88,14 @@ const hasDrawingContent = (drawing: DrawingProjectScene | undefined): boolean =>
                 drawing.windows.length ||
                 (drawing.furniture?.length ?? 0)),
     );
+
+/**
+ * A drawing worth keeping: walls and furniture, or only the test answers.
+ * The test page hands its answers to the planner before any wall is drawn,
+ * and the planner keeps them in its scene, the only copy there is.
+ */
+const keepsDrawing = (drawing: DrawingProjectScene | undefined): boolean =>
+    hasDrawingContent(drawing) || Boolean((drawing as DrawingWithBrief | undefined)?.brief);
 
 /** Accepts a v5 document or any older draft the planner can migrate. */
 export const normalizeProjectDocument = (input: unknown): ProjectDocumentResult => {
@@ -91,8 +115,8 @@ export const normalizeProjectDocument = (input: unknown): ProjectDocumentResult 
     if (version === PROJECT_DOCUMENT_VERSION && rawDrawing !== undefined) {
         const normalized = normalizeDrawing(rawDrawing);
         if (!normalized) return { status: "invalid", reason: "invalid-drawing" };
-        // An untouched editor (no walls yet) is not part of the project.
-        if (hasDrawingContent(normalized)) drawing = normalized;
+        // An untouched editor (no walls, no answers yet) is not part of the project.
+        if (keepsDrawing(normalized)) drawing = normalized;
     }
 
     return {
@@ -123,10 +147,10 @@ export const readProjectDocument = (storage: KeyValueStorage | null): ProjectDoc
         rawDrawing = null;
     }
     const parsedDrawing = normalizeDrawing(rawDrawing);
-    // An untouched editor (no walls yet) is not part of the project.
-    const drawing = parsedDrawing && hasDrawingContent(parsedDrawing) ? parsedDrawing : undefined;
+    // An untouched editor (no walls, no answers yet) is not part of the project.
+    const drawing = parsedDrawing && keepsDrawing(parsedDrawing) ? parsedDrawing : undefined;
 
-    if (draft.status === "missing" && !hasDrawingContent(drawing)) return { status: "empty" };
+    if (draft.status === "missing" && !drawing) return { status: "empty" };
 
     const base = draft.status === "success" ? draft.value : createProjectDraft({ items: [] });
     return {
@@ -183,7 +207,7 @@ export const isEmptyProjectDocument = (document: ProjectDocument): boolean =>
     !document.visualTest?.answers.length &&
     document.questionnaire.items.length === 0 &&
     !document.planner &&
-    !hasDrawingContent(document.drawing);
+    !keepsDrawing(document.drawing);
 
 export const summarizeProjectDocument = (document: ProjectDocument): ProjectSummary => {
     const furnitureCount = document.questionnaire.items.reduce((sum, item) => sum + item.count, 0);

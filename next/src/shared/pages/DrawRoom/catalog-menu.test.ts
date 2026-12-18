@@ -53,17 +53,40 @@ describe("furniture catalogue menu", () => {
         expect(order("bedroom")[0]).toBe("living-bedroom");
         expect(order("kitchen").slice(0, 2)).toEqual(["kitchen-dining", "appliances"]);
         expect(order("children")[0]).toBe("children");
+        expect(order("wardrobe-room")[0]).toBe("wardrobe-hallway");
         expect(order()).toEqual(FURNITURE_MENU.map((section) => section.id));
         expect(new Set(order("office")).size).toBe(FURNITURE_MENU.length);
     });
 
     it("searches across every section", () => {
         expect(searchFurnitureMenu("  ")).toEqual([]);
+        expect(searchFurnitureMenu(" ТУМБОЧКА ").map((item) => item.id)).toEqual(["bedside-table"]);
         expect(searchFurnitureMenu("кровать").map((d) => d.id)).toEqual([
             "single-bed",
             "double-bed",
             "sofa-bed",
             "child-bed",
+        ]);
+    });
+
+    it("offers the test's baby cot and straight four-seat sofa beside their kin", () => {
+        const group = (sectionId: string, label: string) =>
+            FURNITURE_MENU.find((section) => section.id === sectionId)?.groups.find(
+                (item) => item.label === label,
+            )?.ids;
+
+        expect(group("children", "Кровати")).toEqual(["child-bed", "baby-cot", "cradle"]);
+        expect(group("living-bedroom", "Диваны")).toEqual([
+            "sofa-two",
+            "sofa-three",
+            "sofa-four",
+            "sofa-four-left",
+            "sofa-bed",
+        ]);
+        expect(searchFurnitureMenu("кроватка").map((d) => d.id)).toEqual(["baby-cot"]);
+        expect(searchFurnitureMenu("на четверых").map((d) => d.id)).toEqual([
+            "sofa-four",
+            "sofa-four-left",
         ]);
     });
 });

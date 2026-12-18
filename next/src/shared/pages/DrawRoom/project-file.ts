@@ -1,14 +1,24 @@
 import {
     ROOM_KINDS,
+    WALL_THICKNESS_RANGE_MM,
     type DrawWallSegment,
     type DoorOpening,
     type WindowOpening,
     type RadiatorObstacle,
     type Room,
+    type Rect,
 } from "@/shared/lib/furniture-planner";
 import { readFurniture, type DrawFurniture } from "./furniture";
+import { ensureUniqueOpeningIds } from "./opening-ids";
+
+export interface DrawingKitchen {
+    signature: string;
+    run: Rect;
+    passage: Rect;
+}
 
 export interface DrawingProjectScene {
+    kitchens?: DrawingKitchen[];
     segments: DrawWallSegment[];
     doors: DoorOpening[];
     windows: WindowOpening[];
@@ -21,7 +31,19 @@ const record = (v: unknown): v is Record<string, unknown> =>
     Boolean(v && typeof v === "object" && !Array.isArray(v));
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const point = (v: unknown) => record(v) && finite(v.x) && finite(v.y);
+const rect = (v: unknown) =>
+    record(v) && point(v) && finite(v.width) && v.width > 0 && finite(v.depth) && v.depth > 0;
+export const validDrawingKitchens = (value: unknown): value is DrawingKitchen[] =>
+    Array.isArray(value) &&
+    value.every(
+        (v) => record(v) && typeof v.signature === "string" && rect(v.run) && rect(v.passage),
+    ) &&
+    new Set(value.map((v) => v.signature)).size === value.length;
+
 const optionalLength = (v: unknown) => v === undefined || (finite(v) && v > 0);
+/** The wall card takes 50–600 mm; a file must open whatever the card could save. */
+const wallThickness = (v: unknown) =>
+    finite(v) && v >= WALL_THICKNESS_RANGE_MM.minimum && v <= WALL_THICKNESS_RANGE_MM.maximum;
 const optionalEnum = (v: unknown, values: string[]) =>
     v === undefined || (typeof v === "string" && values.includes(v));
 const unique = (items: unknown[]) => {
@@ -31,6 +53,8 @@ const unique = (items: unknown[]) => {
         new Set(ids).size === ids.length
     );
 };
+const named = (items: unknown[]) =>
+    items.every((v) => record(v) && typeof v.id === "string" && v.id.length > 0);
 const opening = (v: unknown) =>
     record(v) &&
     typeof v.id === "string" &&
@@ -68,8 +92,18 @@ export function parseDrawingProject(text: string): DrawingProjectScene {
     const s = value.scene;
     if (!Array.isArray(s.segments) || !Array.isArray(s.doors) || !Array.isArray(s.windows))
         return fail();
-    if (![s.segments, s.doors, s.windows].every(unique)) return fail();
-    if (!s.segments.every((v) => record(v) && point(v.start) && point(v.end))) return fail();
+    if (!unique(s.segments) || !named(s.doors) || !named(s.windows)) return fail();
+    if (
+        !s.segments.every(
+            (v) =>
+                record(v) &&
+                point(v.start) &&
+                point(v.end) &&
+                (v.loadBearing === undefined || typeof v.loadBearing === "boolean") &&
+                (v.thickness === undefined || wallThickness(v.thickness)),
+        )
+    )
+        return fail();
     if (
         !s.doors.every(
             (v) =>
@@ -115,8 +149,7 @@ export function parseDrawingProject(text: string): DrawingProjectScene {
             ))
     )
         return fail();
-    if (s.wallThickness !== undefined && s.wallThickness !== 50 && s.wallThickness !== 100)
-        return fail();
+    if (s.wallThickness !== undefined && !wallThickness(s.wallThickness)) return fail();
     if (
         s.regions !== undefined &&
         (!record(s.regions) ||
@@ -131,11 +164,20 @@ export function parseDrawingProject(text: string): DrawingProjectScene {
             ))
     )
         return fail();
+    if (s.kitchens !== undefined && !validDrawingKitchens(s.kitchens)) return fail();
     const furniture = readFurniture(s.furniture);
     if (
         s.furniture !== undefined &&
         (!Array.isArray(s.furniture) || furniture.length !== s.furniture.length)
     )
         return fail();
-    return { ...s, furniture } as unknown as DrawingProjectScene;
+    // A new door or window could once take a number still in use. Rename the
+    // repeat instead of refusing: the cloud save and the guest import read the
+    // drawing here too, and a refusal there dropped the whole plan.
+    return {
+        ...s,
+        doors: ensureUniqueOpeningIds(s.doors as unknown as DoorOpening[], "door"),
+        windows: ensureUniqueOpeningIds(s.windows as unknown as WindowOpening[], "window"),
+        furniture,
+    } as unknown as DrawingProjectScene;
 }

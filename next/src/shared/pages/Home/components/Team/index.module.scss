@@ -1,0 +1,235 @@
+@use "../../landing" as *;
+
+.team {
+    position: relative;
+    overflow: hidden;
+    background: $orange;
+    color: $white;
+    font-family: $font-light;
+    font-weight: 300;
+}
+
+.slide {
+    @include slide;
+}
+
+.members {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.photo {
+    display: block;
+    overflow: hidden;
+    border: 0.55cqw solid $white;
+    border-radius: 50%;
+    aspect-ratio: 1;
+    background: $cream;
+}
+
+.photoImage {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.name {
+    margin: 0;
+    line-height: 1.2;
+}
+
+.arrow {
+    display: block;
+    color: $white;
+}
+
+.title,
+.paragraph {
+    margin: 0;
+    font-weight: 300;
+}
+
+// ---------- Phone ----------
+@include phone {
+    .slide {
+        @include column;
+        display: flex;
+        flex-direction: column;
+        padding-top: 56px;
+        padding-bottom: 64px;
+    }
+
+    .story {
+        order: 1;
+    }
+
+    // The arrow already swings down and to the left, onto the photos below.
+    .arrow {
+        order: 2;
+        width: 104px;
+        margin: 14px 18% 0 auto;
+    }
+
+    // One person a row: the round photo, the name beside it.
+    .members {
+        order: 3;
+        display: grid;
+        gap: 22px;
+        margin-top: 16px;
+    }
+
+    .member {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        align-items: center;
+        gap: 18px;
+    }
+
+    .photo {
+        width: clamp(108px, 32vw, 160px);
+        border-width: 5px;
+    }
+
+    .name,
+    .title,
+    .paragraph {
+        text-transform: uppercase;
+    }
+
+    .name {
+        font-size: $large-text;
+    }
+
+    .title {
+        font-size: clamp($large-text, 7.4vw, 34px);
+    }
+
+    .paragraph {
+        margin-top: 18px;
+        font-size: $large-text;
+        line-height: 1.4;
+
+        // The slide's line breaks give way to the phone's own.
+        :global(span[aria-hidden]) > span {
+            display: inline;
+        }
+    }
+}
+
+// ---------- Desktop: slide five ----------
+// Measured off the comp (a 328 x 184 pt page): x and sizes in % of the slide
+// width, y in cqw from the slide's top; a text block's `top` puts its first
+// baseline where the comp has it.
+@include desktop {
+    .photo,
+    .name,
+    .arrow,
+    .story {
+        position: absolute;
+    }
+
+    .name,
+    .title,
+    .paragraph {
+        @include small-caps;
+    }
+
+    // The ring is part of the comp's circle.
+    .photo {
+        box-sizing: border-box;
+        border-width: 0.5cqw;
+    }
+
+    .maria-r .photo {
+        top: 5.65cqw;
+        left: 27.62%;
+        width: 17.04cqw;
+    }
+
+    .gleb .photo {
+        top: 16.54cqw;
+        left: 12.41%;
+        width: 17.06cqw;
+    }
+
+    .maria-t .photo {
+        top: 21.73cqw;
+        left: 37.42%;
+        width: 16.44cqw;
+    }
+
+    .sergey .photo {
+        top: 32.37cqw;
+        left: 22.01%;
+        width: 17.16cqw;
+    }
+
+    .name {
+        font-size: 2.15cqw;
+    }
+
+    .largeSurname .surname {
+        font-size: 1.2em;
+    }
+
+    // The comp draws these two names' initials as large small capitals.
+    .gleb .initial,
+    .sergey .initial {
+        text-transform: lowercase;
+    }
+
+    // Each name's own line pitch, as the comp spaces them.
+    .maria-r .name {
+        top: 9.13cqw;
+        left: 45.18%;
+        line-height: 2.09;
+    }
+
+    .maria-t .name {
+        top: 27.1cqw;
+        left: 54.27%;
+        line-height: 1.93;
+    }
+
+    .gleb .name {
+        top: 30.76cqw;
+        left: 7.94%;
+        line-height: 1.767;
+    }
+
+    .sergey .name {
+        top: 39.58cqw;
+        left: 40.42%;
+        line-height: 1.772;
+    }
+
+    .arrow {
+        top: 5.43cqw;
+        left: 59.02%;
+        width: 14.47cqw;
+    }
+
+    .story {
+        top: 11.18cqw;
+        left: 74.49%;
+        width: 25cqw;
+    }
+
+    .title,
+    .paragraph {
+        font-size: 2.15cqw;
+        line-height: 1.2;
+    }
+
+    // The story's lines start a little right of «Это мы».
+    .paragraph {
+        margin-top: 5.79cqw;
+        margin-left: 1.02cqw;
+
+        & + & {
+            margin-top: 3.23cqw;
+        }
+    }
+}

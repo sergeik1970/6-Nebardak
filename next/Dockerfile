@@ -16,12 +16,14 @@ ARG NEXT_PUBLIC_AUTH_ENABLED=false
 ARG NEXT_PUBLIC_AUTH_REGISTRATION_ENABLED=false
 ARG NEXT_PUBLIC_BETA_BADGE_ENABLED=true
 ARG NEXT_PUBLIC_YM_COUNTER_ID=
+ARG NEXT_PUBLIC_PAYMENTS_ENABLED=false
 
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 ENV NEXT_PUBLIC_AUTH_ENABLED=${NEXT_PUBLIC_AUTH_ENABLED}
 ENV NEXT_PUBLIC_AUTH_REGISTRATION_ENABLED=${NEXT_PUBLIC_AUTH_REGISTRATION_ENABLED}
 ENV NEXT_PUBLIC_BETA_BADGE_ENABLED=${NEXT_PUBLIC_BETA_BADGE_ENABLED}
 ENV NEXT_PUBLIC_YM_COUNTER_ID=${NEXT_PUBLIC_YM_COUNTER_ID}
+ENV NEXT_PUBLIC_PAYMENTS_ENABLED=${NEXT_PUBLIC_PAYMENTS_ENABLED}
 
 RUN npm run build
 
@@ -34,8 +36,9 @@ ENV HOSTNAME=0.0.0.0
 
 # The runtime starts with `node` only. Drop the bundled package managers
 # (their own dependency trees carry scanner findings) and take Alpine's
-# current OpenSSL patch release.
-RUN apk upgrade --no-cache libcrypto3 libssl3 \
+# current patch releases of every base package (OpenSSL, BusyBox, musl, zlib...),
+# so scanner fixes published after the base image was built are picked up.
+RUN apk upgrade --no-cache \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
         /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
         /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-v*
