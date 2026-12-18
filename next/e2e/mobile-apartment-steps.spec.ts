@@ -6,6 +6,8 @@ test("a phone repeats doors and frames a furnished apartment on each step", asyn
 }, testInfo) => {
     test.skip(!isMobile, "Touch workflow");
     await page.setViewportSize({ width: 375, height: 812 });
+    // The help tour on «Итог» takes focus; it is tested in planner-tutorials.spec.ts.
+    await page.addInitScript(() => localStorage.setItem("stylefinder:help-tour-seen:v1", "1"));
     await page.goto("/planner", { waitUntil: "networkidle" });
     const consent = page.getByRole("region", { name: "Согласие на веб-аналитику" });
     await page.addLocatorHandler(consent, () =>
@@ -43,6 +45,9 @@ test("a phone repeats doors and frames a furnished apartment on each step", asyn
                 ],
             });
         }
+        // A finger stops at the wall's end before lifting; a flung release would make
+        // Chromium swallow the next tap to stop the fling.
+        await page.waitForTimeout(100);
         await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     };
     const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -52,7 +57,7 @@ test("a phone repeats doors and frames a furnished apartment on each step", asyn
         await action.tap();
         await expect(
             page.getByRole("navigation", { name: "Шаги чертежа" }).getByRole("button", {
-                name: name === "Мебель" ? "Мебель вручную" : name,
+                name: name === "Мебель" ? "Каталог мебели" : name,
                 exact: true,
             }),
         ).toHaveAttribute("aria-current", "step");
@@ -136,14 +141,22 @@ test("a phone repeats doors and frames a furnished apartment on each step", asyn
     const types = page.locator("[data-draw-room-region-item] select");
     await types.nth(0).selectOption({ label: "Гостиная" });
     await types.nth(1).selectOption({ label: "Спальня" });
+    // CI builds with the kitchen and bath design on (NEXT_PUBLIC_KITCHEN_BATH_DESIGN);
+    // without it the kitchen is offered but not furnished.
+    const kitchenDesign = process.env.NEXT_PUBLIC_KITCHEN_BATH_DESIGN === "on";
     await types.nth(2).selectOption({ label: "Кухня" });
-    await expect(types.nth(2)).toHaveAccessibleDescription(
-        "Расстановка мебели в этом помещении пока недоступна.",
-    );
     const kitchenNote = page.getByText("Расстановка мебели в этом помещении пока недоступна.", {
         exact: true,
     });
-    await expect(kitchenNote).toBeInViewport({ ratio: 1 });
+    if (kitchenDesign) {
+        await expect(types.nth(2)).toHaveAccessibleDescription("");
+        await expect(kitchenNote).toHaveCount(0);
+    } else {
+        await expect(types.nth(2)).toHaveAccessibleDescription(
+            "Расстановка мебели в этом помещении пока недоступна.",
+        );
+        await expect(kitchenNote).toBeInViewport({ ratio: 1 });
+    }
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await types.nth(3).selectOption({ label: "Прихожая" });
     await next("Мебель");
@@ -266,7 +279,14 @@ test("a phone repeats doors and frames a furnished apartment on each step", asyn
             await expect(switchRoom).toBeInViewport({ ratio: 1 });
             await switchRoom.selectOption({ label: name });
             await expect(page.locator("[data-furniture-room]")).toHaveText(name);
-            if (name === "Кухня") await expect(hint).toContainText("недоступна");
+            if (name === "Кухня") {
+                if (kitchenDesign) {
+                    await expect(hint).toBeHidden();
+                    await expect(
+                        sheet.locator("[data-furniture-section-items*='kitchen-']").first(),
+                    ).toBeVisible();
+                } else await expect(hint).toContainText("недоступна");
+            }
         }
     }
     await page.setViewportSize({ width: 375, height: 812 });

@@ -183,9 +183,8 @@ import {
     moveWallEnd,
     nextWallChainStep,
     pushContourWallsOut,
-    resolveTypedWall,
+    resolveTypedWallAim,
     wallDirection,
-    type TypedWallRequest,
     type WallChainStep,
 } from "./wall-entry";
 import { findWallAlignment, wallAim, diagonal, type WallAlignment } from "./wall-alignment";
@@ -517,19 +516,9 @@ const LEGACY_SNAP_MM = DRAW_ROOM_GRID_SNAP_MM;
 const CLICK_SLOP_PX = 6;
 const ROOM_PICK_HINT = "Нажмите внутри помещения на плане, чтобы выбрать его тип.";
 
-/** The wall a typed length gives, aimed where the cursor points; null if it points nowhere. */
-const resolveTypedWallAim = (
-    text: string,
-    start: Point,
-    aim: Point | null,
-    wall: Pick<TypedWallRequest, "thickness" | "partition" | "attached" | "previous">,
-) => {
-    const innerLength = Number(text);
-    const direction = aim ? wallDirection(start, aim) : null;
-    return direction && innerLength
-        ? resolveTypedWall({ ...wall, start, direction, innerLength })
-        : null;
-};
+/** Asked for when a typed length has no axis to run along yet. */
+const TYPED_WALL_AIM_HINT =
+    "Поведите курсор туда, куда пойдёт стена: по горизонтали или вертикали.";
 const DOOR_WIDTH_MM = 900;
 const WINDOW_WIDTH_MM = 1200;
 const WINDOW_MIN_WIDTH_MM = 400;
@@ -553,8 +542,11 @@ const MAX_ANNOTATION_MM_PER_PIXEL = 30;
 const DIMENSION_FONT_PX = 15;
 // Once the whole drawing is this small on screen its chains and H/S card are
 // an unreadable tangle, so the contour is shown bare until the user zooms in
-// or fits it; the status bar keeps the overall size and area. On a narrow
-// phone or tablet canvas the drawing only has to fill 40% of its width.
+// or fits it; the status bar keeps the overall size and area. On any canvas
+// whose shorter side is under 500 px (a phone, a tablet, a short desktop
+// window) the drawing only has to fill 40% of that side: a fit is bound by
+// it (the phone's inspector lane can leave the canvas wider than it is
+// tall), so a fitted drawing always qualifies.
 const MIN_ANNOTATED_DRAWING_PX = 200;
 // Text that shrinks below this (a phone's initial whole-board view) is noise.
 const MIN_READABLE_ANNOTATION_PX = 9;
@@ -5050,6 +5042,8 @@ const DrawRoom: React.FC = () => {
         client: { x: number; y: number };
         additive: boolean;
         moved: boolean;
+        // The room under the press: a click without a frame picks it.
+        roomToEdit: string | null | undefined;
     } | null>(null);
     const [marqueeRect, setMarqueeRect] = useState<MarqueeRect | null>(null);
     // Copied furniture and radiators; walls and openings are not copied.
@@ -5546,7 +5540,7 @@ const DrawRoom: React.FC = () => {
     const showCommittedDimensions =
         dimensionFontSize / millimetersPerPixel >= MIN_READABLE_ANNOTATION_PX &&
         drawingExtentMm / millimetersPerPixel >=
-            Math.min(MIN_ANNOTATED_DRAWING_PX, canvasSize.width * 0.4);
+            Math.min(MIN_ANNOTATED_DRAWING_PX, Math.min(canvasSize.width, canvasSize.height) * 0.4);
     // Committed annotations belong to the drawing, not to the camera.
     // A viewport-clipped extension must not remove/reposition the entire
     // dimension when panning. Only live drawing hints use the viewport.
@@ -7037,7 +7031,7 @@ const DrawRoom: React.FC = () => {
                 previous: wallChainStepRef.current,
             });
             if (!wall) {
-                setNotice("Сначала поведите курсор в сторону, куда пойдёт стена.");
+                setNotice(TYPED_WALL_AIM_HINT);
                 return;
             }
             const step = wallChainStepRef.current;
@@ -8518,6 +8512,7 @@ const DrawRoom: React.FC = () => {
                             client: { x: event.clientX, y: event.clientY },
                             additive,
                             moved: false,
+                            roomToEdit,
                         };
                         try {
                             event.currentTarget.setPointerCapture(event.pointerId);
@@ -8919,6 +8914,41 @@ const DrawRoom: React.FC = () => {
                 }
                 return;
             }
+            // A click inside a room on the rooms or furniture step picks it;
+            // on the rooms step a click beside the plan lets it go.
+            const pickRoomOnPlan = (roomToEdit: string | null) => {
+                setSelectedRegionSignature(roomToEdit);
+                if (activeToolGroup === "furniture") {
+                    setShowFurnitureOverview(false);
+                    if (event.pointerType === "touch" && layers.furniture) {
+                        const room = regionRooms.find(
+                            ({ region }) => region.signature === roomToEdit,
+                        )?.room;
+                        const point = pointFromEvent(event, false);
+                        const scale = boardRef.current?.getScreenCTM()?.a;
+                        if (room && point && scale && isRoomDesignAvailable(room.kind)) {
+                            setSelectedFurnitureId(
+                                pickFurnitureForTouch(
+                                    scene.furniture ?? [],
+                                    room,
+                                    point,
+                                    44 / scale,
+                                ),
+                            );
+                        }
+                    }
+                    return;
+                }
+                if (roomToEdit) {
+                    const typeField = document.getElementById(`room-kind-${roomToEdit}`);
+                    typeField?.focus({ preventScroll: true });
+                    typeField?.closest("[data-draw-room-region-item]")?.scrollIntoView({
+                        block: "nearest",
+                        inline: "nearest",
+                    });
+                }
+                setNotice(roomToEdit ? "Выберите тип выделенного помещения." : ROOM_PICK_HINT);
+            };
             const marquee = marqueeRef.current;
             if (marquee) {
                 marqueeRef.current = null;
@@ -8928,8 +8958,13 @@ const DrawRoom: React.FC = () => {
                 } catch {
                     // Capture may already have been released by the browser.
                 }
-                const end = marquee.moved ? pointFromEvent(event, false) : null;
-                if (end) finishMarquee(marqueeFromPoints(marquee.start, end), marquee.additive);
+                if (marquee.moved) {
+                    const end = pointFromEvent(event, false);
+                    if (end) finishMarquee(marqueeFromPoints(marquee.start, end), marquee.additive);
+                } else if (marquee.roomToEdit !== undefined) {
+                    // No frame was drawn: the press was a click on the plan.
+                    pickRoomOnPlan(marquee.roomToEdit);
+                }
                 return;
             }
             if (panningRef.current) {
@@ -8937,39 +8972,7 @@ const DrawRoom: React.FC = () => {
                 if (pan && pan.pointerId !== event.pointerId) return;
                 stopPan();
                 if (pan?.roomToEdit !== undefined) {
-                    setSelectedRegionSignature(pan.roomToEdit);
-                    if (activeToolGroup === "furniture") {
-                        setShowFurnitureOverview(false);
-                        if (event.pointerType === "touch" && layers.furniture) {
-                            const room = regionRooms.find(
-                                ({ region }) => region.signature === pan.roomToEdit,
-                            )?.room;
-                            const point = pointFromEvent(event, false);
-                            const scale = boardRef.current?.getScreenCTM()?.a;
-                            if (room && point && scale && isRoomDesignAvailable(room.kind)) {
-                                setSelectedFurnitureId(
-                                    pickFurnitureForTouch(
-                                        scene.furniture ?? [],
-                                        room,
-                                        point,
-                                        44 / scale,
-                                    ),
-                                );
-                            }
-                        }
-                        return;
-                    }
-                    if (pan.roomToEdit) {
-                        const typeField = document.getElementById(`room-kind-${pan.roomToEdit}`);
-                        typeField?.focus({ preventScroll: true });
-                        typeField?.closest("[data-draw-room-region-item]")?.scrollIntoView({
-                            block: "nearest",
-                            inline: "nearest",
-                        });
-                    }
-                    setNotice(
-                        pan.roomToEdit ? "Выберите тип выделенного помещения." : ROOM_PICK_HINT,
-                    );
+                    pickRoomOnPlan(pan.roomToEdit);
                     return;
                 }
                 setNotice("Перемещение поля завершено.");
@@ -11156,13 +11159,17 @@ const DrawRoom: React.FC = () => {
           ? roomDesignAvailable
               ? planNotice ?? furnitureHint
               : ROOM_DESIGN_UNAVAILABLE_MESSAGE
-          : ghost
-            ? wallDrawingAnchorAttachment === "endpoint"
-                ? "От конца стены"
-                : wallDrawingAnchorAttachment === "side"
-                  ? "От стороны стены"
-                  : "Тяните стену"
-            : openingPreview?.message ?? openingDragPreview?.message ?? notice;
+          : // Typed digits with no axis to run along must say so: Enter does
+            // nothing until the cursor shows the way.
+            typedWallLength && !typedWall
+            ? TYPED_WALL_AIM_HINT
+            : ghost
+              ? wallDrawingAnchorAttachment === "endpoint"
+                  ? "От конца стены"
+                  : wallDrawingAnchorAttachment === "side"
+                    ? "От стороны стены"
+                    : "Тяните стену"
+              : openingPreview?.message ?? openingDragPreview?.message ?? notice;
     // A phone fits two lines of the notice; a longer one opens in full on a tap.
     const noticeTextRef = useRef<HTMLSpanElement>(null);
     const [noticeExpanded, setNoticeExpanded] = useState(false);
@@ -11673,9 +11680,16 @@ const DrawRoom: React.FC = () => {
                         {/* While variants are on show (or being made) the buttons
                             close them, as Ctrl+Z does: undoing the plan under the
                             preview took the family's answers away unseen. */}
+                        {/* On a phone the wall steps' tool dock carries its own
+                            «Отменить» by the thumb, so the header one steps
+                            aside there (styles.dockedUndo): one undo, not two. */}
                         <button
                             type="button"
-                            className={styles.historyButton}
+                            className={
+                                drawingToolsShown && !furnishingOnShow
+                                    ? `${styles.historyButton} ${styles.dockedUndo}`
+                                    : styles.historyButton
+                            }
                             onClick={furnishingOnShow ? undoFurnishing : undo}
                             disabled={!furnishingOnShow && !canUndo(history)}
                             aria-label="Отменить"

@@ -69,6 +69,23 @@ export interface TypedWall {
     end: WallEntryPoint;
 }
 
+/**
+ * The axis a typed length runs along, read from a rough aim. The clear
+ * length, the corners and the room's side below are all worked out on the
+ * drafting axes, while the cursor's magnet only holds an axis within 5°: an
+ * aim a little off the axis means that axis, not "nowhere". An exact
+ * diagonal, or no aim at all, gives none.
+ */
+export const typedWallDirection = (
+    from: WallEntryPoint,
+    to: WallEntryPoint,
+): WallEntryPoint | null => {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    if (Math.abs(dx) === Math.abs(dy)) return null;
+    return Math.abs(dx) > Math.abs(dy) ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) };
+};
+
 /** Centre-line points of a wall whose clear length was typed. */
 export const resolveTypedWall = ({
     start,
@@ -93,6 +110,20 @@ export const resolveTypedWall = ({
     const offset = turn === 0 ? 0 : turn === side ? half : -half;
     const corner = previous.typed ? along(start, previous.direction, offset - half) : start;
     return { start: corner, end: along(corner, direction, innerLength + half + offset) };
+};
+
+/** The wall a typed length gives, along the axis the cursor points; null if it points nowhere. */
+export const resolveTypedWallAim = (
+    text: string,
+    start: WallEntryPoint,
+    aim: WallEntryPoint | null,
+    wall: Pick<TypedWallRequest, "thickness" | "partition" | "attached" | "previous">,
+): TypedWall | null => {
+    const innerLength = Number(text);
+    const direction = aim ? typedWallDirection(start, aim) : null;
+    return direction && innerLength > 0
+        ? resolveTypedWall({ ...wall, start, direction, innerLength })
+        : null;
 };
 
 /** Moves the end of the wall the chain continues from; null if it is no longer there. */
