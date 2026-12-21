@@ -59,7 +59,7 @@ repo log --oneline -1
 
 step "Сборка"
 compose config --quiet
-compose --profile tools build caddy next nest smtp-relay robokassa-relay migrate
+compose --profile tools build db caddy next nest smtp-relay robokassa-relay migrate
 
 step "База: роли и миграции"
 compose up -d db

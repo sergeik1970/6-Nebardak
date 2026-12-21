@@ -4,7 +4,7 @@
 set -eu
 
 name="stylefinder-test-db-$$"
-image="postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139"
+image="postgres:16.16-alpine3.24@sha256:39c81b2e7ff2cfdfbe6397eb75bffe03963fe596e17cfe73c0836fc6a8a79ca3"
 password="test-only-db-password"
 
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }

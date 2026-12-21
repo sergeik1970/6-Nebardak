@@ -10,7 +10,7 @@ NEST_DIR=$(cd ../nest && pwd)
 
 db="stylefinder-e2e-db-$$"
 mail="stylefinder-e2e-mail-$$"
-db_image="postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139"
+db_image="postgres:16.16-alpine3.24@sha256:39c81b2e7ff2cfdfbe6397eb75bffe03963fe596e17cfe73c0836fc6a8a79ca3"
 mail_image="axllent/mailpit:v1.31.3@sha256:ed9b00c609e77e99c79b93f1178255ebc271868920f2c69a8d166bd5634ed10d"
 db_password="e2e-only-db-password"
 

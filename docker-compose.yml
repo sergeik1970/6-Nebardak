@@ -179,7 +179,9 @@ services:
         logging: *default-logging
 
     db:
-        image: postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        build:
+            context: ./infra/postgres
+        image: stylefinder-postgres:16.16-alpine3.24
         environment:
             POSTGRES_DB: "${POSTGRES_DB:?Set POSTGRES_DB in .env.server}"
             POSTGRES_USER: "${POSTGRES_ADMIN_USER:?Set POSTGRES_ADMIN_USER in .env.server}"
@@ -202,7 +204,9 @@ services:
         logging: *default-logging
 
     db-roles:
-        image: postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+        # Built by the db service; never pulled from a registry.
+        image: stylefinder-postgres:16.16-alpine3.24
+        pull_policy: never
         profiles: ["tools"]
         user: "999:999"
         environment:

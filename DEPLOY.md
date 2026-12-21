@@ -326,7 +326,7 @@ SITE_ADDRESS=:80
 
 ```bash
 docker compose --env-file .env.server -f docker-compose.yml config --quiet
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay robokassa-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build db caddy next nest smtp-relay robokassa-relay migrate
 docker compose --env-file .env.server -f docker-compose.yml up -d db
 ```
 
@@ -395,7 +395,7 @@ git pull --ff-only
 FAILED_RELEASE_SHA="$(git rev-parse HEAD)"
 printf 'Candidate release: %s\n' "$FAILED_RELEASE_SHA"
 docker compose --env-file .env.server -f docker-compose.yml config --quiet
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay robokassa-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build db caddy next nest smtp-relay robokassa-relay migrate
 docker compose --env-file .env.server -f docker-compose.yml up -d db
 docker compose --env-file .env.server -f docker-compose.yml --profile tools run --rm db-roles
 docker compose --env-file .env.server -f docker-compose.yml --profile tools run --rm migrate
@@ -420,14 +420,13 @@ docker compose --env-file .env.server -f docker-compose.yml exec -T db sh -c \
 sudo chmod 600 "$BACKUP_FILE"
 ```
 
-Проверьте, что dump читается (команда использует тот же PostgreSQL image):
+Проверьте, что dump читается (команда использует работающий контейнер `db`,
+поэтому версия PostgreSQL совпадает с той, что сделала dump):
 
 ```bash
 sudo test -s "$BACKUP_FILE"
-sudo docker run --rm \
-  -v /var/backups/stylefinder:/backup:ro \
-  postgres:16.15-alpine3.24@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139 \
-  pg_restore --list "/backup/$(basename "$BACKUP_FILE")" | head
+sudo cat "$BACKUP_FILE" | docker compose --env-file .env.server -f docker-compose.yml \
+  exec -T db pg_restore --list | head
 ```
 
 Сам файл на том же VPS не является backup. Ежедневную внешнюю копию делает
