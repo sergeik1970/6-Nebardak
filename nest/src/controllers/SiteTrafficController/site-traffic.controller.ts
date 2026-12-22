@@ -1,4 +1,14 @@
-import { Controller, Get, Req, Res, UseGuards } from "@nestjs/common";
+import {
+    Body,
+    Controller,
+    Get,
+    HttpCode,
+    Post,
+    Req,
+    Res,
+    UseGuards,
+} from "@nestjs/common";
+import { IsIn, IsUUID } from "class-validator";
 import { createHmac } from "node:crypto";
 import { Request, Response } from "express";
 import { DataSource } from "typeorm";
@@ -13,6 +23,20 @@ const pixel = Buffer.from(
 const moscowDate = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Europe/Moscow",
 });
+
+export class SiteActionDto {
+    @IsUUID("4")
+    id: string;
+
+    @IsIn([
+        "test_start",
+        "test_complete",
+        "questionnaire_complete",
+        "layout_generated",
+        "plan_png_export",
+    ])
+    action: string;
+}
 
 @Controller()
 export class SiteTrafficController {
@@ -64,11 +88,24 @@ export class SiteTrafficController {
         res.type("gif").send(pixel);
     }
 
+    @Post("site-traffic/action")
+    @HttpCode(204)
+    async action(@Body() event: SiteActionDto) {
+        await this.db.query("SELECT record_site_action($1, $2)", [
+            event.id,
+            event.action,
+        ]);
+    }
+
     @Get("admin/site-traffic")
     @UseGuards(AuthEnabledGuard, AuthGuard, AdminGuard)
     report() {
         return this.db.query(
-            "SELECT day::text, visitors, registrations FROM site_traffic_report ORDER BY day DESC",
+            `SELECT t.day::text, visitors, registrations, starts, finishes,
+                    CASE WHEN a.day = actions_since::date
+                        THEN to_char(actions_since, 'HH24:MI') END AS since
+             FROM site_traffic_report t LEFT JOIN site_action_report a USING (day)
+             ORDER BY t.day DESC`,
         );
     }
 }

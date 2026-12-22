@@ -90,8 +90,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 17 THEN
-        RAISE EXCEPTION 'expected 17 applied migrations, got %', applied_migrations;
+    IF applied_migrations <> 18 THEN
+        RAISE EXCEPTION 'expected 18 applied migrations, got %', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table still exists';
@@ -135,6 +135,12 @@ BEGIN
        NOT has_table_privilege(current_user, 'public.user', 'UPDATE') OR
        NOT has_table_privilege(current_user, 'public.user', 'DELETE') THEN
         RAISE EXCEPTION 'runtime role lacks required user-table DML rights';
+    END IF;
+    IF NOT has_function_privilege(current_user, 'public.record_site_action(uuid,text)', 'EXECUTE')
+       OR NOT has_table_privilege(current_user, 'public.site_action_report', 'SELECT')
+       OR has_table_privilege(current_user, 'public.site_action_receipt', 'SELECT')
+       OR has_table_privilege(current_user, 'public.site_action_day', 'UPDATE') THEN
+        RAISE EXCEPTION 'incorrect runtime permissions for action counts';
     END IF;
     IF NOT has_table_privilege(current_user, 'public.site_traffic_report', 'SELECT')
        OR NOT has_column_privilege(current_user, 'public.site_traffic_key', 'salt', 'UPDATE')
@@ -368,6 +374,8 @@ if dc --profile tools run --rm -T --entrypoint /bin/sh db-roles -c '
     exit 1
 fi
 
+# Twice: AddSiteActions, then CreatePayments.
+dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate
 dc --profile tools run --rm db-roles
@@ -379,8 +387,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 17 THEN
-        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 17', applied_migrations;
+    IF applied_migrations <> 18 THEN
+        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 18', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table returned after rollback/reapply';
@@ -390,6 +398,10 @@ BEGIN
        to_regclass('public.designer_request') IS NULL OR
        to_regclass('public.payment_order_inv_id_seq') IS NULL THEN
         RAISE EXCEPTION 'payments tables are missing after rollback/reapply';
+    END IF;
+    IF to_regclass('public.site_action_report') IS NULL OR
+       to_regprocedure('public.record_site_action(uuid,text)') IS NULL THEN
+        RAISE EXCEPTION 'action counts are missing after rollback/reapply';
     END IF;
 END
 $$;

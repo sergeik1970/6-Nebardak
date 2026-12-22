@@ -4,6 +4,7 @@ import type { AppProps } from "next/app";
 import dynamic from "next/dynamic";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { AuthModalProvider } from "@/contexts/AuthModalContext";
+import { resumeSiteActions } from "@/shared/lib/analytics/site-actions";
 import Analytics from "@/shared/components/Analytics";
 import { isAuthEnabled, yandexMetrikaCounterId } from "@/shared/config/runtime";
 
@@ -13,6 +14,7 @@ const GuestDraftImport = dynamic(() => import("@/shared/components/GuestDraftImp
 });
 
 const App: FC<AppProps> = ({ Component, pageProps, router }) => {
+    React.useEffect(resumeSiteActions, []);
     return (
         <AuthProvider>
             <AuthModalProvider>

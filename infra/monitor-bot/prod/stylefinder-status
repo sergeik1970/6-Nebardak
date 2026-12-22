@@ -24,6 +24,11 @@ db=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter 
 if [ -n "$db" ]; then
     docker exec -i "$db" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -XAtq -F " "' <<'SQL' || true
 SELECT 'users', count(*), coalesce(max(id), 0) FROM "user";
+SELECT 'traffic', day, coalesce(visitors::text, '-'), registrations FROM site_traffic_report ORDER BY day DESC;
+SELECT 'actions', day, starts, finishes, briefs, layouts, exports,
+       CASE WHEN day = actions_since::date THEN to_char(actions_since, 'HH24:MI') ELSE '-' END
+FROM site_action_report ORDER BY day DESC;
+SELECT 'signups', coalesce(sum(registrations), 0) FROM site_traffic_day;
 SQL
 fi
 

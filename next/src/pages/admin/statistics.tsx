@@ -9,6 +9,9 @@ interface TrafficDay {
     day: string;
     visitors: number | null;
     registrations: number;
+    starts: number | null;
+    finishes: number | null;
+    since: string | null;
 }
 
 function TrafficReport() {
@@ -48,7 +51,7 @@ function TrafficReport() {
     if (!rows.length) return <p>Загружаем статистику…</p>;
     return (
         <>
-            {rows.map(({ day, visitors, registrations }, i) => (
+            {rows.map(({ day, visitors, registrations, starts, finishes, since }, i) => (
                 <section key={day} className={styles.section}>
                     <h2>
                         {i === 0 ? "Сегодня" : "Вчера"} · {day.split("-").reverse().join(".")}
@@ -58,6 +61,11 @@ function TrafficReport() {
                     </p>
                     <p>
                         Регистрации — <strong>{registrations}</strong>
+                    </p>
+                    <p>
+                        Тесты{since ? ` с ${since}` : ""} · начато{" "}
+                        <strong>{starts ?? "нет данных"}</strong> · завершено{" "}
+                        <strong>{finishes ?? "нет данных"}</strong>
                     </p>
                 </section>
             ))}

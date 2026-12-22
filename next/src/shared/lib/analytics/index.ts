@@ -1,3 +1,4 @@
+import { recordSiteAction } from "./site-actions";
 import { reachMetrikaGoal } from "./metrika";
 
 /**
@@ -21,8 +22,13 @@ export type AnalyticsGoal =
 /** Only product facts go here — never names, emails or ids of people or projects. */
 export type AnalyticsGoalParams = Record<string, string | number | boolean>;
 
-/** Does nothing until the visitor allows analytics and a counter is configured. */
+/** Only the Yandex counter receives parameters and requires opt-in. */
 export const trackGoal = (goal: AnalyticsGoal, params?: AnalyticsGoalParams): void => {
+    try {
+        recordSiteAction(goal);
+    } catch {
+        // First-party delivery must never block the UI or the optional counter.
+    }
     try {
         reachMetrikaGoal(goal, params);
     } catch {

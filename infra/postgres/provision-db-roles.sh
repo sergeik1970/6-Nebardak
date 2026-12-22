@@ -172,6 +172,10 @@ WHERE schemaname = 'public' AND tablename IN ('planner_observations', 'site_traf
 
 SELECT format('GRANT SELECT, UPDATE (day, salt) ON TABLE site_traffic_key TO %I', :'app_user')
 WHERE to_regclass('public.site_traffic_key') IS NOT NULL \gexec
+SELECT format('GRANT EXECUTE ON FUNCTION record_site_action(uuid,text) TO %I', :'app_user')
+WHERE to_regprocedure('public.record_site_action(uuid,text)') IS NOT NULL \gexec
+SELECT format('GRANT SELECT ON TABLE site_action_report TO %I', :'app_user')
+WHERE to_regclass('public.site_action_report') IS NOT NULL \gexec
 SELECT format('GRANT SELECT ON TABLE site_traffic_report TO %I', :'app_user')
 WHERE to_regclass('public.site_traffic_report') IS NOT NULL \gexec
 

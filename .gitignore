@@ -5,4 +5,7 @@
 **/.DS_Store
 **/.env
 **/.env.server
+# Copies made by hand on the server hold the same secrets.
+**/.env.server.bak*
+**/.env.backup*
 **/*.sql
