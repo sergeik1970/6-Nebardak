@@ -2,12 +2,15 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { CURRENT_CONSENT_VERSION } from "@/shared/legal/consent";
+import { hasLegalPlaceholders } from "@/shared/legal/operator";
+import { hasPaymentLegalPlaceholders } from "@/shared/legal/payment-terms";
 
 vi.mock("@/contexts/AuthContext", () => ({
     useAuth: () => ({ user: null, isAuthenticated: false, logout: vi.fn() }),
 }));
 
 import Footer from "@/shared/components/Footer";
+import ConsentText from "./ConsentText";
 import PrivacyPolicy from "./PrivacyPolicy";
 import PublicOffer from "./PublicOffer";
 import RefundTerms from "./RefundTerms";
@@ -41,15 +44,30 @@ describe("public offer", () => {
         expect(markup).toContain('href="/account"');
     });
 
-    it("names the ООО as the seller with company details still to fill in", () => {
-        // The ООО's details, not an individual's INN; unfilled values keep
-        // the placeholder banner on.
+    it("names the company as the seller, not an individual", () => {
         expect(text).not.toContain("440122104148");
-        for (const label of ["ИНН [ИНН ООО", "КПП [КПП]", "ОГРН [ОГРН", "Юридический адрес: ["]) {
-            expect(text).toContain(label);
+        for (const detail of [
+            "ООО «НПП ЮВЕЛИРСОФТ»",
+            "ИНН 4401040304",
+            "КПП 440101001",
+            "ОГРН 1034408638142",
+            "Почтовый адрес: 156000, г. Кострома, а/я 20",
+            "Юридический адрес: 156011, Костромская область, г. Кострома, ул. Суслова, д. 2а",
+        ]) {
+            expect(text).toContain(detail);
         }
-        expect(text).toContain("[срок связи");
-        expect(markup).toContain("Реквизиты в квадратных скобках ещё не заполнены");
+    });
+
+    it("promises the agreed terms of the one-off service", () => {
+        expect(text).toContain("Заказчиком в течение 2 рабочих дней после получения анкеты");
+        expect(text).toContain("передаёт результат в течение 5 рабочих дней после того, как");
+    });
+
+    it("shows the placeholder banner while any legal detail is missing", () => {
+        const banner = "Реквизиты в квадратных скобках ещё не заполнены";
+        const missing = hasLegalPlaceholders() || hasPaymentLegalPlaceholders();
+        expect(markup.includes(banner)).toBe(missing);
+        if (!missing) expect(text).not.toMatch(/\[[а-яё]/i);
     });
 
     it("names Robokassa and links the refund terms and the policy", () => {
@@ -80,6 +98,19 @@ describe("refund terms", () => {
 describe("privacy policy and payments", () => {
     const text = textOf(renderToStaticMarkup(<PrivacyPolicy />));
 
+    it("names the company that really hosts the server", () => {
+        const recipients = text.slice(text.indexOf("6. Кому передаются данные"));
+        expect(recipients).toContain(
+            "на серверах которого работает сервис, — ООО «Виртуальные инфраструктуры»",
+        );
+    });
+
+    it("names the same company as the operator", () => {
+        expect(text).toContain(
+            "Оператор: ООО «НПП ЮВЕЛИРСОФТ», ИНН 4401040304, ОГРН 1034408638142.",
+        );
+    });
+
     it("adds the payment purpose to section 4", () => {
         expect(text).toContain("4.8. Оплата, подписка и доработка плана");
         expect(text).toContain("телефон или ник в Telegram");
@@ -93,9 +124,16 @@ describe("privacy policy and payments", () => {
         );
         expect(recipients).toContain("ООО «Робокасса»");
     });
+});
 
-    it("leaves the consent edition alone for the lawyer to decide", () => {
-        expect(CURRENT_CONSENT_VERSION).toBe("2026-11-01.1");
+describe("sign-up consent", () => {
+    it("is given to the company, in an edition newer than the text without an operator", () => {
+        const text = textOf(renderToStaticMarkup(<ConsentText />));
+
+        expect(text).toContain("согласие оператору ООО «НПП ЮВЕЛИРСОФТ» (ИНН 4401040304");
+        expect(text).toContain("в сервисе StilFanya");
+        expect(text).not.toContain("440122104148");
+        expect(CURRENT_CONSENT_VERSION > "2026-11-01.1").toBe(true);
     });
 });
 

@@ -2,10 +2,10 @@ import { LEGAL_OPERATOR } from "@/shared/legal/operator";
 import { FALLBACK_PRODUCTS, findProduct } from "@/shared/lib/payments/products";
 
 /** Edition of the public offer (/offer). */
-export const CURRENT_OFFER_DATE = "10 декабря 2026 г.";
+export const CURRENT_OFFER_DATE = "22 декабря 2026 г.";
 
 /** Edition of the refund terms (/refund). */
-export const CURRENT_REFUND_DATE = "10 декабря 2026 г.";
+export const CURRENT_REFUND_DATE = "22 декабря 2026 г.";
 
 /**
  * Prices quoted in the legal texts. They come from the same list the
@@ -29,19 +29,19 @@ export const PAYMENT_PROVIDER = "ООО «Робокасса»";
  * both pages show the draft banner.
  */
 export const LEGAL_SELLER = {
-    name: "[полное наименование ООО, например ООО «Стильфаня»]",
-    inn: "[ИНН ООО, 10 цифр]",
-    kpp: "[КПП]",
-    ogrn: "[ОГРН, 13 цифр]",
-    legalAddress: "[юридический адрес ООО]",
-    postalAddress: "[почтовый адрес для претензий]",
+    name: "ООО «НПП ЮВЕЛИРСОФТ»",
+    inn: "4401040304",
+    kpp: "440101001",
+    ogrn: "1034408638142",
+    legalAddress: "156011, Костромская область, г. Кострома, ул. Суслова, д. 2а",
+    postalAddress: "156000, г. Кострома, а/я 20",
     email: LEGAL_OPERATOR.email,
 } as const;
 
 /** Service terms quoted in the offer (clause 4.3). */
 export const DESIGNER_SERVICE_TERMS = {
-    contactWithin: "[срок связи, например 2 рабочих дней]",
-    resultWithin: "[срок выполнения, например 5 рабочих дней]",
+    contactWithin: "2 рабочих дней",
+    resultWithin: "5 рабочих дней",
 } as const;
 
 /** True while any seller detail or service term is still a placeholder. */
