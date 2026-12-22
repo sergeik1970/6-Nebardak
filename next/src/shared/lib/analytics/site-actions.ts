@@ -43,6 +43,8 @@ async function flush() {
                         },
                         body: JSON.stringify({ id, action }),
                     });
+                    // An unread error body would keep the request open.
+                    await response.body?.cancel();
                     if (response.status !== 204 && response.status !== 400) continue;
                 } catch {
                     continue;
