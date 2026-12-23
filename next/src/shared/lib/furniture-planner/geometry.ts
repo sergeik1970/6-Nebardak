@@ -928,6 +928,83 @@ export const placementTouchesAllowedWall = (placement: Placement, room: Room): b
     );
 };
 
+/**
+ * What the room itself puts in the way: the same for every piece and position,
+ * and asked for tens of thousands of times per search. A room is never changed
+ * in place, so it is worked out once per room object.
+ */
+const roomObstacles = (room: Room) => {
+    let obstacles = roomObstaclesCache.get(room);
+    if (!obstacles) {
+        const radiators = room.radiators ?? [];
+        obstacles = {
+            doors: room.doors.flatMap((door) => getDoorFurnitureObstacles(door, room)),
+            doorways: room.doors.map((door) => getDoorObstacle(door, room)),
+            partitions: getPartitionObstacleRects(room),
+            fixedBodies: getFixedFurnitureBodies(room),
+            radiatorBodies: radiators.map((radiator) => getRadiatorBody(radiator, room)),
+            radiatorZones: radiators.map((radiator) => getRadiatorServiceObstacle(radiator, room)),
+            windows: new Map(),
+        };
+        roomObstaclesCache.set(room, obstacles);
+    }
+    return obstacles;
+};
+
+/** A window's zones for pieces that keep `distance` from it; no segment, no wall to hold it. */
+const windowObstacles = (room: Room, distance: number): WindowObstacles[] => {
+    const { windows } = roomObstacles(room);
+    let obstacles = windows.get(distance);
+    if (!obstacles) {
+        obstacles = room.windows.map((window) => {
+            const segment = getRoomSegment(room, window);
+            return segment
+                ? {
+                      wall: segment.wall,
+                      fullHeight: window.windowKind === "floor-to-ceiling",
+                      opening: getSegmentSpanRect(
+                          segment,
+                          window.offset,
+                          window.width,
+                          0,
+                          distance,
+                      ),
+                      curtain: getWindowCurtainObstacle(
+                          window,
+                          room,
+                          distance,
+                          PROVISIONAL_CURTAIN_BUFFER_MM,
+                      ),
+                      curtainSides: getWindowCurtainSideObstacles(window, room, distance),
+                  }
+                : null;
+        });
+        windows.set(distance, obstacles);
+    }
+    return obstacles;
+};
+
+type WindowObstacles = {
+    wall: Wall;
+    fullHeight: boolean;
+    opening: Rect;
+    curtain: Rect;
+    curtainSides: Rect[];
+} | null;
+
+const roomObstaclesCache = new WeakMap<
+    Room,
+    {
+        doors: Rect[];
+        doorways: Rect[];
+        partitions: Rect[];
+        fixedBodies: Rect[];
+        radiatorBodies: Rect[];
+        radiatorZones: Rect[];
+        windows: Map<number, WindowObstacles[]>;
+    }
+>();
+
 const placementBlocksWindow = (
     placement: Placement,
     geometry: RotatedGeometry,
@@ -937,34 +1014,20 @@ const placementBlocksWindow = (
     const rules = resolvePlacement(definition);
     const bodyRects = geometry.bodyRects.map((rect) => toWorldRect(rect, placement));
 
-    return room.windows.some((window) => {
-        const distance = rules.windowExclusionDistance;
-        const segment = getRoomSegment(room, window);
-        if (!segment) return true;
-        const actualOpeningProjection = getSegmentSpanRect(
-            segment,
-            window.offset,
-            window.width,
-            0,
-            distance,
-        );
-        if (window.windowKind === "floor-to-ceiling") {
-            return bodyRects.some((body) =>
-                rectsIntersect(
-                    body,
-                    getWindowCurtainObstacle(window, room, distance, PROVISIONAL_CURTAIN_BUFFER_MM),
-                ),
-            );
+    return windowObstacles(room, rules.windowExclusionDistance).some((window) => {
+        if (!window) return true;
+        if (window.fullHeight) {
+            return bodyRects.some((body) => rectsIntersect(body, window.curtain));
         }
         const bedProjectsUnderOpening =
             isBedDefinition(definition.id) &&
-            bodyRects.some((body) => rectsIntersect(body, actualOpeningProjection));
+            bodyRects.some((body) => rectsIntersect(body, window.opening));
 
         // A bed may project under an opening only with its head/back edge
         // facing that wall. Feet-to-window layouts are rejected explicitly.
         if (
             bedProjectsUnderOpening &&
-            wallForBodyEdge(placement.rotation, "back") !== segment.wall
+            wallForBodyEdge(placement.rotation, "back") !== window.wall
         ) {
             return true;
         }
@@ -973,8 +1036,8 @@ const placementBlocksWindow = (
             rules.windowPolicy === "forbidden"
                 ? // Keeps `distance` clear in front of the opening, but only the curtain
                   // allowance beside it: a wardrobe may stand next to a window, never before it.
-                  [getWindowCurtainObstacle(window, room, distance, PROVISIONAL_CURTAIN_BUFFER_MM)]
-                : getWindowCurtainSideObstacles(window, room, distance);
+                  [window.curtain]
+                : window.curtainSides;
 
         return bodyRects.some((body) =>
             obstacles.some((obstacle) => rectsIntersect(body, obstacle)),
@@ -1005,12 +1068,16 @@ const roomIssues = (placement: Placement, room: Room): ValidationIssue[] => {
         });
     }
 
-    const doorObstacles = room.doors.flatMap((door) => getDoorFurnitureObstacles(door, room));
-    const partitionObstacles = getPartitionObstacleRects(room);
+    const {
+        doors: doorObstacles,
+        partitions: partitionObstacles,
+        fixedBodies,
+        radiatorBodies,
+        radiatorZones,
+    } = roomObstacles(room);
 
     // A pinned piece stays put: nothing may stand on it or in its passages,
     // and a new piece's own passage may not run into it.
-    const fixedBodies = getFixedFurnitureBodies(room);
     const fixedPassages = room.fixedFurniture?.passages ?? [];
     if (
         bodyRects.some((rect) =>
@@ -1049,16 +1116,8 @@ const roomIssues = (placement: Placement, room: Room): ValidationIssue[] => {
         });
     }
 
-    const radiatorBodies = (room.radiators ?? []).map((radiator) =>
-        getRadiatorBody(radiator, room),
-    );
-    const radiatorServiceObstacles = (room.radiators ?? []).map((radiator) =>
-        getRadiatorServiceObstacle(radiator, room),
-    );
     const bodyBlocksRadiator = bodyRects.some((rect) =>
-        [...radiatorBodies, ...radiatorServiceObstacles].some((obstacle) =>
-            rectsIntersect(rect, obstacle),
-        ),
+        [...radiatorBodies, ...radiatorZones].some((obstacle) => rectsIntersect(rect, obstacle)),
     );
     const clearanceBlocksRadiatorBody = clearanceRects.some((rect) =>
         radiatorBodies.some((body) => rectsIntersect(rect, body)),
@@ -1107,12 +1166,8 @@ const alternativeClearanceIssues = (
     const alternatives = getWorldAlternativeClearanceRects(placement);
     if (alternatives.length === 0) return [];
 
-    const fixedObstacles = [
-        ...room.doors.map((door) => getDoorObstacle(door, room)),
-        ...getPartitionObstacleRects(room),
-        ...getFixedFurnitureBodies(room),
-        ...(room.radiators ?? []).map((radiator) => getRadiatorBody(radiator, room)),
-    ];
+    const { doorways, partitions, fixedBodies, radiatorBodies } = roomObstacles(room);
+    const fixedObstacles = [...doorways, ...partitions, ...fixedBodies, ...radiatorBodies];
     const otherBodies = allPlacements
         .filter((candidate) => candidate.instanceId !== placement.instanceId)
         .flatMap(getWorldBodyRects);

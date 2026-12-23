@@ -325,6 +325,9 @@ export const DEFAULT_APARTMENT_BRIEF: Required<
     priorities: [],
 };
 
+/** An adult who sleeps alone: the narrowest double bed, so more fits beside it. */
+const LONE_ADULT_BED = { width: 1400, depth: 2000 };
+
 /** A room the brief is spread over, in the order the planner shows them. */
 export interface BriefRoom {
     signature: string;
@@ -350,10 +353,21 @@ export interface BriefAllocation {
     /** What found no room, said plainly, e.g. a second bedroom that is not there. */
     notes: string[];
     /**
-     * The hallway's wardrobe length and the room that takes what the hallway
-     * cannot hold; only when the storage block is answered.
+     * The hallway's wardrobe length, the one with coats in two tiers, and the
+     * room that takes what the hallway cannot hold; only when the storage block
+     * is answered.
      */
-    hallwayStorage?: { signature: string; lengthMm: number; overflowTo?: string };
+    hallwayStorage?: {
+        signature: string;
+        lengthMm: number;
+        twoTiersMm: number;
+        overflowTo?: string;
+    };
+    /**
+     * With no hallway, the bedroom asked to hold coats and shoes; null when there
+     * is none. Whether its wardrobe stands is known only from a plan.
+     */
+    coatsIn?: string | null;
 }
 
 const piece = (definitionId: string, count = 1, size?: SelectedPiece["size"]): SelectedPiece => ({
@@ -394,14 +408,21 @@ const tvPieces = (tv: "large" | "compact"): SelectedPiece[] =>
           ]
         : [piece("tv", 1, { width: 1120, depth: 100 }), piece("tv-console")];
 
-/** What a studio keeps of a living room, after everything the bedroom needs. */
+/** What a studio keeps of a living room, after everything the bedroom needs. The sofa is the
+ * rules' own idea unless the person chose its size; nobody is asked about a coffee table. */
 const studioPieces = (
     brief: typeof DEFAULT_APARTMENT_BRIEF & ApartmentBrief,
     areaM2: number,
 ): SelectedPiece[] => [
     ...(brief.tv === "none" ? [] : tvPieces(brief.tv)),
     ...(areaM2 >= STUDIO_SOFA_MIN_M2
-        ? [piece(sofaFor(brief.sofaSeats, areaM2)), piece("coffee-table")]
+        ? [
+              {
+                  ...piece(sofaFor(brief.sofaSeats, areaM2)),
+                  ...(brief.sofaSeats ? {} : { unasked: true as const }),
+              },
+              piece("coffee-table"),
+          ]
         : []),
 ];
 
@@ -445,7 +466,12 @@ export const allocateApartmentBrief = (
         const room = freeBedrooms.shift();
         if (room) {
             const sleepers = Math.min(2, brief.adults - group * 2);
-            addBed(room.signature, "double-bed", sleepers);
+            addBed(
+                room.signature,
+                "double-bed",
+                sleepers,
+                sleepers === 1 ? LONE_ADULT_BED : undefined,
+            );
             if (sleepers === 2) adultPairs.add(room.signature);
         }
     }
@@ -518,8 +544,6 @@ export const allocateApartmentBrief = (
             !hallway && mainBedroom?.signature === room.signature ? needs.hallway : 0;
         return share + hallwayShare;
     };
-    if (needs && !hallway && needs.hallway > 0)
-        notes.push("В квартире нет прихожей: верхняя одежда и обувь — в шкафу спальни.");
     // Bookcases for the books: the living room first, then a study, children's rooms, bedrooms.
     const bookRooms = needs
         ? new Set(
@@ -673,9 +697,13 @@ export const allocateApartmentBrief = (
                   hallwayStorage: {
                       signature: hallway.signature,
                       lengthMm: needs.hallway,
+                      twoTiersMm: needs.hallwayTwoTiers,
                       ...(mainBedroom ? { overflowTo: mainBedroom.signature } : {}),
                   },
               }
+            : {}),
+        ...(needs && !hallway && needs.hallway > 0
+            ? { coatsIn: mainBedroom?.signature ?? null }
             : {}),
     };
 };

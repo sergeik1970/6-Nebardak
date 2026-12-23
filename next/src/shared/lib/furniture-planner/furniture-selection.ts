@@ -13,7 +13,7 @@ export {
     KITCHEN_PASSAGE_DEPTH_MM,
     type KitchenZone,
 } from "./kitchen-zone";
-import { searchFullSet } from "./full-set-search";
+import { closeGapsBehind, searchFullSet } from "./full-set-search";
 import { buildFurnitureInstances, getFurniture } from "./catalog";
 import {
     breaksSearchRules,
@@ -22,7 +22,11 @@ import {
     getBounds,
     validateLayout,
 } from "./geometry";
-import { getLayoutStructureSignature } from "./layout-identity";
+import {
+    areLayoutsNoticeablyDifferent,
+    areLayoutsStructurallyDifferent,
+    getLayoutStructureSignature,
+} from "./layout-identity";
 import { getRoomArea } from "./room-geometry";
 import {
     fullSetVariant,
@@ -49,7 +53,7 @@ import type {
  * Bump when the rules below change: a saved choice can then say which rules
  * made it. The first draft is ours; the designer edits it.
  */
-export const FURNITURE_RULES_VERSION = 8;
+export const FURNITURE_RULES_VERSION = 9;
 
 /** What the people living there need. Every answer is optional. */
 export interface RoomBrief {
@@ -85,6 +89,8 @@ export interface SelectedPiece {
      * with its reason, e.g. a hallway wardrobe with its coats in two tiers.
      */
     smaller?: { size: FurnitureSize; reason: string }[];
+    /** Added by the rules, not asked for in the brief: goes before a table that was. */
+    unasked?: true;
 }
 
 export type SelectionChange =
@@ -95,6 +101,8 @@ export type SelectionChange =
 export interface SelectionStep {
     pieces: SelectedPiece[];
     changes: SelectionChange[];
+    /** Tried only so that a table asked for stays: not one of the ladder's own rungs. */
+    forTables?: true;
 }
 
 const piece = (definitionId: string, count = 1, size?: FurnitureSize): SelectedPiece => ({
@@ -673,7 +681,100 @@ export const selectionLadderFrom = (
             })),
         ];
     }
-    return buildSelectionLadder(kind, pieces, priorities);
+    return withTablesKept(kind, pieces, priorities);
+};
+
+/** The tables a person asks for in the brief; a bedroom holds them only then. */
+const ASKED_TABLES = new Set(["desk", "dressing-table"]);
+const isAskedTable = ({ definitionId }: { definitionId: string }) => ASKED_TABLES.has(definitionId);
+const isSofa = ({ definitionId }: { definitionId: string }) => definitionId.startsWith("sofa-");
+const askedTables = (step: SelectionStep) => step.pieces.filter(isAskedTable).length;
+/** A wardrobe gives way for a table down to this width: a narrower one holds too little. */
+const WARDROBE_BESIDE_TABLES_MM = 900;
+
+/**
+ * Before a table asked for goes, the same set is tried with less of the rest:
+ * no dresser, no sofa nobody asked for, then smaller wardrobes. When that does
+ * not help, the table goes and the ladder resumes with the rest in full, so
+ * nobody ends up with small wardrobes and no table either. A studio's sofa the
+ * person did ask for goes after the tables; once it has gone, they are tried
+ * again. A person's own ranking is followed as it is.
+ */
+const withTablesKept = (
+    kind: FurnishableRoomKind,
+    pieces: SelectedPiece[],
+    priorities?: readonly BriefPriority[],
+    /** The main piece the person pinned: distinct cabinet models, and nothing changes that piece. */
+    pinnedId?: string,
+): SelectionStep[] => {
+    const ladderKeeping = (kept: ReadonlySet<string>) =>
+        buildSelectionLadder(kind, pieces, priorities, Boolean(pinnedId), kept);
+    const pinned = pinnedId ? [pinnedId] : [];
+    const ladder = ladderKeeping(new Set(pinned));
+    if (kind !== "bedroom" || priorities?.length || !pieces.some(isAskedTable)) return ladder;
+    const all = askedTables(ladder[0]);
+    const firstLoss = ladder.findIndex((step) => askedTables(step) < all);
+    const without = ladder.findIndex((step) => askedTables(step) === 0);
+    if (without === -1) return ladder;
+    const kept = [...ladder.slice(0, firstLoss - 1), ...keepingTables(ladder[firstLoss - 1])];
+    const sofaGone = ladder.findIndex((step) => !step.pieces.some(isSofa));
+    const again = pieces.some((item) => isSofa(item) && !item.unasked)
+        ? ladderKeeping(new Set([...pinned, ...Array.from(ASKED_TABLES)])).find(
+              (step) => !step.pieces.some(isSofa),
+          )
+        : undefined;
+    if (!again) return [...kept, ...ladder.slice(without)];
+    return [
+        ...kept,
+        ...ladder.slice(without, sofaGone),
+        ...keepingTables(again).map((step): SelectionStep => ({ ...step, forTables: true })),
+        ...ladder.slice(sofaGone),
+    ];
+};
+
+const isBedroomMove = (rule: Move | "wardrobe-sizes"): rule is Move => rule !== "wardrobe-sizes";
+
+/** The set with its tables, then with one fewer: each with less and less of the rest beside it. */
+const keepingTables = (from: SelectionStep): SelectionStep[] => {
+    const steps = [from, ...withLessBesideTables(from)];
+    let current = from;
+    for (const move of LADDERS.bedroom.filter(isBedroomMove).filter(isAskedTable)) {
+        const next = applyMove(current.pieces, move);
+        if (!next) continue;
+        current = { pieces: next.pieces, changes: [...current.changes, ...next.changes] };
+        if (current.pieces.some(isAskedTable))
+            steps.push(current, ...withLessBesideTables(current));
+    }
+    return steps;
+};
+
+const withLessBesideTables = (from: SelectionStep): SelectionStep[] => {
+    const unaskedSofa = from.pieces.some((item) => isSofa(item) && item.unasked);
+    const moves: Move[] = [
+        ...LADDERS.bedroom
+            .filter(isBedroomMove)
+            .filter(
+                (move) =>
+                    move.definitionId === "dresser" || (unaskedSofa && move.concern === "living"),
+            ),
+        ...from.pieces
+            .filter((item) => item.definitionId.startsWith("wardrobe-"))
+            .flatMap(wardrobeSizeMoves)
+            .filter((move) => move.kind === "size" && move.size.width >= WARDROBE_BESIDE_TABLES_MM),
+    ];
+    const steps: SelectionStep[] = [];
+    let current = from;
+    for (const move of moves) {
+        const next = applyMove(current.pieces, move);
+        if (!next) continue;
+        current = {
+            pieces: next.pieces,
+            changes: [...current.changes, ...next.changes],
+            forTables: true,
+        };
+        steps.push(current);
+    }
+    return steps;
 };
 
 const buildSelectionLadder = (
@@ -681,6 +782,8 @@ const buildSelectionLadder = (
     pieces: SelectedPiece[],
     priorities?: readonly BriefPriority[],
     forVariants = false,
+    /** Pieces no rung may change. */
+    kept: ReadonlySet<string> = new Set(),
 ): SelectionStep[] => {
     const steps: SelectionStep[] = [{ pieces, changes: [] }];
     // A piece's own smaller sizes come first among what touches storage.
@@ -730,6 +833,7 @@ const buildSelectionLadder = (
             : [rule],
     );
     for (const move of orderedMoves([...own, ...moves], priorities)) {
+        if (kept.has(move.definitionId)) continue;
         // A piece left out one at a time may take several rungs, e.g. two bedside tables.
         for (;;) {
             const previous = steps[steps.length - 1];
@@ -791,8 +895,43 @@ export interface FurnishAlternative {
     variant: LayoutVariant;
 }
 
+/** Plans one search may bring, one for each spot of the main piece: some have no way through, and three are shown. */
+const CANDIDATE_PLANS = 16;
 /** Later rungs searched for alternatives, so a crowded room stays fast. */
 const ALTERNATIVE_RUNGS = 4;
+/** Sizes above the smallest that the wider search tries when the largest does not fit. */
+const WIDER_SIZES = 2;
+/** Steps those searches share each time a table would go. */
+const WIDER_NODES = 32_000;
+/**
+ * Steps after which later rungs that only keep a table are no longer searched for
+ * alternatives: each may take 32 000, and a room with two tables has eight of them.
+ */
+const TABLE_RUNG_NODES = 64_000;
+
+/** How near the room's own step a bare room has to be to stand beside its plan as a choice. */
+const BARE_RUNGS = 3;
+const BARE_WITHOUT = [
+    (id: string) => id.startsWith("wardrobe-"),
+    (id: string) => id === "baby-cot" || id === "cradle",
+    (id: string) => id === "double-bed",
+];
+/** Without the last wardrobe, the cot or the bed for two that `own` holds. */
+const isBarer = (step: SelectionStep, own: SelectionStep) =>
+    BARE_WITHOUT.some(
+        (matches) =>
+            own.pieces.some((item) => matches(item.definitionId)) &&
+            !step.pieces.some((item) => matches(item.definitionId)),
+    );
+
+/** Floor under a step's pieces, the tables asked for aside: how much of the rest it holds. */
+const restArea = (step: SelectionStep) =>
+    step.pieces
+        .filter((item) => !isAskedTable(item))
+        .reduce((sum, item) => {
+            const { width, depth } = item.size ?? catalogueSize(item.definitionId);
+            return sum + item.count * width * depth;
+        }, 0);
 
 const KITCHEN_ZONE_TRIALS = 6;
 const rectArea = (rect: Rect) => rect.width * rect.depth;
@@ -1012,6 +1151,25 @@ const furnishRoomOnce = (
     return kept;
 };
 
+/**
+ * A way from the door to every piece, 700 mm wide or as narrow as allowed. A plan may
+ * have the first and not the second: a corner only a 600 mm way enters counts there too.
+ */
+const hasWayIn = (room: Room, placements: Placement[], preferences: LayoutPreferences): boolean =>
+    hasFurnishingAccess(room, placements) ||
+    (preferences.allowNarrowPassage === true &&
+        hasFurnishingAccess(room, placements, connectedPassageWidth(preferences)));
+
+/** Whether a plan leaves 700 mm passages, though 600 mm ones are allowed. */
+const keepsWidePassage = (
+    room: Room,
+    placements: Placement[],
+    preferences: LayoutPreferences,
+): boolean =>
+    !preferences.allowNarrowPassage ||
+    (hasFurnishingAccess(room, placements) &&
+        validateLayout(room, placements, { ...preferences, allowNarrowPassage: false }).valid);
+
 const furnishConstrained = (
     room: Room,
     kind: FurnishableRoomKind,
@@ -1029,13 +1187,17 @@ const furnishConstrained = (
             ...furnishWithin(room, kind, getRoomArea(room), brief, options, lastRung),
             kitchenZone: null,
         };
-    const furnishAround = (zone: KitchenZone, lastRung?: number): FurnishResult => ({
+    const furnishAround = (
+        zone: KitchenZone,
+        lastRung?: number,
+        given: FurnishOptions = options,
+    ): FurnishResult => ({
         ...furnishWithin(
             withKitchenZone(room, zone),
             kind,
             getRoomArea(room) - rectArea(zone.run) - rectArea(zone.passage),
             brief,
-            options,
+            given,
             lastRung,
         ),
         kitchenZone: zone,
@@ -1051,10 +1213,40 @@ const furnishConstrained = (
     }
     // Each wall gets one try with the full set; only if none holds it does the
     // first wall walk the whole ladder. Walking it on every wall is what is slow.
+    const preferences = preferencesFor(kind, options);
     let first: FurnishResult | undefined;
-    for (const zone of zones) {
+    for (const [at, zone] of Array.from(zones.entries())) {
         const full = furnishAround(zone, 0);
-        if (full.status === "furnished") return full;
+        if (full.status === "furnished") {
+            const around = withKitchenZone(room, zone);
+            if (keepsWidePassage(around, full.placements, preferences)) return full;
+            // A 600 mm passage is for a set no wall holds with 700 mm: this wall and the rest say.
+            const wide = {
+                ...options,
+                allowNarrowPassage: false,
+                preferences: { ...options.preferences, allowNarrowPassage: false },
+            };
+            for (const other of zones.slice(at)) {
+                const result = furnishAround(other, 0, wide);
+                // Nor may a wide passage cost a piece, e.g. the armchairs, that the narrow one keeps.
+                if (
+                    result.status !== "furnished" ||
+                    result.step.changes.length > full.step.changes.length
+                )
+                    continue;
+                if (other !== zone) return result;
+                // The same wall: its 600 mm plans are still a choice, after these.
+                const more = full.variants.filter(({ placements }) =>
+                    result.variants.every(
+                        (variant) =>
+                            areLayoutsNoticeablyDifferent(variant.placements, placements) &&
+                            areLayoutsStructurallyDifferent(around, variant.placements, placements),
+                    ),
+                );
+                return { ...result, variants: [...result.variants, ...more].slice(0, 3) };
+            }
+            return full;
+        }
         first ??= full;
     }
     // A trial of the full set only: the first wall says what found no room.
@@ -1078,15 +1270,11 @@ const furnishWithin = (
     const variantSearch = Boolean(mainAt);
     // A pinned main piece keeps its size and its kind: rungs that would change it are not offered.
     const pieces = options.pieces ?? fullFurnitureSet(kind, areaMm2 / 1_000_000, brief);
-    const steps = variantSearch
-        ? buildSelectionLadder(kind, pieces, options.priorities, true)
+    const fullLadder = mainAt
+        ? pieces[0]?.definitionId === mainAt.definitionId
+            ? withTablesKept(kind, pieces, options.priorities, mainAt.definitionId)
+            : []
         : selectionLadderFrom(kind, pieces, options.priorities);
-    const fullLadder = steps.filter(
-        (step) =>
-            !mainAt ||
-            (step.pieces[0]?.definitionId === mainAt.definitionId &&
-                !step.changes.some((change) => change.definitionId === mainAt.definitionId)),
-    );
     if (!fullLadder.length)
         return {
             status: "partial",
@@ -1112,7 +1300,9 @@ const furnishWithin = (
         if (!main || mainAt) return true;
         const key = `${main.definitionId}:${main.width ?? ""}x${main.depth ?? ""}`;
         if (!mainFits.has(key)) {
-            mainFits.set(key, solveRoom(room, [main], preferences).status === "success");
+            // Whether it can, not where it stands best: the first spot found is enough.
+            const alone = solveRoom(room, [main], preferences, { maxNodesAfterSolution: 0 });
+            mainFits.set(key, alone.status === "success");
         }
         return mainFits.get(key) === true;
     };
@@ -1132,6 +1322,8 @@ const furnishWithin = (
             getLayoutStructureSignature(room, common(second, first))
         );
     };
+    /** Rungs this run has searched from the main piece and found no plan on. */
+    const hopeless = new Set<number>();
     const alternativesAfter = (from: number, have: Placement[][]): FurnishAlternative[] => {
         if (!options.alternatives || lastRung !== undefined) return [];
         const mainId = fullLadder[from].pieces[0]?.definitionId ?? "";
@@ -1141,21 +1333,47 @@ const furnishWithin = (
         // New in structure but with the main piece where it stood: used only
         // when no plan moves the main piece, the room then still offers a choice.
         const spare: FurnishAlternative[] = [];
-        const end = Math.min(fullLadder.length, from + 1 + ALTERNATIVE_RUNGS);
-        for (let rung = from + 1; rung < end && have.length + found.length < 3; rung += 1) {
+        // Rungs that keep a table, and those that start over in full after it, are extra:
+        // they must not use up the rungs a room was always searched for. A plan with a
+        // table stands before the rung the room fits on without it: that one comes first.
+        const own = restArea(fullLadder[from]);
+        const tables = askedTables(fullLadder[from]);
+        // The walk ends before the steps that leave the room bare, unless its own plan is near them.
+        let last = fullLadder.length - 1;
+        while (last - from > BARE_RUNGS && isBarer(fullLadder[last], fullLadder[from])) last -= 1;
+        let searched = 0;
+        let still = 0;
+        let tableNodes = 0;
+        for (
+            let rung = from + 1;
+            rung <= last && searched < ALTERNATIVE_RUNGS && have.length + found.length < 3;
+            rung += 1
+        ) {
             const step = fullLadder[rung];
+            if (
+                !step.forTables &&
+                restArea(step) <= own &&
+                (!tables || found.length + spare.length > 0)
+            )
+                searched += 1;
+            if (hopeless.has(rung)) continue;
+            if (step.forTables && tableNodes >= TABLE_RUNG_NODES) continue;
             const instances = selectionInstances(step.pieces);
             if (!mainCanStand(instances)) continue;
             const { result } = solveFromMainPieceWithArmchairs(
                 room,
                 instances,
                 preferences,
-                3,
+                CANDIDATE_PLANS,
                 excluded,
                 mainAt,
+                step.pieces[0]?.definitionId,
             );
+            if (step.forTables) tableNodes += result.exploredNodes;
             if (result.status !== "success") continue;
             for (const variant of result.variants) {
+                // Like the room's own plans: a way from the door to every piece, or no plan.
+                if (!mainAt && !hasWayIn(room, variant.placements, preferences)) continue;
                 const spot = mainSpot(variant.placements, step.pieces[0]?.definitionId ?? "");
                 if (spots.has(spot)) {
                     // A plan that only lacks a piece of one shown is no choice at all.
@@ -1169,6 +1387,12 @@ const furnishWithin = (
                 found.push({ step, rung, variant });
                 if (have.length + found.length >= 3) break;
             }
+            // Without the table the room fits, yet only as shown: smaller wardrobes seldom
+            // change that one by one, and each such search is a long one. The last may.
+            if (tables && !askedTables(step) && !found.length && !spare.length) {
+                still += 1;
+                if (still === ALTERNATIVE_RUNGS) rung = Math.max(rung, last - 1);
+            }
         }
         return [...found, ...spare].slice(0, Math.max(0, 3 - have.length));
     };
@@ -1181,6 +1405,88 @@ const furnishWithin = (
         return alternatives.length ? { ...result, alternatives } : result;
     };
 
+    /**
+     * The search from the main piece is a quick one. Before a table asked for
+     * goes, the wider search tries the set that keeps it: with the smallest
+     * wardrobes first, as most rooms fail there at once, then with the largest,
+     * then with those a size or two above the smallest.
+     */
+    const widerBeforeTableGoes = (rung: number): FurnishResult | undefined => {
+        const tables = askedTables(fullLadder[rung]);
+        const goes = rung + 1 < endRung && askedTables(fullLadder[rung + 1]) < tables;
+        if (kind !== "bedroom" || options.priorities?.length || mainAt || !goes) return undefined;
+        let full = rung;
+        while (fullLadder[full].forTables && askedTables(fullLadder[full - 1]) === tables)
+            full -= 1;
+        // A table lost here must not leave the next one, or its wardrobes, without a search.
+        const budget = { left: WIDER_NODES };
+        const search = (at: number) => {
+            const instances = selectionInstances(fullLadder[at].pieces);
+            const within = (wishes: LayoutPreferences) =>
+                searchFullSet(room, instances, wishes, [], "standard", {
+                    budget,
+                    // Allowing 600 mm must not cost a plan that needs no narrow passage.
+                    wideFirst: true,
+                });
+            // «Встряхнуть» must not cost the table that the room keeps without it.
+            const unshaken = at === rung && preferences.shakeSeed !== undefined;
+            const plan =
+                within(preferences) ??
+                (unshaken ? within({ ...preferences, shakeSeed: undefined }) : null);
+            return plan ? { at, plan } : undefined;
+        };
+        let kept = search(rung);
+        if (!kept) return undefined;
+        const largest = full < rung ? search(full) : undefined;
+        if (largest) kept = largest;
+        else
+            for (let at = rung - 1; at > full && at >= rung - WIDER_SIZES; at -= 1) {
+                const larger = search(at);
+                if (!larger) break;
+                kept = larger;
+            }
+        const step = fullLadder[kept.at];
+        const placements = closeGapsBehind(room, kept.plan.placements, {
+            ...preferences,
+            allowNarrowPassage: !keepsWidePassage(room, kept.plan.placements, preferences),
+        });
+        return {
+            status: "furnished",
+            step,
+            rung: kept.at,
+            variants: [
+                fullSetVariant(
+                    room,
+                    placements,
+                    kept.plan.exploredNodes,
+                    step.pieces[0].definitionId,
+                ),
+            ],
+            placements,
+            unplaced: [],
+        };
+    };
+
+    /** The whole set searched from any piece, with 700 mm passages first: they share one limit. */
+    const wholeSetPlans = (instances: FurnitureInstance[]): LayoutVariant[] => {
+        const plans = (wishes: LayoutPreferences) =>
+            solveRoomVariants(room, instances, wishes, 3).variants.filter(
+                (v) => !breaksSearchRules(v.placements, { armchairsInSofaGroup: true }),
+            );
+        if (!preferences.allowNarrowPassage) return plans(preferences);
+        const wide = plans({ ...preferences, allowNarrowPassage: false });
+        return wide.some((v) => hasWayIn(room, v.placements, preferences))
+            ? wide
+            : [...plans(preferences), ...wide];
+    };
+    /** Not among the plans the room has shown: the searches of the whole set do not know them. */
+    const isNew = ({ placements }: { placements: Placement[] }) =>
+        (options.excludedLayouts ?? []).every(
+            (shown) =>
+                areLayoutsNoticeablyDifferent(shown, placements) &&
+                areLayoutsStructurallyDifferent(room, shown, placements),
+        );
+
     for (let rung = firstRung; rung < endRung; rung += 1) {
         const step = ladder[rung];
         const instances = selectionInstances(step.pieces);
@@ -1189,11 +1495,13 @@ const furnishWithin = (
             room,
             instances,
             preferences,
-            3,
+            mainAt ? 3 : CANDIDATE_PLANS,
             options.excludedLayouts,
             mainAt,
+            step.pieces[0]?.definitionId,
         );
         let result = initialResult;
+        if (result.status !== "success") hopeless.add(rung);
         // Before omitting the dining area, try a search that can move the sofa
         // away from the main-piece solver's preferred positions.
         if (
@@ -1207,27 +1515,42 @@ const furnishWithin = (
         }
         let complete = result.variants;
         if (!variantSearch && result.status !== "success" && rung === 0 && instances.length > 1) {
-            complete =
+            complete = (
                 kind === "kitchen-living" &&
                 instances.some((item) => item.definitionId.startsWith("dining-"))
                     ? solveDiningCompositions(room, instances, preferences)
-                    : solveRoomVariants(room, instances, preferences, 3).variants.filter(
-                          (v) => !breaksSearchRules(v.placements, { armchairsInSofaGroup: true }),
-                      );
+                    : wholeSetPlans(instances)
+            ).filter(isNew);
         }
-        const variants = variantSearch
+        let variants = variantSearch
             ? result.status === "success"
                 ? result.variants
                 : []
-            : complete.filter((v) =>
-                  hasFurnishingAccess(room, v.placements, connectedPassageWidth(preferences)),
-              );
+            : complete.filter((v) => hasWayIn(room, v.placements, preferences));
         if (!variantSearch && complete.length && !variants.length) {
-            const rerouted = searchFullSet(room, instances, preferences);
-            if (rerouted)
-                variants.push(fullSetVariant(room, rerouted.placements, rerouted.exploredNodes));
+            const rerouted = searchFullSet(room, instances, preferences, [], "standard", {
+                wideFirst: true,
+            });
+            if (rerouted && isNew(rerouted))
+                variants.push(
+                    fullSetVariant(
+                        room,
+                        rerouted.placements,
+                        rerouted.exploredNodes,
+                        // «Уместить всё» would be untrue once something gave way.
+                        step.changes.length ? step.pieces[0].definitionId : undefined,
+                    ),
+                );
         }
         if (variants.length) {
+            // Plans that need no 600 mm passage come first, whatever else ranks them.
+            const wide = variants.map((variant) =>
+                keepsWidePassage(room, variant.placements, preferences),
+            );
+            variants = [
+                ...variants.filter((_, at) => wide[at]),
+                ...variants.filter((_, at) => !wide[at]),
+            ].slice(0, 3);
             return withAlternatives({
                 status: "furnished",
                 step,
@@ -1242,9 +1565,7 @@ const furnishWithin = (
             ? withoutArmchairs?.status === "success"
                 ? withoutArmchairs.variants
                 : []
-            : withoutArmchairs?.variants.filter((v) =>
-                  hasFurnishingAccess(room, v.placements, connectedPassageWidth(preferences)),
-              );
+            : withoutArmchairs?.variants.filter((v) => hasWayIn(room, v.placements, preferences));
         if (seated?.length) {
             const armchairs = instances.filter((instance) => instance.definitionId === "armchair");
             return withAlternatives({
@@ -1262,11 +1583,13 @@ const furnishWithin = (
                     ],
                 },
                 rung,
-                variants: seated,
+                variants: seated.slice(0, 3),
                 placements: seated[0].placements,
                 unplaced: [],
             });
         }
+        const kept = widerBeforeTableGoes(rung);
+        if (kept) return withAlternatives(kept);
     }
 
     // Nothing fits in full: show what the most modest rung can place, and name the rest.
@@ -1288,11 +1611,7 @@ const furnishWithin = (
         };
     }
     const fallback = solveWithPreferredPlacementFallback(room, instances, preferences);
-    const placements = hasFurnishingAccess(
-        room,
-        fallback.result.placements,
-        connectedPassageWidth(preferences),
-    )
+    const placements = hasWayIn(room, fallback.result.placements, preferences)
         ? fallback.result.placements
         : [];
     return {

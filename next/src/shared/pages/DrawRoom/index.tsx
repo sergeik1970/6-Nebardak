@@ -307,7 +307,6 @@ interface FurnishSession {
     variants: ApartmentVariant[];
     active: number;
     rooms: RoomOutcome[];
-    notes: string[];
     /** Per room, every plan shown so far: «Сгенерировать ещё» looks past them. */
     layouts: Map<string, RoomLayouts>;
     /** What the person chose to give up in «Не всё поместилось». */
@@ -345,6 +344,10 @@ const withFurnishPreferences = (
  */
 const shownRooms = (session: FurnishSession | null): RoomOutcome[] =>
     session ? session.variants[session.active]?.rooms ?? session.rooms : [];
+
+/** What of the brief found no room in the variant on show, e.g. some of the storage. */
+const shownNotes = (session: FurnishSession | null): string[] =>
+    session?.variants[session.active]?.notes ?? [];
 
 /**
  * What makes two plans the same plan for the furnishing variants: the brief
@@ -10829,7 +10832,6 @@ const DrawRoom: React.FC = () => {
                     variants: result.variants,
                     active: 0,
                     rooms: result.rooms,
-                    notes: result.notes,
                     layouts: result.layouts,
                     leaveOut: request.leaveOut ?? new Map(),
                     shakeSeed,
@@ -10839,7 +10841,6 @@ const DrawRoom: React.FC = () => {
                             ? `Обставлено комнат: ${furnished} из ${result.rooms.length}.`
                             : "",
                         ...skipped,
-                        ...result.notes,
                     ]
                         .filter(Boolean)
                         .join(" "),
@@ -12077,7 +12078,7 @@ const DrawRoom: React.FC = () => {
                 <ShortfallDialog
                     open={shortfallOpen && Boolean(furnishSession) && !apartmentRunning}
                     rooms={shownRooms(furnishSession)}
-                    notes={furnishSession?.notes ?? []}
+                    notes={shownNotes(furnishSession)}
                     onClose={() => {
                         setShortfallOpen(false);
                         // Back to the variant on show, not to wherever focus was before.
@@ -15185,7 +15186,9 @@ const DrawRoom: React.FC = () => {
                                 }
                                 running={apartmentRunning}
                                 progress={apartmentProgress}
-                                status={furnishSession?.message ?? ""}
+                                status={[furnishSession?.message, ...shownNotes(furnishSession)]
+                                    .filter(Boolean)
+                                    .join(" ")}
                                 briefSummary={describeApartmentBrief(
                                     furnishSession?.brief ?? scene.brief,
                                 )}

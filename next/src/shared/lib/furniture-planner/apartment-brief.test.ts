@@ -55,6 +55,20 @@ describe("apartment brief", () => {
         expect(pieces.get("kids")?.[0].size).toEqual({ width: 1400, depth: 2000 });
     });
 
+    it("gives an adult who sleeps alone a 1400 mm bed, a couple and guests the full one", () => {
+        const alone = { width: 1400, depth: 2000 };
+        const bedOf = (adults: number, signature: string) =>
+            allocateApartmentBrief(flat, { version: 1, adults }).pieces.get(signature)?.[0];
+
+        expect(bedOf(1, "big")).toEqual({ definitionId: "double-bed", count: 1, size: alone });
+        expect(bedOf(2, "big")).toEqual({ definitionId: "double-bed", count: 1 });
+        // Three adults: the couple first, then the one who sleeps alone.
+        expect(bedOf(3, "big")).toEqual({ definitionId: "double-bed", count: 1 });
+        expect(bedOf(3, "small")).toEqual({ definitionId: "double-bed", count: 1, size: alone });
+        // Nobody lives in the second bedroom: guests may be two.
+        expect(bedOf(1, "small")).toEqual({ definitionId: "double-bed", count: 1 });
+    });
+
     it("names the people who found no bed", () => {
         const { notes } = allocateApartmentBrief(flat, { version: 1, adults: 2, children: 4 });
 
@@ -347,12 +361,13 @@ describe("apartment brief", () => {
             expect(hallwayStorage).toEqual({
                 signature: "hall",
                 lengthMm: 3400,
+                twoTiersMm: 2200,
                 overflowTo: "big",
             });
         });
 
         it("shares clothes by who sleeps where, and sends coats to a bedroom without a hallway", () => {
-            const { pieces, notes } = allocateApartmentBrief(flat, {
+            const { pieces, coatsIn } = allocateApartmentBrief(flat, {
                 version: 1,
                 adults: 2,
                 children: 2,
@@ -369,9 +384,7 @@ describe("apartment brief", () => {
             // that 1 m holds 0.6 m² of the two bulky things' 1 m², the rest needs 0.7 m of floor.
             expect(length("big")).toBe(1000 + 1000 + 700);
             expect(length("kids")).toBe(1000);
-            expect(notes).toContain(
-                "В квартире нет прихожей: верхняя одежда и обувь — в шкафу спальни.",
-            );
+            expect(coatsIn).toBe("big");
         });
 
         it("puts bookcases where the books need them", () => {

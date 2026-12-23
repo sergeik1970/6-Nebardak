@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+    allocateApartmentBrief,
+    deriveDrawWallGraphRoom,
     furnishRoom,
     getDrawRoomRegions,
     type FurnishableRoomKind,
     type FurnishOptions,
+    type FurnishResult,
+    type LayoutVariant,
     type Room,
     type RoomKind,
+    type SelectedPiece,
 } from "@/shared/lib/furniture-planner";
 import {
     furnishApartment,
@@ -25,6 +30,7 @@ import {
     type DrawFurniture,
     type FurnitureRoom,
 } from "./furniture";
+import { createSampleRoomScene } from "./paywall";
 
 // Two rooms side by side, 3,0 and 2,9 by 4,5 m, a door in the partition and a window each.
 const building: Room = {
@@ -69,10 +75,62 @@ const furnish = async (room: Room, kind: FurnishableRoomKind, options: FurnishOp
     furnishRoom(room, kind, {}, options);
 const fits = () => true;
 
+/** The free sample room, 4,2 × 3,6 m, named by the person. */
+const sampleApartment = (kind: RoomKind): ApartmentRoom[] => {
+    const scene = createSampleRoomScene();
+    const drawn = deriveDrawWallGraphRoom(scene.segments, scene.wallThickness)!.room;
+    const sample = {
+        ...drawn,
+        partitions: [],
+        doors: scene.doors,
+        windows: scene.windows,
+        radiators: scene.radiators ?? [],
+    } as Room;
+    return getDrawRoomRegions(sample).map((region) => ({
+        signature: region.signature,
+        name: "Комната",
+        kind,
+        areaSquareMillimeters: region.areaSquareMillimeters,
+        region,
+        building: sample,
+        origin: { x: 0, y: 0 },
+        furnitureRoom: { name: "Комната", rects: region.clearRects },
+    }));
+};
+
 const piece = (id: string, definitionId: string, x: number, y: number, locked = false) =>
     ({ id, definitionId, x, y, width: 400, depth: 350, rotation: 0, locked }) as DrawFurniture;
 
 describe("furnish the whole apartment", () => {
+    it("keeps one adult's desk and dressing table in the sample room", async () => {
+        const result = await furnishApartment({
+            rooms: sampleApartment("bedroom"),
+            furniture: [],
+            keepFurnishedRooms: false,
+            brief: {
+                version: 1,
+                adults: 1,
+                tv: "none",
+                desks: 1,
+                dressingTable: true,
+                storage: {},
+            },
+            allowNarrowPassage: true,
+            furnish,
+            fits,
+        });
+
+        const plan = result.variants[0].furniture;
+        const width = (id: string) =>
+            plan.filter((item) => item.definitionId.startsWith(id)).map((item) => item.width);
+        expect(width("double-bed")).toEqual([1400]);
+        expect(width("desk")).toHaveLength(1);
+        expect(width("dressing-table")).toHaveLength(1);
+        // Both wardrobes give way for the tables, and no further than 900 mm.
+        expect(width("wardrobe-")).toEqual([900, 900]);
+        for (const variant of result.variants) expect(variant.label).toMatch(/^Кровать /);
+    }, 30_000);
+
     it("furnishes every room in one result", async () => {
         const rooms = apartment(["bedroom", "office"]);
 
@@ -231,24 +289,45 @@ describe("furnish the whole apartment", () => {
     });
 
     it("moves what the hallway cannot hold to the main bedroom's wardrobe", async () => {
-        const result = await furnishApartment({
-            rooms: apartment(["hallway", "bedroom"]),
-            furniture: [],
-            keepFurnishedRooms: false,
-            brief: {
-                version: 1,
-                storage: { longHangers: "40+", shoePairs: "30+", bulkyItems: "6+" },
-            },
-            furnish,
-            fits,
-        });
+        /** The wardrobe length asked of the bedroom. */
+        const asked = async (kinds: RoomKind[]) => {
+            const result = await furnishApartment({
+                rooms: apartment(kinds),
+                furniture: [],
+                keepFurnishedRooms: false,
+                brief: {
+                    version: 1,
+                    storage: { longHangers: "40+", shoePairs: "30+", bulkyItems: "6+" },
+                },
+                furnish,
+                fits,
+            });
+            const own = result.rooms[1].requested
+                .filter((item) => item.definitionId.startsWith("wardrobe-"))
+                .reduce((sum, item) => sum + (item.size?.width ?? 0) * item.count, 0);
+            return { result, own };
+        };
+        const { result, own } = await asked(["hallway", "bedroom"]);
 
         expect(result.rooms[0].status).not.toBe("skipped");
         expect(result.notes.some((note) => note.startsWith("В прихожей поместилось"))).toBe(true);
-        const bedroomWardrobes = result.furniture.filter(
-            (item) => item.definitionId.startsWith("wardrobe-") && item.x > 3000,
+        const { pieces } = allocateApartmentBrief(
+            regions.map((region, index) => ({
+                signature: region.signature,
+                kind: (["hallway", "bedroom"] as const)[index],
+                areaM2: region.areaSquareMillimeters / 1_000_000,
+            })),
+            {
+                version: 1,
+                storage: { longHangers: "40+", shoePairs: "30+", bulkyItems: "6+" },
+            },
         );
-        expect(bedroomWardrobes.length).toBeGreaterThan(0);
+        const clothes = pieces
+            .get(regions[1].signature)!
+            .filter((item) => item.definitionId.startsWith("wardrobe-"))
+            .reduce((sum, item) => sum + (item.size?.width ?? 0) * item.count, 0);
+        // More than the bedroom's own clothes take: the hallway's coats came too.
+        expect(own).toBeGreaterThan(clothes);
     });
 });
 
@@ -570,6 +649,80 @@ describe("«Не всё поместилось»", () => {
         ]);
     });
 
+    it("says once that a wardrobe shrank, whatever sizes were tried on the way", () => {
+        const shrink = (from: string, to: string) => ({
+            kind: "smaller" as const,
+            definitionId: "wardrobe-large",
+            from: `Шкаф ${from} мм`,
+            to: `Шкаф ${to} мм`,
+            reason: "для большего шкафа не хватает места",
+        });
+        const room = outcome({
+            changes: [
+                shrink("2200 × 600", "2000 × 600"),
+                {
+                    kind: "left-out",
+                    definitionId: "dressing-table",
+                    count: 1,
+                    reason: "туалетному столику не хватает места",
+                },
+                shrink("2000 × 600", "1500 × 600"),
+                shrink("1500 × 600", "900 × 600"),
+            ],
+        });
+
+        expect(shortfallLines(room)).toEqual([
+            "Шкаф 900 × 600 мм вместо «Шкаф 2200 × 600 мм»: для большего шкафа не хватает места.",
+            "Без предмета «Туалетный столик»: туалетному столику не хватает места.",
+        ]);
+    });
+
+    it("names the single bed alone when the double one went after its smaller sizes", () => {
+        const room = outcome({
+            changes: [
+                {
+                    kind: "smaller",
+                    definitionId: "double-bed",
+                    from: "Кровать 2-местная 1800 × 2000 мм",
+                    to: "Кровать 2-местная 1400 × 2000 мм",
+                    reason: "кровать 1800 мм не помещается с проходами",
+                },
+                {
+                    kind: "smaller",
+                    definitionId: "double-bed",
+                    from: "Кровать 2-местная",
+                    to: "Кровать 1-местная",
+                    reason: "двуспальная кровать не помещается даже шириной 1400 мм",
+                },
+            ],
+        });
+
+        expect(shortfallLines(room)).toEqual([
+            "Кровать 1-местная вместо «Кровать 2-местная 1800 × 2000 мм»: кровать 1800 мм не помещается с проходами; двуспальная кровать не помещается даже шириной 1400 мм.",
+        ]);
+    });
+
+    it("keeps every reason a piece shrank for", () => {
+        const step = (from: string, to: string, reason: string) => ({
+            kind: "smaller" as const,
+            definitionId: "wardrobe-large",
+            from: `Шкаф ${from} мм`,
+            to: `Шкаф ${to} мм`,
+            reason,
+        });
+        const room = outcome({
+            changes: [
+                step("2400 × 600", "2000 × 600", "верхняя одежда в два яруса"),
+                step("2000 × 600", "1500 × 600", "шкаф короче: стены не хватает"),
+                step("1500 × 600", "1000 × 600", "шкаф короче: стены не хватает"),
+            ],
+        });
+
+        expect(shortfallLines(room)).toEqual([
+            "Шкаф 1000 × 600 мм вместо «Шкаф 2400 × 600 мм»: верхняя одежда в два яруса; шкаф короче: стены не хватает.",
+        ]);
+    });
+
     it("keeps the smaller line while one piece of the kind is still on the plan", () => {
         const room = outcome({
             changes: [
@@ -737,26 +890,258 @@ describe("variants that give up more than the first one", () => {
         expect(result.rooms).toEqual(result.variants[0].rooms);
     });
 
-    it("keep the wardrobe the hallway's overflow note counts on", async () => {
-        const rooms = apartment(["hallway", "bedroom"]);
+    /** The solver's answer, given: plans of one room, the first its own and the rest from later rungs. */
+    const planned = (
+        requested: SelectedPiece[],
+        plans: { label: string; wardrobes: number[] }[],
+    ) => {
+        const variants = plans.map(({ label, wardrobes }, at) => ({
+            status: "success" as const,
+            exploredNodes: 0,
+            score: 0,
+            notes: [],
+            variantId: `plan-${at}`,
+            profile: { id: "zoned", label, description: "", highlights: [] },
+            placements: wardrobes.map((width, index) => ({
+                instanceId: `wardrobe-${index}`,
+                definitionId: "wardrobe-large",
+                x: 0,
+                y: index * 1000,
+                rotation: 0 as const,
+                width,
+                depth: 600,
+            })),
+        })) as unknown as LayoutVariant[];
+        const step = { pieces: requested, changes: [] };
+        return {
+            status: "furnished",
+            step,
+            rung: 0,
+            variants: variants.slice(0, 1),
+            placements: variants[0].placements,
+            unplaced: [],
+            alternatives: variants.slice(1).map((variant, at) => ({ step, rung: at + 1, variant })),
+        } satisfies FurnishResult;
+    };
+
+    it("say in each variant how much of the hallway's storage the bedroom took", async () => {
+        // 5,3 m for coats and shoes, 2,9 with coats in two tiers, 1 m for the bedroom's own clothes.
         const result = await furnishApartment({
-            rooms,
+            rooms: apartment(["hallway", "bedroom"]),
+            furniture: [],
+            keepFurnishedRooms: false,
+            brief: { version: 1, storage: { longHangers: "20-40", shoePairs: "up-to-10" } },
+            furnish: async (_, kind, options) =>
+                planned(
+                    options.pieces!,
+                    kind === "hallway"
+                        ? [{ label: "Шкаф", wardrobes: [1200] }]
+                        : [
+                              { label: "Кровать у левой стены", wardrobes: [900, 900] },
+                              { label: "Кровать у правой стены", wardrobes: [1500, 1500] },
+                              { label: "Кровать у верхней стены", wardrobes: [2600, 2600] },
+                          ],
+                ),
+            fits,
+        });
+        const storage = result.variants.map((variant) =>
+            variant.notes.filter((note) => note.startsWith("В прихожей")),
+        );
+
+        expect(storage).toEqual([
+            [
+                "В прихожей поместилось 1,2 м шкафа из 2,9 м (верхняя одежда в два яруса), в шкафу спальни — ещё 0,8 м: для 0,9 м места не нашлось.",
+            ],
+            [
+                "В прихожей поместилось 1,2 м шкафа из 2,9 м (верхняя одежда в два яруса): остальное — в шкафу спальни.",
+            ],
+            ["В прихожей поместилось 1,2 м шкафа из 5,3 м: остальное — в шкафу спальни."],
+        ]);
+        expect(result.notes).toEqual(result.variants[0].notes);
+    });
+
+    it("miss no place for coats that hang in two tiers in the hallway", async () => {
+        // 3,4 m for coats and shoes, 2,2 with the coats in two tiers.
+        const result = await furnishApartment({
+            rooms: apartment(["hallway", "bedroom"]),
             furniture: [],
             keepFurnishedRooms: false,
             brief: {
                 version: 1,
-                storage: { longHangers: "20-40", shoePairs: "20-30", bulkyItems: "3-5" },
+                storage: { longHangers: "10-20", shoePairs: "10-20", bulkyItems: "0-2" },
             },
-            furnish,
-            fits: plannerFits,
-            idPrefix: "test",
+            furnish: async (_, kind, options) =>
+                planned(options.pieces!, [
+                    { label: "Шкаф", wardrobes: kind === "hallway" ? [1100, 1100] : [900] },
+                ]),
+            fits,
         });
 
-        expect(result.notes.some((note) => note.startsWith("В прихожей поместилось"))).toBe(true);
-        expect(result.variants.length).toBeGreaterThan(1);
-        const first = wardrobeIn(result.variants[0].furniture, rooms[1]);
-        for (const variant of result.variants)
-            expect(wardrobeIn(variant.furniture, rooms[1])).toBe(first);
+        expect(result.notes.filter((note) => note.startsWith("В прихожей"))).toEqual([
+            "В прихожей поместилось 2,2 м шкафа из 3,4 м: верхняя одежда — в два яруса.",
+        ]);
+    });
+
+    it("say where coats went without a hallway only when the bedroom has a wardrobe", async () => {
+        const result = await furnishApartment({
+            rooms: apartment(["bedroom", "bathroom"]),
+            furniture: [],
+            keepFurnishedRooms: false,
+            brief: { version: 1, storage: { longHangers: "10-20" } },
+            furnish: async (_, __, options) => {
+                const answer = planned(options.pieces!, [
+                    { label: "Кровать у левой стены", wardrobes: [1500] },
+                    { label: "Кровать у правой стены", wardrobes: [900] },
+                ]);
+                const bare = answer.alternatives[0].variant;
+                bare.placements = bare.placements.map((item) => ({
+                    ...item,
+                    definitionId: "bookcase",
+                }));
+                return answer;
+            },
+            fits,
+        });
+
+        expect(result.variants.map((variant) => variant.notes)).toEqual([
+            ["В квартире нет прихожей: верхняя одежда и обувь — в шкафу спальни."],
+            ["В квартире нет прихожей: для верхней одежды и обуви места не нашлось."],
+        ]);
+    });
+
+    /** A wardrobe made smaller, as a later rung records it. */
+    const smallerWardrobe = {
+        kind: "smaller" as const,
+        definitionId: "wardrobe-large",
+        from: "Шкаф большой",
+        to: "Шкаф средний",
+        reason: "для большего шкафа не хватает места",
+    };
+    /** The same answer with the later plans' sets saying their wardrobe is smaller. */
+    const withSmallerLater = (answer: ReturnType<typeof planned>) => ({
+        ...answer,
+        alternatives: answer.alternatives.map((item) => ({
+            ...item,
+            step: { ...item.step, changes: [smallerWardrobe] },
+        })),
+    });
+
+    it("say «меньше: шкаф» only of a wardrobe that is shorter", async () => {
+        const result = await furnishApartment({
+            rooms: apartment(["bedroom", "bathroom"]),
+            furniture: [],
+            keepFurnishedRooms: false,
+            furnish: async (_, __, options) =>
+                withSmallerLater(
+                    planned(options.pieces!, [
+                        { label: "Кровать у левой стены", wardrobes: [1350, 1350] },
+                        { label: "Кровать у правой стены", wardrobes: [1500, 1500] },
+                        { label: "Кровать у верхней стены", wardrobes: [900, 900] },
+                    ]),
+                ),
+            fits,
+        });
+
+        expect(result.variants.map((variant) => variant.label)).toEqual([
+            "Кровать у левой стены",
+            "Кровать у правой стены",
+            "Кровать у верхней стены (меньше: шкаф)",
+        ]);
+    });
+
+    it("keep the hallway's wardrobes that the bedroom's were counted from", async () => {
+        const result = await furnishApartment({
+            rooms: apartment(["hallway", "bedroom"]),
+            furniture: [],
+            keepFurnishedRooms: false,
+            brief: { version: 1, storage: { longHangers: "20-40", shoePairs: "up-to-10" } },
+            furnish: async (_, kind, options) =>
+                kind === "hallway"
+                    ? withSmallerLater(
+                          planned(options.pieces!, [
+                              { label: "Шкаф у левой стены", wardrobes: [2400] },
+                              { label: "Шкаф у правой стены", wardrobes: [900] },
+                          ]),
+                      )
+                    : planned(options.pieces!, [
+                          { label: "Кровать у левой стены", wardrobes: [900] },
+                      ]),
+            fits,
+        });
+
+        expect(result.variants).toHaveLength(1);
+        expect(wardrobeIn(result.furniture, apartment(["hallway", "bedroom"])[0])).toBe(2400);
+    });
+
+    it("never name a rest of 0 m that found no place", async () => {
+        // 1,7 m asked for; 0,85 and 0,75 m both round up, and 0,1 m is really missing.
+        const result = await furnishApartment({
+            rooms: apartment(["hallway", "bedroom"]),
+            furniture: [],
+            keepFurnishedRooms: false,
+            brief: {
+                version: 1,
+                storage: {
+                    longHangers: "none",
+                    shoePairs: "up-to-10",
+                    bulkyItems: "0-2",
+                    shortHangers: 0,
+                    shelfBlocks: 1,
+                },
+            },
+            furnish: async (_, kind, options) =>
+                planned(options.pieces!, [
+                    { label: "Шкаф", wardrobes: [kind === "hallway" ? 850 : 1350] },
+                ]),
+            fits,
+        });
+
+        expect(result.notes.filter((note) => note.startsWith("В прихожей"))).toEqual([
+            "В прихожей поместилось 0,9 м шкафа из 1,7 м: остальное — в шкафу спальни.",
+        ]);
+    });
+
+    it("have names of their own even when plans of different rungs read alike", async () => {
+        const result = await furnishApartment({
+            rooms: apartment(["bedroom", "bathroom"]),
+            furniture: [],
+            keepFurnishedRooms: false,
+            furnish: async (_, __, options) =>
+                planned(options.pieces!, [
+                    { label: "Кровать у левой стены", wardrobes: [1500] },
+                    // The number of a plan within one search is not its number here.
+                    { label: "Кровать в центре комнаты, вариант 3", wardrobes: [1500] },
+                    { label: "Кровать в центре комнаты", wardrobes: [1500] },
+                ]),
+            fits,
+        });
+
+        expect(result.variants.map((variant) => variant.label)).toEqual([
+            "Кровать у левой стены",
+            "Кровать в центре комнаты",
+            "Кровать в центре комнаты, вариант 3",
+        ]);
+    });
+
+    it("say the wardrobe's width when it is all that tells two names apart", async () => {
+        const result = await furnishApartment({
+            rooms: apartment(["bedroom", "bathroom"]),
+            furniture: [],
+            keepFurnishedRooms: false,
+            furnish: async (_, __, options) =>
+                planned(options.pieces!, [
+                    { label: "Кровать у левой стены", wardrobes: [1500, 1500] },
+                    { label: "Кровать у левой стены", wardrobes: [900, 900] },
+                    { label: "Кровать у правой стены", wardrobes: [900, 900] },
+                ]),
+            fits,
+        });
+
+        expect(result.variants.map((variant) => variant.label)).toEqual([
+            "Кровать у левой стены (шкаф 1500 мм)",
+            "Кровать у левой стены (шкаф 900 мм)",
+            "Кровать у правой стены",
+        ]);
     });
 
     it("say so when a room's wardrobe is shorter than in the first variant", async () => {

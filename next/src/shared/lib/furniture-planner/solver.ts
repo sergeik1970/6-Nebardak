@@ -119,6 +119,8 @@ const SUPPORTED_RELATIONS = new Set(["front-gap", "adjacent", "aligned-side"]);
 export interface SolverSearchOptions {
     /** Allows callers and tests to impose a stricter budget than the production default. */
     maxSearchNodes?: number;
+    /** Once a plan is found, look only this many nodes further: 0 answers whether there is one. */
+    maxNodesAfterSolution?: number;
     /** Bounds combinatorial removal proposals independently from layout nodes. */
     maxRemovalCombinationChecks?: number;
     /** Total layout nodes available across all candidate removal sets. */
@@ -2252,12 +2254,23 @@ const solveRoomInternal = (
     ) {
         return strict;
     }
-    const narrow = solveRoomOnce(room, instances, options);
+    const narrow = solveNarrowRoom(room, instances, options);
     const exploredNodes = strict.exploredNodes + narrow.exploredNodes;
-    if (narrow.status !== "success") return { ...strict, exploredNodes };
+    return narrow.status === "success"
+        ? { ...narrow, exploredNodes }
+        : { ...strict, exploredNodes };
+};
+
+/** The second search alone, with a 600 mm passage from the door: its plan says so. */
+const solveNarrowRoom = (
+    room: Room,
+    instances: FurnitureInstance[],
+    options: InternalSolveOptions,
+): LayoutResult => {
+    const narrow = solveRoomOnce(room, instances, options);
+    if (narrow.status !== "success") return narrow;
     return {
         ...narrow,
-        exploredNodes,
         notes: [
             `Места мало: проход от двери сужен до ${NARROW_PASSAGE_MM} мм вместо ${MIN_CONNECTED_PASSAGE_WIDTH} мм.`,
             ...narrow.notes,
@@ -2655,6 +2668,7 @@ export const solveRoom = (
         preferences,
         profileId: "fit-all",
         maxSearchNodes: searchOptions.maxSearchNodes ?? MAX_SEARCH_NODES,
+        maxNodesAfterSolution: searchOptions.maxNodesAfterSolution,
         maxRelationCandidates: searchOptions.maxRelationCandidates,
     });
 
@@ -2731,15 +2745,21 @@ export const fullSetVariant = (
     room: Room,
     placements: Placement[],
     exploredNodes: number,
-): LayoutVariant => ({
-    status: "success",
-    placements,
-    exploredNodes,
-    score: scoreLayoutForProfile(room, placements, "fit-all"),
-    notes: [],
-    profile: profileForLayout("fit-all", room, placements, 1),
-    variantId: "fit-all-1",
-});
+    /** Name the plan by where this piece stands, like the plans beside it. */
+    mainDefinitionId?: string,
+): LayoutVariant => {
+    const profile = profileForLayout("fit-all", room, placements, 1);
+    const main = placements.find((placement) => placement.definitionId === mainDefinitionId);
+    return {
+        status: "success",
+        placements,
+        exploredNodes,
+        score: scoreLayoutForProfile(room, placements, "fit-all"),
+        notes: [],
+        profile: main ? { ...profile, label: mainPieceLabel(room, main) } : profile,
+        variantId: "fit-all-1",
+    };
+};
 
 /**
  * Turns the profile objective into short, verifiable user-facing evidence.
@@ -3079,18 +3099,50 @@ const MAX_MAIN_PIECE_POSITIONS = 16;
 const MAIN_PIECE_SEARCH_NODES = 16_000;
 const MAIN_PIECE_NODES_AFTER_SOLUTION = 300;
 
+/** The positions found in a room for each question asked: a room's sets differ mostly in wardrobes. */
+const mainPiecePositionsCache = new WeakMap<Room, Map<string, Placement[]>>();
+
+/** All that the main piece's positions depend on besides the room: the pieces of its block and the TV. */
+const mainPiecePositionsKey = (
+    mainPiece: FurnitureInstance,
+    instances: FurnitureInstance[],
+    preferences: LayoutPreferences,
+    profileId: LayoutVariantProfileId,
+): string => {
+    const block = getFunctionalBlocks(instances, preferences).find(
+        (plan) => plan.anchorInstanceId === mainPiece.instanceId,
+    );
+    const beside = instances.filter(
+        (instance) =>
+            block?.memberInstanceIds.includes(instance.instanceId) ||
+            getFurniture(instance.definitionId).category === "media",
+    );
+    return JSON.stringify([
+        profileId,
+        preferences,
+        resolveTvTargetCategory(instances, preferences),
+        mainPiece,
+        beside,
+    ]);
+};
+
 /**
  * The main piece's structurally different positions: one per wall, corner or
  * room region, each in its own rotation, in the order the profile prefers them.
  */
 const mainPiecePositions = (
     room: Room,
+    mainPiece: FurnitureInstance | undefined,
     instances: FurnitureInstance[],
     preferences: LayoutPreferences,
     profileId: LayoutVariantProfileId,
 ): Placement[] => {
-    const mainPiece = orderInstances(instances, preferences, profileId)[0];
     if (!mainPiece || validateRoomGeometry(room)) return [];
+    const cache = mainPiecePositionsCache.get(room) ?? new Map<string, Placement[]>();
+    mainPiecePositionsCache.set(room, cache);
+    const key = mainPiecePositionsKey(mainPiece, instances, preferences, profileId);
+    const known = cache.get(key);
+    if (known) return known;
     const { candidates } = generateCandidates(
         mainPiece,
         room,
@@ -3111,11 +3163,14 @@ const mainPiecePositions = (
     }
     const found = Array.from(positions.values());
     // «Встряхнуть»: the main piece's positions in an order of the seed's own.
-    return preferences.shakeSeed === undefined
-        ? found
-        : seededShuffle(found, preferences.shakeSeed, (position) =>
-              getLayoutStructureSignature(room, [position]),
-          );
+    const ordered =
+        preferences.shakeSeed === undefined
+            ? found
+            : seededShuffle(found, preferences.shakeSeed, (position) =>
+                  getLayoutStructureSignature(room, [position]),
+              );
+    cache.set(key, ordered);
+    return ordered;
 };
 
 /** A bed's head or a sofa's back against a wall reads as a plan, not as a leftover spot. */
@@ -3183,6 +3238,7 @@ const searchFromMainPiece = (
     armchairsInSofaGroup = false,
     excluded: readonly Placement[][] = [],
     mainAt?: Placement,
+    mainId?: string,
 ): LayoutVariantsResult => {
     const profileId = getVariantProfileIds(room, instances)[1];
     // A main piece the person pinned is the one position: the rest is laid out around it.
@@ -3193,11 +3249,14 @@ const searchFromMainPiece = (
                 instance.definitionId === mainAt.definitionId && instance.priority === "required",
         ) ??
             instances.find((instance) => instance.definitionId === mainAt.definitionId));
-    const positions = mainAt
-        ? pinnedMain
-            ? [{ ...mainAt, instanceId: pinnedMain.instanceId }]
-            : []
-        : mainPiecePositions(room, instances, preferences, profileId);
+    const first = orderInstances(instances, preferences, profileId)[0];
+    // With nothing beside the bed a wardrobe is packed first; the room is still the bed's.
+    const main =
+        first && mainId && first.definitionId !== mainId
+            ? instances.find((instance) => instance.definitionId === mainId)
+            : undefined;
+    const positionsOf = (piece: FurnitureInstance | undefined) =>
+        mainPiecePositions(room, piece, instances, preferences, profileId);
     // Plans already shown: every position looks past them, so «more» brings a
     // new arrangement, not the same plan nudged by a grid step.
     const excludedSignatures = new Set(
@@ -3210,37 +3269,78 @@ const searchFromMainPiece = (
                 areLayoutsStructurallyDifferent(room, layout, placements),
         );
     let exploredNodes = 0;
-    const found: { result: LayoutSuccess; position: Placement }[] = [];
+    const found: { result: LayoutSuccess; position: Placement; narrow: boolean }[] = [];
     let firstFailure: LayoutFailure | null = null;
 
-    for (let index = 0; index < positions.length; index += 1) {
-        const position = positions[index];
-        // A position that needs less leaves more for those after it.
-        const share = Math.floor(
-            (MAIN_PIECE_SEARCH_NODES - exploredNodes) / (positions.length - index),
-        );
-        const result = solveRoomInternal(room, instances, {
-            preferences,
-            profileId,
-            dependentsFirst: true,
-            maxSearchNodes: share,
-            maxNodesAfterSolution: MAIN_PIECE_NODES_AFTER_SOLUTION,
-            seedPlacements: [position],
-            armchairsInSofaGroup,
-            ...(excluded.length
-                ? { excludedLayouts: excluded, excludedStructureSignatures: excludedSignatures }
-                : {}),
+    /** Tries every position, and returns those that gave no plan. */
+    const searchPassage = (
+        positions: Placement[],
+        solve: typeof solveRoomInternal,
+        passages: LayoutPreferences = preferences,
+    ) => {
+        const failed: Placement[] = [];
+        let spent = 0;
+        for (let index = 0; index < positions.length; index += 1) {
+            const position = positions[index];
+            // A position that needs less leaves more for those after it.
+            const share = Math.floor(
+                (MAIN_PIECE_SEARCH_NODES - spent) / (positions.length - index),
+            );
+            const result = solve(room, instances, {
+                preferences: passages,
+                profileId,
+                dependentsFirst: true,
+                maxSearchNodes: share,
+                maxNodesAfterSolution: MAIN_PIECE_NODES_AFTER_SOLUTION,
+                seedPlacements: [position],
+                armchairsInSofaGroup,
+                ...(excluded.length
+                    ? { excludedLayouts: excluded, excludedStructureSignatures: excludedSignatures }
+                    : {}),
+            });
+            spent += result.exploredNodes;
+            if (result.status !== "success") {
+                firstFailure ??= result;
+                failed.push(position);
+            } else if (isNew(result.placements))
+                found.push({
+                    result,
+                    // Wherever the search began, a plan is told by where the main piece stands.
+                    position:
+                        result.placements.find(
+                            (item) => item.definitionId === main?.definitionId,
+                        ) ?? position,
+                    narrow: solve === solveNarrowRoom,
+                });
+        }
+        exploredNodes += spent;
+        return failed;
+    };
+    const searchFrom = (positions: Placement[]) => {
+        if (!mainId || !preferences.allowNarrowPassage) {
+            searchPassage(positions, solveRoomInternal);
+            return;
+        }
+        // 700 mm from every position first, with nodes of its own: allowing 600 mm
+        // must not cost the plan that needs no narrow passage.
+        const failed = searchPassage(positions, solveRoomOnce, {
+            ...preferences,
+            allowNarrowPassage: false,
         });
-        exploredNodes += result.exploredNodes;
-        if (result.status === "success") {
-            if (isNew(result.placements)) found.push({ result, position });
-        } else firstFailure ??= result;
+        if (found.length < Math.min(limit, 3)) searchPassage(failed, solveNarrowRoom);
+    };
+    if (mainAt) searchFrom(pinnedMain ? [{ ...mainAt, instanceId: pinnedMain.instanceId }] : []);
+    else {
+        if (main) searchFrom(positionsOf(main));
+        if (!found.length) searchFrom(positionsOf(first));
     }
 
     const variants: LayoutVariant[] = [];
     [...found]
         .sort(
             (first, second) =>
+                // A plan that needs a 600 mm passage never comes before one with 700 mm.
+                Number(first.narrow) - Number(second.narrow) ||
                 Number(hasBackAtWall(room, second.position)) -
                     Number(hasBackAtWall(room, first.position)) ||
                 shakeRank(preferences, room, first.position) -
@@ -3287,6 +3387,11 @@ export const solveFromMainPieceWithArmchairs = (
     excluded: readonly Placement[][] = [],
     /** Where the person pinned the main piece: every plan is built around it there. */
     mainAt?: Placement,
+    /**
+     * The piece the room is for: tried first and named in every plan. Without
+     * it the search starts from the piece packed first.
+     */
+    mainId?: string,
 ): { result: LayoutVariantsResult; withoutArmchairs?: LayoutVariantsResult } => {
     const armchairs = instances.filter((instance) => instance.definitionId === "armchair");
     const sofaGroup =
@@ -3302,6 +3407,7 @@ export const solveFromMainPieceWithArmchairs = (
                 false,
                 excluded,
                 mainAt,
+                mainId,
             ),
         };
     const core = instances.filter((instance) => instance.definitionId !== "armchair");
@@ -3314,16 +3420,36 @@ export const solveFromMainPieceWithArmchairs = (
         false,
         excluded.map((layout) => layout.filter((item) => item.definitionId !== "armchair")),
         mainAt,
+        mainId,
     );
     if (withoutArmchairs.status === "success") {
-        const variants = withoutArmchairs.variants.flatMap((variant) => {
-            const placements = addArmchairs(room, variant.placements, armchairs, preferences);
-            return placements ? [{ ...variant, placements }] : [];
-        });
+        const seated = (narrow: boolean) =>
+            withoutArmchairs.variants.map((variant) => {
+                const placements = addArmchairs(room, variant.placements, armchairs, {
+                    ...preferences,
+                    allowNarrowPassage: narrow,
+                });
+                return placements && { ...variant, placements };
+            });
+        // Armchairs that leave a 700 mm passage come first here too.
+        const wide = seated(false);
+        const narrow = preferences.allowNarrowPassage ? seated(true) : [];
+        const variants = [...wide, ...narrow.filter((_, at) => !wide[at])].flatMap(
+            (variant) => variant ?? [],
+        );
         if (variants.length) return { result: { ...withoutArmchairs, variants } };
     }
     return {
-        result: searchFromMainPiece(room, instances, preferences, limit, true, excluded, mainAt),
+        result: searchFromMainPiece(
+            room,
+            instances,
+            preferences,
+            limit,
+            true,
+            excluded,
+            mainAt,
+            mainId,
+        ),
         withoutArmchairs,
     };
 };

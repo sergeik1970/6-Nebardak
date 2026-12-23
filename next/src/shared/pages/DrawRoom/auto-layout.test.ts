@@ -26,6 +26,8 @@ import {
     solverFixedFurniture,
 } from "./auto-layout";
 import type { DrawFurniture } from "./furniture";
+import { createRectTemplateRoom } from "./room-template";
+import { ROOM_LAB_GENERATED_CASES } from "@/shared/lib/furniture-planner/room-lab";
 
 const BEDROOM = { "double-bed": 1, "bedside-table": 2, "wardrobe-medium": 1 };
 
@@ -215,6 +217,56 @@ describe("auto layout in one room of the drawing", () => {
         expect(Object.keys(set)[0]).toBe("double-bed");
         expect(buildRoomInstances(set)[0].priority).toBe("required");
         expect(roomFurnitureSet([])).toEqual({});
+    });
+
+    it("builds one room's plan around the bed or sofa, whichever piece is the largest", () => {
+        // The set marks its largest piece required: here the corner desk, not the bed.
+        const room = ROOM_LAB_GENERATED_CASES.find(
+            ({ id }) => id === "GEN-children-3000x4000-facing",
+        )!.room;
+        const result = solveRoomVariants(
+            room,
+            buildRoomInstances({ "desk-corner-1600": 1, "single-bed": 1, "wardrobe-small": 1 }),
+            {},
+            3,
+        );
+
+        expect(result.variants).toHaveLength(3);
+        for (const variant of result.variants)
+            expect(variant.profile.label).toMatch(/^Кровать 1-местная /);
+        // The bed stands with its head, not its foot, to the wall.
+        const bed = result.variants[0].placements.find(
+            (item) => item.definitionId === "single-bed",
+        )!;
+        const { width, depth } = getRotatedGeometry(getFurniture("single-bed"), bed.rotation, bed);
+        const gap = {
+            0: bed.y,
+            90: room.width - bed.x - width,
+            180: room.depth - bed.y - depth,
+            270: bed.x,
+        }[bed.rotation as 0 | 90 | 180 | 270];
+        expect(gap).toBe(0);
+    });
+
+    it("places the desk beside a bed, a wardrobe and a dressing table in 3,4 × 4,4 m", () => {
+        const building = createRectTemplateRoom(3400, 4400, 100, 10);
+        const [region] = getDrawRoomRegions(building);
+        const cut = buildRegionSolverRoom(building, region);
+        if (cut.status !== "ready") throw new Error(cut.message);
+        const result = solveRoomVariants(
+            cut.room,
+            buildRoomInstances({
+                "double-bed": 1,
+                "wardrobe-large": 1,
+                desk: 1,
+                "dressing-table": 1,
+            }),
+            {},
+            3,
+        );
+
+        expect(result.status).toBe("success");
+        expect(result.variants[0].placements).toHaveLength(4);
     });
 
     it("names the rules a piece needs, for a note when it finds no spot", () => {

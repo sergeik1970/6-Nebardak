@@ -13,9 +13,11 @@ import {
     tvPlacementOverStand,
     validateLayout,
     validatePlacement,
+    wallForBack,
 } from "./geometry";
 import { getCanonicalRotation } from "./layout-identity";
-import { getRoomBoundarySegments } from "./room-geometry";
+import { resolvePlacement, seededUnit } from "./placement-rules";
+import { getRoomBoundarySegments, rectTouchesRoomBoundary } from "./room-geometry";
 import { getRequiredRelationCandidates } from "./solver";
 import type { FurnitureInstance, LayoutPreferences, Placement, Rect, Room } from "./types";
 import { withKitchenZone, type KitchenZone } from "./kitchen-zone";
@@ -70,13 +72,14 @@ function clashes(a: Position, b: Position) {
         [a, b],
         [b, a],
     ]) {
-        if (!owner.clearances.length || entersClearance(other.kind, owner.kind)) continue;
+        // Most pairs stand apart, so whether one may enter the other's zone is asked last.
         if (
             owner.clearances.some(
                 (zone) =>
-                    !zone.allows?.includes(other.kind) &&
-                    other.bodies.some((body) => rectsIntersect(zone, body)),
-            )
+                    other.bodies.some((body) => rectsIntersect(zone, body)) &&
+                    !zone.allows?.includes(other.kind),
+            ) &&
+            !entersClearance(other.kind, owner.kind)
         )
             return true;
     }
@@ -155,9 +158,54 @@ const MAX_RESTARTS = 160;
 const BRANCH_WIDTH = 3;
 const LAYOUTS_PER_RESTART = 6;
 
+const passesChecks = (room: Room, placements: Placement[], preferences: LayoutPreferences) =>
+    !breaksSearchRules(placements, { armchairsInSofaGroup: true }) &&
+    validateLayout(room, placements, preferences).valid &&
+    hasFurnishingAccess(room, placements, connectedPassageWidth(preferences));
+
+/** A gap behind a wardrobe up to this is of no use: it only looks like a mistake. */
+const USELESS_GAP_MM = 400;
+
+/**
+ * The search below asks a wardrobe to touch a wall with any side, so its back may
+ * be left a little off the wall behind. Such a piece is moved back to that wall
+ * where the whole plan still passes every check.
+ */
+export const closeGapsBehind = (
+    room: Room,
+    placements: Placement[],
+    preferences: LayoutPreferences,
+): Placement[] => {
+    const segments = getRoomBoundarySegments(room);
+    return placements.reduce((plan, item, index) => {
+        const definition = getFurniture(item.definitionId);
+        if (!resolvePlacement(definition).requiredWallContact) return plan;
+        const { width, depth } = getRotatedGeometry(definition, item.rotation, item);
+        const wall = wallForBack(item.rotation);
+        const axis = wall === "left" || wall === "right" ? "x" : "y";
+        const size = wall === "right" ? width : wall === "bottom" ? depth : 0;
+        const gaps = segments
+            .map((segment) => Math.abs(segment.start[axis] - size - item[axis]))
+            .filter((gap) => gap <= USELESS_GAP_MM)
+            .sort((a, b) => a - b);
+        for (const gap of gaps) {
+            const back = size ? gap : -gap;
+            const moved = { ...item, [axis]: item[axis] + back };
+            if (!rectTouchesRoomBoundary({ x: moved.x, y: moved.y, width, depth }, room, wall))
+                continue;
+            if (!gap) return plan;
+            const closed = plan.map((other, at) => (at === index ? moved : other));
+            return passesChecks(room, closed, preferences) ? closed : plan;
+        }
+        return plan;
+    }, placements);
+};
+
 /** Try complete arrangements by choosing the item with the fewest remaining positions first.
  * Each choice removes incompatible positions from the remaining items, including the kitchen run.
  * Only the project geometry validator and connected-access check can accept a finished plan.
+ * With `wideFirst`, a plan that needs a 600 mm passage is taken only when the whole
+ * search meets none with 700 mm. Searches given one `budget` share its steps.
  */
 export function searchFullSet(
     room: Room,
@@ -165,6 +213,7 @@ export function searchFullSet(
     preferences: LayoutPreferences,
     zones: KitchenZone[] = [],
     sampling: "standard" | "alternate" | "fine" = "standard",
+    { budget, wideFirst = false }: { budget?: { left: number }; wideFirst?: boolean } = {},
 ) {
     const bed = instances.find((i) => i.definitionId === "double-bed");
     const sofa = instances.find((i) => i.definitionId.startsWith("sofa-"));
@@ -191,13 +240,28 @@ export function searchFullSet(
     if (domains.some((d) => !d.length)) return null;
     // Repeatable sampling across the whole floor prevents one crowded corner from using the search budget.
     let state = sampling === "fine" ? 29 : sampling === "alternate" ? 1 : 763;
+    // «Встряхнуть»: each seed samples the floor in an order of its own.
+    if (preferences.shakeSeed !== undefined)
+        state = Math.floor(seededUnit(preferences.shakeSeed, `full-set:${sampling}`) * 2 ** 32);
     const random = () => {
         state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
         return state / 0x100000000;
     };
+    const maxNodes = Math.min(MAX_NODES, budget?.left ?? MAX_NODES);
     let nodes = 0;
     let checks = 0;
     let stopAt = 0;
+    const widePassage = { ...preferences, allowNarrowPassage: false };
+    const narrow: { placements: Placement[]; kitchen?: KitchenZone }[] = [];
+    const accepts = (actual: Room, placements: Placement[], kitchen?: KitchenZone) => {
+        if (!wideFirst || !preferences.allowNarrowPassage)
+            return passesChecks(actual, placements, preferences);
+        // Neither check covers the other: a corner only a 600 mm way enters may cut that way off.
+        if (passesChecks(actual, placements, widePassage)) return true;
+        if (!narrow.length && passesChecks(actual, placements, preferences))
+            narrow.push({ placements, kitchen });
+        return false;
+    };
     const finish = (chosen: Position[]) => {
         const kitchen = chosen.find((p) => p.kitchen)?.kitchen;
         const actual = kitchen ? withKitchenZone(room, kitchen) : room;
@@ -219,14 +283,7 @@ export function searchFullSet(
                 return null;
             }
             checks++;
-            if (
-                breaksSearchRules(placements, { armchairsInSofaGroup: true }) ||
-                !validateLayout(actual, placements, preferences).valid
-            )
-                return null;
-            return hasFurnishingAccess(actual, placements, connectedPassageWidth(preferences))
-                ? placements
-                : null;
+            return accepts(actual, placements, kitchen) ? placements : null;
         };
         const placements = tryComplete(chosenPlacements, 0);
         return placements ? { placements, kitchen, exploredNodes: nodes } : null;
@@ -237,7 +294,7 @@ export function searchFullSet(
         const [next, ...rest] = ordered;
         const first = Math.floor(random() * next.length);
         for (let k = 0; k < Math.min(next.length, BRANCH_WIDTH); k++) {
-            if (nodes++ >= MAX_NODES || checks >= stopAt) return null;
+            if (nodes++ >= maxNodes || checks >= stopAt) return null;
             const candidate =
                 next[
                     (first + k * Math.max(1, Math.floor(next.length / BRANCH_WIDTH))) % next.length
@@ -251,10 +308,12 @@ export function searchFullSet(
         }
         return null;
     };
-    for (let attempt = 0; attempt < MAX_RESTARTS && nodes < MAX_NODES; attempt++) {
+    for (let attempt = 0; attempt < MAX_RESTARTS && nodes < maxNodes; attempt++) {
         stopAt = checks + LAYOUTS_PER_RESTART;
+        const before = nodes;
         const found = search([], domains);
+        if (budget) budget.left -= nodes - before;
         if (found) return found;
     }
-    return null;
+    return narrow.length ? { ...narrow[0], exploredNodes: nodes } : null;
 }

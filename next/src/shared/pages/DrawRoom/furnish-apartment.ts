@@ -150,10 +150,12 @@ export interface ApartmentVariant {
      * room gave way on follows the plan on show, not the first variant's.
      */
     rooms: RoomOutcome[];
+    /** What of the brief found no room, as this variant leaves it. */
+    notes: string[];
 }
 
 export interface FurnishApartmentResult {
-    /** What of the brief found no room, e.g. a second bedroom that is not there. */
+    /** What of the brief found no room, e.g. a second bedroom that is not there; the first variant's. */
     notes: string[];
     /** The first variant's furniture, or the furniture as it was. */
     furniture: DrawFurniture[];
@@ -167,6 +169,9 @@ export interface FurnishApartmentResult {
     nothingNew: boolean;
     cancelled: boolean;
 }
+
+/** Wardrobe length too small to speak of: sizes go in steps of 50 mm. */
+const STORAGE_TOLERANCE_MM = 50;
 
 /** Variants offered at once: the bar has room for three. */
 export const APARTMENT_VARIANT_LIMIT = 3;
@@ -182,8 +187,32 @@ const metres = (millimetres: number) =>
 
 const pieceName = (definitionId: string) => getFurniture(definitionId).shortLabel.toLowerCase();
 
+/**
+ * A piece made smaller rung by rung, 2200 → 1500 → 900 mm, is one change for the
+ * person: the last size instead of the first, with every reason met on the way.
+ * A swap names the piece without its size: a bed made narrower and then swapped
+ * for a single one is that single bed, not a narrower one as well.
+ */
+const joinShrinks = (changes: readonly SelectionChange[]): SelectionChange[] =>
+    changes.reduce<SelectionChange[]>((joined, change) => {
+        const at = joined.findIndex(
+            (item) =>
+                item.kind === "smaller" &&
+                change.kind === "smaller" &&
+                (item.to === change.from || item.to.startsWith(`${change.from} `)),
+        );
+        const before = joined[at];
+        if (before?.kind !== "smaller" || change.kind !== "smaller") return [...joined, change];
+        const reason = before.reason.split("; ").includes(change.reason)
+            ? before.reason
+            : `${before.reason}; ${change.reason}`;
+        return joined.map((item, index) =>
+            index === at ? { ...before, to: change.to, reason } : item,
+        );
+    }, []);
+
 const changeText = (changes: readonly SelectionChange[]): string =>
-    changes
+    joinShrinks(changes)
         .map((change) =>
             change.kind === "smaller"
                 ? `${change.to} вместо «${change.from}»: ${change.reason}`
@@ -208,8 +237,11 @@ const lowerFirst = (text: string) =>
 const listRu = (items: string[]) =>
     items.length > 1 ? `${items.slice(0, -1).join(", ")} и ${items[items.length - 1]}` : items[0];
 
-/** «без ТВ и тумбы под ТВ, шкаф меньше»: what a later rung gives up, briefly. */
-const givenUpBriefly = (changes: readonly SelectionChange[]) => {
+/**
+ * «без ТВ и тумбы под ТВ, шкаф меньше»: what a later rung gives up, briefly.
+ * `wardrobe` says how wide the plan's wardrobe is, e.g. «шкаф 900 мм».
+ */
+const givenUpBriefly = (changes: readonly SelectionChange[], wardrobe = "") => {
     const unique = (kind: SelectionChange["kind"]) =>
         Array.from(
             new Set(
@@ -219,10 +251,13 @@ const givenUpBriefly = (changes: readonly SelectionChange[]) => {
             ),
         );
     const left = unique("left-out");
-    const smaller = unique("smaller").filter((name) => !left.includes(name));
+    const smaller = unique("smaller")
+        .filter((name) => !left.includes(name))
+        .map((name) => (name === "шкаф" && wardrobe ? wardrobe : name));
     return [
         ...(left.length ? [`без: ${listRu(left)}`] : []),
         ...(smaller.length ? [`меньше: ${listRu(smaller)}`] : []),
+        ...(wardrobe && !smaller.includes(wardrobe) ? [wardrobe] : []),
     ].join("; ");
 };
 
@@ -284,6 +319,18 @@ const wardrobeLength = (pieces: readonly Pick<DrawFurniture, "definitionId" | "w
         .filter((piece) => piece.definitionId.startsWith("wardrobe-"))
         .reduce((sum, piece) => sum + piece.width, 0);
 
+/** «шкаф 900 мм», as a variant's name says it; nothing for a plan with no wardrobe. */
+const wardrobeWidth = (pieces: readonly Pick<DrawFurniture, "definitionId" | "width">[]) => {
+    const widths = Array.from(
+        new Set(
+            pieces
+                .filter((piece) => piece.definitionId.startsWith("wardrobe-"))
+                .map((piece) => String(piece.width)),
+        ),
+    );
+    return widths.length ? `шкаф ${listRu(widths)} мм` : "";
+};
+
 /**
  * The plans of a result to offer: its own variants, then the alternatives of
  * later rungs, each with where its main piece stands and the set it holds.
@@ -292,7 +339,9 @@ const plansOf = (result: FurnishResult) => {
     const alternatives = result.alternatives ?? [];
     // «Кровать 2-местная у левой стены» reads as «Кровать у левой стены»: the size is on the plan.
     const main = result.step.pieces[0]?.definitionId;
-    const tidy = (label: string) => {
+    // «…, вариант 2» counts the plans of one search; the variants are numbered when all are named.
+    const tidy = (numbered: string) => {
+        const label = numbered.replace(/, вариант \d+$/, "");
         if (!main) return label;
         const long = getFurniture(main).shortLabel;
         return label.startsWith(long)
@@ -633,22 +682,68 @@ export async function furnishApartment(
     ];
     const hallwayStorage = allocation.hallwayStorage;
     const placedOrder: number[] = [];
-    /** The room whose wardrobe took what the hallway could not hold. */
-    let overflowTarget: string | undefined;
+    /** What the hallway cannot hold is asked of the main bedroom's wardrobe. */
     const settleHallway = (placedMm: number) => {
-        if (!hallwayStorage) return;
+        const target = hallwayStorage?.overflowTo;
+        if (!hallwayStorage || !target) return;
         const shortfall = hallwayStorage.lengthMm - placedMm;
-        if (shortfall <= 50) return;
-        const target = hallwayStorage.overflowTo;
-        if (target) {
+        if (shortfall > STORAGE_TOLERANCE_MM)
             piecesFor.set(target, withExtraWardrobe(piecesFor.get(target) ?? [], shortfall));
-            overflowTarget = target;
-        }
-        notes.push(
-            target
-                ? `В прихожей поместилось ${metres(placedMm)} шкафа из ${metres(hallwayStorage.lengthMm)}: остальное — в шкафу спальни.`
-                : `В прихожей поместилось ${metres(placedMm)} шкафа из ${metres(hallwayStorage.lengthMm)}.`,
-        );
+    };
+    /**
+     * Where the hallway's storage went, told from the wardrobes a plan really
+     * holds: the bedroom's may have given way to a table since it was asked for.
+     */
+    const storageNotes = (placed: readonly DrawFurniture[]): string[] => {
+        const heldIn = (signature: string) => {
+            const room = rooms.find((item) => item.signature === signature);
+            return room
+                ? wardrobeLength(
+                      placed.filter((item) => furnitureBelongsToRoom(item, room.furnitureRoom)),
+                  )
+                : 0;
+        };
+        const { coatsIn } = allocation;
+        if (coatsIn !== undefined)
+            return [
+                coatsIn && heldIn(coatsIn) > 0
+                    ? "В квартире нет прихожей: верхняя одежда и обувь — в шкафу спальни."
+                    : "В квартире нет прихожей: для верхней одежды и обуви места не нашлось.",
+            ];
+        if (!hallwayStorage) return [];
+        const { signature, lengthMm, twoTiersMm, overflowTo } = hallwayStorage;
+        const held = heldIn(signature);
+        // Said in tenths of a metre, so the three lengths add up to the first.
+        const tenths = (length: number) => Math.round(length / 100) * 100;
+        const holds = (length: number, needed: number) =>
+            needed - length <= STORAGE_TOLERANCE_MM || tenths(length) >= tenths(needed);
+        if (holds(held, lengthMm)) return [];
+        const inHallway = `В прихожей поместилось ${metres(held)} шкафа из ${metres(lengthMm)}`;
+        // The bedroom's own clothes come first; the rest of its wardrobe takes the hallway's.
+        const ownClothes = ((overflowTo && allocation.pieces.get(overflowTo)) || [])
+            .filter((item) => item.definitionId.startsWith("wardrobe-"))
+            .reduce((sum, item) => sum + (item.size?.width ?? 0) * item.count, 0);
+        const spare = overflowTo ? Math.max(0, heldIn(overflowTo) - ownClothes) : 0;
+        const movedOf = (needed: number) => Math.min(spare, Math.max(0, needed - held));
+        // Two lengths rounded up may leave nothing to name: «для 0 м места не нашлось» says nothing.
+        const homelessOf = (needed: number) =>
+            tenths(needed) - tenths(held) - tenths(movedOf(needed));
+        const settled = (needed: number) =>
+            needed - held - movedOf(needed) <= STORAGE_TOLERANCE_MM || homelessOf(needed) <= 0;
+        if (settled(lengthMm)) return [`${inHallway}: остальное — в шкафу спальни.`];
+        // The hallway's first concession: with coats in two tiers the same things need less.
+        if (holds(held, twoTiersMm)) return [`${inHallway}: верхняя одежда — в два яруса.`];
+        const inTwoTiers = `В прихожей поместилось ${metres(held)} шкафа из ${metres(twoTiersMm)}${
+            tenths(twoTiersMm) < tenths(lengthMm) ? " (верхняя одежда в два яруса)" : ""
+        }`;
+        if (settled(twoTiersMm)) return [`${inTwoTiers}: остальное — в шкафу спальни.`];
+        const moved = movedOf(twoTiersMm);
+        const homeless = metres(homelessOf(twoTiersMm));
+        return [
+            tenths(moved) > 0
+                ? `${inTwoTiers}, в шкафу спальни — ещё ${metres(moved)}: для ${homeless} места не нашлось.`
+                : `${inTwoTiers}: для остальных ${homeless} места не нашлось.`,
+        ];
     };
 
     for (let step = 0; step < order.length; step += 1) {
@@ -747,11 +842,10 @@ export async function furnishApartment(
         let tried: Placement[][] = [];
         let fresh = true;
         let exhausted = false;
-        // The hallway's storage and the wardrobe that takes the rest were worked out from
-        // the first plans: a plan with less wardrobe would make that note untrue.
-        const keepsWardrobe = isHallwayStore || room.signature === overflowTarget;
+        // The bedroom's wardrobe was asked to take what the hallway's first plan could not
+        // hold: another hallway plan must hold as much.
         const offered = (all: ReturnType<typeof plansOf>, own: PlanSet) => {
-            const keep = all.sets.map((set) => !keepsWardrobe || !givesUpWardrobe(set, own));
+            const keep = all.sets.map((set) => !isHallwayStore || !givesUpWardrobe(set, own));
             return {
                 layouts: all.layouts.filter((_, at) => keep[at]),
                 labels: all.labels.filter((_, at) => keep[at]),
@@ -926,7 +1020,10 @@ export async function furnishApartment(
             .map((index, position) => ({ index, outcome: list[position] }))
             .sort((first, second) => first.index - second.index)
             .map(({ outcome }) => outcome);
-    const variants = assembleVariants(input.furniture, solved, fits, outcomes, inPlannerOrder);
+    const notesFor = (placed: readonly DrawFurniture[]) => [...notes, ...storageNotes(placed)];
+    const variants = assembleVariants(input.furniture, solved, fits, outcomes, inPlannerOrder).map(
+        (variant): ApartmentVariant => ({ ...variant, notes: notesFor(variant.furniture) }),
+    );
     const layoutsOut = new Map(input.previous ?? []);
     for (const entry of solved) {
         const previous = input.previous?.get(entry.room.signature);
@@ -948,7 +1045,7 @@ export async function furnishApartment(
         furniture: variants[0]?.furniture ?? furniture,
         variants,
         rooms: variants[0]?.rooms ?? inPlannerOrder(outcomes),
-        notes,
+        notes: variants[0]?.notes ?? notesFor(furniture),
         layouts: layoutsOut,
         nothingNew: Boolean(input.previous) && solved.every((entry) => !entry.fresh),
         cancelled: false,
@@ -968,7 +1065,7 @@ const assembleVariants = (
     fits: FurnishApartmentInput["fits"],
     outcomes: readonly RoomOutcome[],
     inPlannerOrder: (list: RoomOutcome[]) => RoomOutcome[],
-): ApartmentVariant[] => {
+): Omit<ApartmentVariant, "notes">[] => {
     if (!solved.length) return [];
     const count = Math.min(
         APARTMENT_VARIANT_LIMIT,
@@ -985,7 +1082,7 @@ const assembleVariants = (
     );
     const placedRooms = solved.filter((entry) => entry.plans.some((plan) => plan.layout.length));
     const seen = new Set<string>();
-    const variants: ApartmentVariant[] = [];
+    const variants: { picks: number[]; furniture: DrawFurniture[]; rooms: RoomOutcome[] }[] = [];
     for (let k = 0; k < count; k += 1) {
         let furniture = [...start];
         const picks: number[] = [];
@@ -1013,14 +1110,43 @@ const assembleVariants = (
         if (seen.has(key)) continue;
         seen.add(key);
         const rooms = [...outcomes];
-        const parts: string[] = [];
         solved.forEach((entry, at) => {
             const plan = entry.plans[picks[at]];
             // No plan of this room fits beside the others here: it stays as it was.
             rooms[entry.position] = plan ? entry.outcome(plan.set) : entry.unfit;
+        });
+        variants.push({ picks, furniture, rooms: inPlannerOrder(rooms) });
+    }
+    /**
+     * What a plan gives up beyond the room's own rung. The steps to it may have
+     * shrunk a wardrobe another way and left it no shorter: that is not «меньше».
+     */
+    const givenUpBy = (entry: SolvedRoom, plan: RoomPlan) => {
+        const wardrobe = (layout: Placement[]) => wardrobeLength(entry.toDraw(layout));
+        const shorter = wardrobe(plan.layout) < wardrobe(entry.result.placements);
+        return changesBeyond(plan.set.changes, entry.base.changes).filter(
+            (change) =>
+                shorter ||
+                change.kind !== "smaller" ||
+                !change.definitionId.startsWith("wardrobe-"),
+        );
+    };
+    /** The wardrobe of the plan a variant picked for one room. */
+    const wardrobeOf = (picks: number[], at: number) => {
+        const plan = solved[at].plans[picks[at]];
+        return plan ? wardrobeWidth(solved[at].toDraw(plan.layout)) : "";
+    };
+    const nameOf = (picks: number[], twins: number[][] = []) => {
+        const parts: string[] = [];
+        solved.forEach((entry, at) => {
+            const plan = entry.plans[picks[at]];
             if (!plan) return;
             const position = entry === main ? plan.label : "";
-            const extra = givenUpBriefly(changesBeyond(plan.set.changes, entry.base.changes));
+            const wardrobe = wardrobeOf(picks, at);
+            const extra = givenUpBriefly(
+                givenUpBy(entry, plan),
+                twins.some((other) => wardrobeOf(other, at) !== wardrobe) ? wardrobe : "",
+            );
             if (!position && !extra) return;
             const text = position && extra ? `${position} (${extra})` : position || extra;
             const part =
@@ -1033,9 +1159,22 @@ const assembleVariants = (
             if (entry === main) parts.unshift(part);
             else parts.push(part);
         });
-        variants.push({ label: parts.join(" · "), furniture, rooms: inPlannerOrder(rooms) });
-    }
-    return variants;
+        return parts.join(" · ");
+    };
+    const names = variants.map(({ picks }) => nameOf(picks));
+    // Variants of one name whose wardrobes differ say how wide theirs are.
+    const labels = variants.map(({ picks }, at) =>
+        nameOf(
+            picks,
+            variants.filter((_, other) => names[other] === names[at]).map((twin) => twin.picks),
+        ),
+    );
+    // Those that still share a name say which variant they are.
+    return variants.map(({ furniture, rooms }, at) => ({
+        label: labels.indexOf(labels[at]) === at ? labels[at] : `${labels[at]}, вариант ${at + 1}`,
+        furniture,
+        rooms,
+    }));
 };
 
 /** How «Не всё поместилось» names a piece: «Тумба» alone says little. */
@@ -1074,11 +1213,12 @@ export const hasShortfall = (outcome: RoomOutcome) =>
  * One line per thing the room gave way on, in the person's words. Two bedside
  * tables left out one rung at a time are one line, «(2 шт.)». A piece made
  * smaller and then left out altogether, e.g. a three-seater swapped for a
- * two-seater that went too, is said once: it is not on the plan at all.
+ * two-seater that went too, is said once: it is not on the plan at all. Sizes
+ * tried on the way down are one line too.
  */
 export const shortfallLines = (outcome: RoomOutcome): string[] => {
     const merged: SelectionChange[] = [];
-    for (const change of outcome.changes) {
+    for (const change of joinShrinks(outcome.changes)) {
         const same = merged.find(
             (item) =>
                 item.kind === change.kind &&
