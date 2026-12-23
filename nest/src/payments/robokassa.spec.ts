@@ -190,6 +190,36 @@ describe("Robokassa receipt", () => {
         });
     });
 
+    it.each([
+        ["vat22", "vat122"],
+        ["vat20", "vat120"],
+        ["vat10", "vat110"],
+        ["vat7", "vat107"],
+        ["vat5", "vat105"],
+        ["vat0", "vat0"],
+        ["none", "none"],
+    ] as const)(
+        "names VAT %s of money paid in advance as %s",
+        (tax, expected) => {
+            const [item] = JSON.parse(
+                buildReceipt(
+                    { sno: "osn", tax },
+                    {
+                        name: "Доработка",
+                        kopecks: 300000,
+                        method: "full_prepayment",
+                    },
+                )!,
+            ).items;
+
+            expect(item).toMatchObject({
+                sum: 3000,
+                payment_method: "full_prepayment",
+                tax: expected,
+            });
+        },
+    );
+
     it("is not sent without a tax rate", () => {
         expect(buildReceipt(null, { name: "x", kopecks: 100 })).toBeUndefined();
     });

@@ -1,6 +1,10 @@
 import { EventEmitter } from "node:events";
 import { request } from "node:https";
-import { RelayRobokassaTransport } from "./robokassa-transport";
+import {
+    RelayReceiptTransport,
+    RelayRobokassaTransport,
+    wasNotSent,
+} from "./robokassa-transport";
 
 jest.mock("node:https", () => ({ request: jest.fn() }));
 
@@ -57,6 +61,72 @@ describe("RelayRobokassaTransport", () => {
         expect(options.rejectUnauthorized).toBeUndefined();
         expect(outgoing.body).toBe("MerchantLogin=shop&OutSum=500.00");
     });
+
+    it("has a relay of its own to the receipt service", async () => {
+        const outgoing = new FakeRequest();
+        requestMock.mockImplementation((_options, onResponse) => {
+            setImmediate(() => {
+                const incoming = Object.assign(new EventEmitter(), {
+                    statusCode: 200,
+                    destroy: jest.fn(),
+                });
+                onResponse(incoming);
+                incoming.emit("data", Buffer.from("{}"));
+                incoming.emit("end");
+            });
+            return outgoing;
+        });
+
+        await expect(
+            new RelayReceiptTransport().postToken("/RoboFiscal", "abc.def"),
+        ).resolves.toEqual({ status: 200, body: "{}" });
+        const options = requestMock.mock.calls[0][0];
+        expect(options).toMatchObject({
+            host: "robokassa-receipt-relay",
+            port: 8443,
+            servername: "ws.roboxchange.com",
+            path: "/RoboFiscal",
+            agent: false,
+            headers: {
+                Host: "ws.roboxchange.com",
+                "Content-Type": "application/json; charset=utf-8",
+                "Content-Length": 7,
+            },
+        });
+        expect(options.rejectUnauthorized).toBeUndefined();
+        expect(outgoing.body).toBe("abc.def");
+    });
+
+    it.each([
+        ["before", true],
+        ["after", false],
+    ])(
+        "tells a connection lost %s the TLS handshake apart",
+        async (moment, notSent) => {
+            requestMock.mockImplementation(() => {
+                const outgoing = new FakeRequest();
+                setImmediate(() => {
+                    const socket = new EventEmitter();
+                    outgoing.emit("socket", socket);
+                    if (moment === "after") socket.emit("secureConnect");
+                    outgoing.emit(
+                        "error",
+                        Object.assign(new Error("socket hang up"), {
+                            code: "ECONNRESET",
+                        }),
+                    );
+                });
+                return outgoing;
+            });
+
+            const error: unknown = await new RelayReceiptTransport()
+                .postToken("/RoboFiscal", "abc.def")
+                .catch((reason: unknown) => reason);
+
+            expect(error).toMatchObject({ code: "ECONNRESET" });
+            expect(wasNotSent(error)).toBe(notSent);
+        },
+    );
 
     it("fails when the relay cannot be reached", async () => {
         requestMock.mockImplementation(() => {

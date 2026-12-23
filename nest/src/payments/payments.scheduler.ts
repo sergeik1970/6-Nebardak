@@ -12,6 +12,7 @@ import { mailErrorDetails } from "../services/MailService/mail-error";
 import { MailService } from "../services/MailService/mail.service";
 import { MailMessage } from "../services/MailService/mail-templates";
 import { OperationalLogger } from "../services/OperationalLogger/operational-logger.service";
+import { FinalReceiptsService } from "./final-receipts.service";
 import { renewalFailedEmail, subscriptionReminderEmail } from "./payment-mails";
 import {
     PaymentsService,
@@ -86,8 +87,9 @@ function mutationRows<T>(result: unknown): T[] {
  * it failed, so a late notification cannot lead to a second debit.
  *
  * Every ten minutes it also looks after customers who have already paid: a
- * first payment whose notification was lost, and letters to the team that
- * did not go out. That part does not depend on auto-renewal.
+ * first payment whose notification was lost, letters to the team that did not
+ * go out, and the second receipt of finished work (FinalReceiptsService). That
+ * part does not depend on auto-renewal.
  */
 @Injectable()
 export class PaymentsScheduler
@@ -100,6 +102,7 @@ export class PaymentsScheduler
         private readonly mail: MailService,
         private readonly logger: OperationalLogger,
         private readonly payments: PaymentsService,
+        private readonly finalReceipts: FinalReceiptsService,
         @Optional()
         @Inject(ROBOKASSA_TRANSPORT)
         private transport?: RobokassaTransport,
@@ -130,30 +133,32 @@ export class PaymentsScheduler
         const config = getPaymentsConfig();
         if (!config) return;
 
-        try {
+        await this.guard(async () => {
             if (config.recurringEnabled) {
                 await this.resolveUnconfirmedCharges(now, config);
                 await this.stopFailedRenewals(now);
                 await this.chargeDueSubscriptions(now, config);
             }
             await this.sendReminders(now, config);
-        } catch (error) {
-            this.logger.event(
-                "payment.scheduler_failed",
-                { reason: error instanceof Error ? error.name : "unknown" },
-                "error",
-            );
-        }
+        });
     }
 
     async recoverOnce(now = new Date()): Promise<void> {
         const config = getPaymentsConfig();
         if (!config) return;
 
-        try {
+        await this.guard(async () => {
             // OpStateExt knows nothing of test payments.
             if (!config.testMode) await this.settleMissedNotices(now, config);
             await this.payments.resendTeamLetters(now);
+        });
+        // On its own: trouble above must not hold up a receipt.
+        await this.guard(() => this.finalReceipts.run(now, config));
+    }
+
+    private async guard(work: () => Promise<void>): Promise<void> {
+        try {
+            await work();
         } catch (error) {
             this.logger.event(
                 "payment.scheduler_failed",
@@ -448,8 +453,8 @@ export class PaymentsScheduler
         const previousInvId = String(subscription.recurring_parent_inv_id);
         const orders: Array<{ inv_id: string }> = await this.dataSource.query(
             `INSERT INTO "payment_order"
-                ("user_id", "user_email", "product", "amount_kopecks", "is_test", "recurring_parent", "previous_inv_id")
-             VALUES ($1, $2, $3, $4, $5, false, $6)
+                ("user_id", "user_email", "product", "amount_kopecks", "is_test", "recurring_parent", "previous_inv_id", "receipt_method")
+             VALUES ($1, $2, $3, $4, $5, false, $6, $7)
              RETURNING "inv_id"`,
             [
                 userId,
@@ -458,6 +463,7 @@ export class PaymentsScheduler
                 product.amountKopecks,
                 config.testMode,
                 previousInvId,
+                config.receipt ? product.receiptMethod : null,
             ],
         );
         const invId = String(orders[0].inv_id);
@@ -473,6 +479,7 @@ export class PaymentsScheduler
             receiptJson: buildReceipt(config.receipt, {
                 name: product.description,
                 kopecks: product.amountKopecks,
+                method: product.receiptMethod,
             }),
             shp: { [SHP_PRODUCT]: product.id },
         });

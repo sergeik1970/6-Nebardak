@@ -9,6 +9,15 @@ export const PAYMENT_PRODUCT_IDS = [
 ] as const;
 export type PaymentProductId = (typeof PAYMENT_PRODUCT_IDS)[number];
 
+/**
+ * What the receipt printed with the payment says (54-FZ): "full_payment" when
+ * the service starts at once, "full_prepayment" when the work comes later.
+ * The latter needs a second receipt once the result is handed over
+ * (final-receipts.service.ts).
+ */
+export const RECEIPT_METHODS = ["full_payment", "full_prepayment"] as const;
+export type ReceiptMethod = (typeof RECEIPT_METHODS)[number];
+
 export interface PaymentProduct {
     id: PaymentProductId;
     /** Shown on the site. */
@@ -20,6 +29,7 @@ export interface PaymentProduct {
      * no special characters.
      */
     description: string;
+    receiptMethod: ReceiptMethod;
     period?: "month";
 }
 
@@ -29,6 +39,7 @@ export const PAYMENT_PRODUCTS: Record<PaymentProductId, PaymentProduct> = {
         title: "Своя комната",
         amountKopecks: 500_00,
         description: "Подписка Своя комната на 1 месяц",
+        receiptMethod: "full_payment",
         period: "month",
     },
     designer_service: {
@@ -36,6 +47,7 @@ export const PAYMENT_PRODUCTS: Record<PaymentProductId, PaymentProduct> = {
         title: "Доработка плана профессионалом",
         amountKopecks: 3000_00,
         description: "Доработка плана профессионалом",
+        receiptMethod: "full_prepayment",
     },
 };
 

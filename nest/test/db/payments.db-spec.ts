@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { DataSource } from "typeorm";
 import { AddPaymentFollowUps1798000000000 } from "../../migrations/1798000000000-AddPaymentFollowUps";
 import { User } from "../../src/entities/User/user.entity";
+import { FinalReceiptsService } from "../../src/payments/final-receipts.service";
 import { PaymentsScheduler } from "../../src/payments/payments.scheduler";
 import { PaymentsService } from "../../src/payments/payments.service";
 import { resultSignature } from "../../src/payments/robokassa";
-import { RobokassaTransport } from "../../src/payments/robokassa-transport";
 import { SubscriptionLookup } from "../../src/payments/subscription-lookup.service";
 import { MailService } from "../../src/services/MailService/mail.service";
 import { OperationalLogger } from "../../src/services/OperationalLogger/operational-logger.service";
@@ -14,8 +14,8 @@ import { OperationalLogger } from "../../src/services/OperationalLogger/operatio
 /**
  * The payments SQL on PostgreSQL 16 with every migration applied: invoice
  * numbers, the idempotent paid notification, the subscription upsert, the
- * one-brief-per-order rule, the recurring charge job, lost notifications and
- * the letters to the team. Run through `npm run test:db`.
+ * one-brief-per-order rule, the recurring charge job, lost notifications, the
+ * letters to the team and the second receipts. Run through `npm run test:db`.
  */
 const PAYMENT_ENV = {
     NODE_ENV: "test",
@@ -114,14 +114,22 @@ describe("payments on PostgreSQL", () => {
             )
         )[0];
 
-    const makeScheduler = (postForm: jest.Mock = jest.fn()) =>
-        new PaymentsScheduler(
+    const makeScheduler = (
+        postForm: jest.Mock = jest.fn(),
+        postToken: jest.Mock = jest.fn(),
+    ) => {
+        const logger = {
+            event: jest.fn(),
+        } as unknown as OperationalLogger;
+        return new PaymentsScheduler(
             dataSource,
             mail as unknown as MailService,
-            { event: jest.fn() } as unknown as OperationalLogger,
+            logger,
             service,
+            new FinalReceiptsService(dataSource, logger, { postToken }),
             { postForm },
         );
+    };
 
     const orderRow = async (invId: number | string) =>
         (
@@ -266,30 +274,22 @@ describe("payments on PostgreSQL", () => {
             [user.id],
         );
 
-        const transport: RobokassaTransport = {
-            postForm: jest
-                .fn()
-                .mockResolvedValue({ status: 200, body: "ERROR" }),
-        };
-        const scheduler = new PaymentsScheduler(
-            dataSource,
-            mail as unknown as MailService,
-            { event: jest.fn() } as unknown as OperationalLogger,
-            service,
-            transport,
-        );
+        const postForm = jest
+            .fn()
+            .mockResolvedValue({ status: 200, body: "ERROR" });
+        const scheduler = makeScheduler(postForm);
 
         let now = new Date();
         await scheduler.runOnce(now);
         // A second run within the day does not charge again.
         await scheduler.runOnce(new Date(now.getTime() + 60 * 60_000));
-        expect(transport.postForm).toHaveBeenCalledTimes(1);
+        expect(postForm).toHaveBeenCalledTimes(1);
 
         for (let day = 1; day <= 2; day += 1) {
             now = new Date(now.getTime() + DAY_MS);
             await scheduler.runOnce(now);
         }
-        expect(transport.postForm).toHaveBeenCalledTimes(3);
+        expect(postForm).toHaveBeenCalledTimes(3);
         const children = await dataSource.query(
             `SELECT "status", "previous_inv_id" FROM "payment_order"
              WHERE "previous_inv_id" IS NOT NULL`,
@@ -321,13 +321,7 @@ describe("payments on PostgreSQL", () => {
              VALUES ($1, now() + interval '2 days', false)`,
             [user.id],
         );
-        const scheduler = new PaymentsScheduler(
-            dataSource,
-            mail as unknown as MailService,
-            { event: jest.fn() } as unknown as OperationalLogger,
-            service,
-            { postForm: jest.fn() },
-        );
+        const scheduler = makeScheduler();
 
         await scheduler.runOnce(new Date());
         await scheduler.runOnce(new Date(Date.now() + 60 * 60_000));
@@ -622,6 +616,124 @@ describe("payments on PostgreSQL", () => {
             postForm.mockClear();
             await makeScheduler(postForm).recoverOnce(new Date(now + 1000));
             expect(postForm).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("the second receipt of finished work", () => {
+        const finished = async (
+            overrides: { isTest?: boolean; status?: string | null } = {},
+        ): Promise<string> => {
+            const [row] = await dataSource.query(
+                `INSERT INTO "payment_order"
+                     ("user_id", "user_email", "product", "amount_kopecks",
+                      "status", "is_test", "paid_at", "receipt_method",
+                      "completed_at", "final_receipt_id", "final_receipt_status")
+                 VALUES ($1, $2, 'designer_service', 300000, 'paid', $3, now(),
+                         'full_prepayment', now(),
+                         nextval('payment_order_inv_id_seq'), $4)
+                 RETURNING "inv_id"`,
+                [
+                    user.id,
+                    user.email,
+                    overrides.isTest ?? false,
+                    overrides.status === undefined
+                        ? "waiting"
+                        : overrides.status,
+                ],
+            );
+            return String(row.inv_id);
+        };
+        const answer = (body: object) => ({
+            status: 200,
+            body: JSON.stringify(body),
+        });
+        const requests = (postToken: jest.Mock) =>
+            postToken.mock.calls.map(([path, token]) => ({
+                path: path.split("/").pop(),
+                ...JSON.parse(
+                    Buffer.from(token.split(".")[0], "base64").toString(),
+                ),
+            }));
+
+        beforeEach(() => {
+            process.env.ROBOKASSA_TEST_MODE = "false";
+            process.env.ROBOKASSA_RECURRING_ENABLED = "false";
+            process.env.ROBOKASSA_TAX = "vat22";
+            process.env.ROBOKASSA_SNO = "osn";
+        });
+
+        it("is due after a prepayment receipt only", async () => {
+            for (const [product, method] of [
+                ["designer_service", "full_prepayment"],
+                ["subscription_month", "full_payment"],
+            ] as const) {
+                const { invId } = await service.checkout(user, {
+                    product,
+                    offerConsent: true,
+                });
+                expect((await orderRow(invId)).receipt_method).toBe(method);
+            }
+        });
+
+        it("is sent once, even by two runs at a time, and then confirmed", async () => {
+            const orders = [await finished(), await finished()];
+            const postToken = jest
+                .fn()
+                .mockResolvedValue(answer({ ResultCode: "0" }));
+            const now = Date.now() + MINUTE_MS;
+
+            await Promise.all([
+                makeScheduler(undefined, postToken).recoverOnce(new Date(now)),
+                makeScheduler(undefined, postToken).recoverOnce(new Date(now)),
+            ]);
+
+            const sent = requests(postToken);
+            expect(sent.map(({ path }) => path)).toEqual(["Attach", "Attach"]);
+            expect(sent.map(({ originId }) => originId).sort()).toEqual(
+                [...orders].sort(),
+            );
+            const row = await orderRow(orders[0]);
+            expect(row.final_receipt_status).toBe("sent");
+            expect(sent.map(({ id }) => id)).toContain(
+                String(row.final_receipt_id),
+            );
+
+            postToken.mockClear();
+            postToken.mockResolvedValue(
+                answer({ Code: "0", Statuses: [{ Code: "Done" }] }),
+            );
+            await makeScheduler(undefined, postToken).recoverOnce(
+                new Date(now + 10 * MINUTE_MS),
+            );
+            expect(postToken).not.toHaveBeenCalled();
+            for (const minutes of [31, 90]) {
+                await makeScheduler(undefined, postToken).recoverOnce(
+                    new Date(now + minutes * MINUTE_MS),
+                );
+            }
+            expect(requests(postToken).map(({ path }) => path)).toEqual([
+                "Status",
+                "Status",
+            ]);
+            expect(await orderRow(orders[1])).toMatchObject({
+                status: "paid",
+                final_receipt_status: "done",
+                final_receipt_note: null,
+            });
+        });
+
+        it("leaves test orders and unfinished work alone", async () => {
+            await finished({ isTest: true });
+            await finished({ isTest: true, status: "unknown" });
+            await finished({ status: null });
+            await finished({ status: "refused" });
+            const postToken = jest.fn();
+
+            await makeScheduler(undefined, postToken).recoverOnce(
+                new Date(Date.now() + DAY_MS),
+            );
+
+            expect(postToken).not.toHaveBeenCalled();
         });
     });
 

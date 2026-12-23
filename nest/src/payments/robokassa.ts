@@ -1,5 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { ReceiptConfig, RobokassaHash } from "../config/payments.config";
+import {
+    ReceiptConfig,
+    RobokassaHash,
+    RobokassaTax,
+} from "../config/payments.config";
+import { ReceiptMethod } from "./products";
 
 /**
  * Robokassa's signatures and request parameters (docs.robokassa.ru:
@@ -63,15 +68,29 @@ export function pickShp(params: Record<string, string>): ShpParams {
 }
 
 /**
- * The 54-FZ receipt as compact JSON: one service paid in full. Undefined when
- * no tax rate is configured: the payment then goes without receipt data, and
- * Robokassa does not take a rate from the cabinet instead.
+ * VAT in money received in advance is counted at the "calculated" rate
+ * (22/122 for 22%): the same sum of tax, but the receipt names it differently.
+ */
+const PREPAYMENT_TAX: Partial<Record<RobokassaTax, string>> = {
+    vat5: "vat105",
+    vat7: "vat107",
+    vat10: "vat110",
+    vat20: "vat120",
+    vat22: "vat122",
+};
+
+/**
+ * The 54-FZ receipt as compact JSON: one service, paid for at once or in
+ * advance. Undefined when no tax rate is configured: the payment then goes
+ * without receipt data, and Robokassa does not take a rate from the cabinet
+ * instead.
  */
 export function buildReceipt(
     config: ReceiptConfig | null,
-    item: { name: string; kopecks: number },
+    item: { name: string; kopecks: number; method?: ReceiptMethod },
 ): string | undefined {
     if (!config) return undefined;
+    const method = item.method ?? "full_payment";
     return JSON.stringify({
         ...(config.sno ? { sno: config.sno } : {}),
         items: [
@@ -79,9 +98,12 @@ export function buildReceipt(
                 name: item.name.slice(0, 128),
                 quantity: 1,
                 sum: Number(formatOutSum(item.kopecks)),
-                payment_method: "full_payment",
+                payment_method: method,
                 payment_object: "service",
-                tax: config.tax,
+                tax:
+                    method === "full_prepayment"
+                        ? PREPAYMENT_TAX[config.tax] ?? config.tax
+                        : config.tax,
             },
         ],
     });

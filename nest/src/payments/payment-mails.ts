@@ -65,6 +65,8 @@ export function designerOrderTeamEmail(input: {
     clientEmail: string;
     projectId: string | null;
     isTest: boolean;
+    /** The client was given a prepayment receipt: a second one is due. */
+    needsFinalReceipt: boolean;
 }): MailMessage {
     return teamLetter(
         input.to,
@@ -76,6 +78,12 @@ export function designerOrderTeamEmail(input: {
             [
                 "Дальше",
                 `Анкета придёт отдельным письмом. План комнаты клиент пришлёт на ${CONTACT_EMAIL} и укажет номер заказа ${input.invId}.`,
+            ],
+            [
+                "Когда передадите результат",
+                input.needsFinalReceipt
+                    ? `Сразу выполните на сервере сайта: cd /root/6-Nebardak && sudo bash infra/orders.sh done ${input.invId}. Клиенту уйдёт второй чек, на полный расчёт.`
+                    : null,
             ],
         ],
     );
@@ -118,6 +126,8 @@ export function designerOrderClientEmail(input: {
     to: string;
     name: string;
     invId: string;
+    /** The receipt is for a prepayment; another follows the finished work. */
+    prepaid: boolean;
     link: string;
 }): MailMessage {
     return layout({
@@ -128,7 +138,9 @@ export function designerOrderClientEmail(input: {
         action: "Заполнить анкету",
         link: input.link,
         notes: [
-            "Чек придёт отдельным письмом.",
+            input.prepaid
+                ? "Чек на предоплату придёт отдельным письмом. Второй чек, на полный расчёт, пришлём, когда передадим вам результат."
+                : "Чек придёт отдельным письмом.",
             "Если анкета уже заполнена, второй раз заполнять её не нужно.",
         ],
     });

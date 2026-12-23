@@ -1,6 +1,8 @@
 import { DataSource } from "typeorm";
+import { getPaymentsConfig } from "../config/payments.config";
 import { MailService } from "../services/MailService/mail.service";
 import { OperationalLogger } from "../services/OperationalLogger/operational-logger.service";
+import { FinalReceiptsService } from "./final-receipts.service";
 import { MAX_FAILED_CHARGES, PaymentsScheduler } from "./payments.scheduler";
 import { PaymentsService, ResultRejectedError } from "./payments.service";
 import { hashHex, paymentSignature } from "./robokassa";
@@ -98,14 +100,24 @@ function makeScheduler(
         settleMissedNotice: jest.fn().mockResolvedValue(true),
         resendTeamLetters: jest.fn().mockResolvedValue(undefined),
     };
+    const finalReceipts = { run: jest.fn().mockResolvedValue(undefined) };
     const scheduler = new PaymentsScheduler(
         dataSource,
         mail as unknown as MailService,
         logger as unknown as OperationalLogger,
         payments as unknown as PaymentsService,
+        finalReceipts as unknown as FinalReceiptsService,
         transport,
     );
-    return { scheduler, query, mail, logger, transport, payments };
+    return {
+        scheduler,
+        query,
+        mail,
+        logger,
+        transport,
+        payments,
+        finalReceipts,
+    };
 }
 
 const sqlOf = (query: jest.Mock): string[] =>
@@ -129,13 +141,31 @@ describe("PaymentsScheduler", () => {
 
     it("does nothing while payments are off", async () => {
         process.env.PAYMENTS_ENABLED = "false";
-        const { scheduler, query, transport } = makeScheduler();
+        const { scheduler, query, transport, finalReceipts } = makeScheduler();
 
         await scheduler.runOnce(now);
         await scheduler.recoverOnce(now);
 
         expect(query).not.toHaveBeenCalled();
         expect(transport.postForm).not.toHaveBeenCalled();
+        expect(finalReceipts.run).not.toHaveBeenCalled();
+    });
+
+    it("sends second receipts even when the letters to the team fail", async () => {
+        const { scheduler, payments, finalReceipts, logger } = makeScheduler();
+        payments.resendTeamLetters.mockRejectedValue(new TypeError("down"));
+
+        await scheduler.recoverOnce(now);
+
+        expect(finalReceipts.run).toHaveBeenCalledWith(
+            now,
+            getPaymentsConfig(),
+        );
+        expect(logger.event).toHaveBeenCalledWith(
+            "payment.scheduler_failed",
+            { reason: "TypeError" },
+            "error",
+        );
     });
 
     it("starts no timers in tests or while payments are off", () => {
@@ -198,6 +228,7 @@ describe("PaymentsScheduler", () => {
             50000,
             true,
             "1000",
+            null,
         ]);
         expect(transport.postForm).toHaveBeenCalledTimes(1);
         const [path, body] = (transport.postForm as jest.Mock).mock.calls[0];

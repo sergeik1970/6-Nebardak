@@ -90,8 +90,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 19 THEN
-        RAISE EXCEPTION 'expected 19 applied migrations, got %', applied_migrations;
+    IF applied_migrations <> 20 THEN
+        RAISE EXCEPTION 'expected 20 applied migrations, got %', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table still exists';
@@ -334,6 +334,8 @@ UPDATE "payment_order" SET "team_notified_at" = now()
 WHERE "user_email" = 'runtime-ci@example.test';
 UPDATE "designer_request" SET "team_notified_at" = now()
 WHERE "contact" = '@runtime_ci';
+UPDATE "payment_order" SET "final_receipt_status" = 'unknown', "final_receipt_checked_at" = now()
+WHERE "user_email" = 'runtime-ci@example.test';
 INSERT INTO "subscription" AS s ("user_id", "active_until", "auto_renew")
 SELECT "id", now() + interval '1 month', false
 FROM "user" WHERE "email" = 'runtime-ci@example.test'
@@ -385,7 +387,9 @@ if dc --profile tools run --rm -T --entrypoint /bin/sh db-roles -c '
     exit 1
 fi
 
-# Three times: AddPaymentFollowUps, AddSiteActions, then CreatePayments.
+# Four times: AddFinalReceipts, AddPaymentFollowUps, AddSiteActions, then
+# CreatePayments.
+dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
@@ -399,8 +403,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 19 THEN
-        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 19', applied_migrations;
+    IF applied_migrations <> 20 THEN
+        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 20', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table returned after rollback/reapply';
@@ -417,9 +421,15 @@ BEGIN
               ('payment_order', 'team_notified_at'),
               ('payment_order', 'state_asked_at'),
               ('payment_order', 'access_closed_at'),
-              ('designer_request', 'team_notified_at')
-          )) <> 4 THEN
-        RAISE EXCEPTION 'payment follow-up columns are missing after rollback/reapply';
+              ('designer_request', 'team_notified_at'),
+              ('payment_order', 'receipt_method'),
+              ('payment_order', 'completed_at'),
+              ('payment_order', 'final_receipt_id'),
+              ('payment_order', 'final_receipt_status'),
+              ('payment_order', 'final_receipt_note'),
+              ('payment_order', 'final_receipt_checked_at')
+          )) <> 10 THEN
+        RAISE EXCEPTION 'payment follow-up or receipt columns are missing after rollback/reapply';
     END IF;
     IF to_regclass('public.site_action_report') IS NULL OR
        to_regprocedure('public.record_site_action(uuid,text)') IS NULL THEN

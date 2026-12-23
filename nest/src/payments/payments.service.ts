@@ -26,6 +26,7 @@ import {
     PaymentProductId,
     PublicProduct,
     publicProducts,
+    ReceiptMethod,
 } from "./products";
 import {
     buildPaymentUrl,
@@ -95,6 +96,7 @@ interface OrderRow {
     recurring_parent: boolean;
     previous_inv_id: string | null;
     project_id: string | null;
+    receipt_method: ReceiptMethod | null;
     created_at: Date;
 }
 
@@ -125,7 +127,8 @@ function mutationRows<T>(result: unknown): T[] {
 }
 
 const ORDER_COLUMNS = `"id", "inv_id", "user_id", "user_email", "product", "amount_kopecks",
-    "status", "is_test", "recurring_parent", "previous_inv_id", "project_id", "created_at"`;
+    "status", "is_test", "recurring_parent", "previous_inv_id", "project_id",
+    "receipt_method", "created_at"`;
 
 /**
  * Orders, Robokassa's payment confirmation and what a payment unlocks. Only
@@ -158,9 +161,9 @@ export class PaymentsService {
         // A project is kept on the order only when it is the buyer's own.
         const rows: Array<{ inv_id: string }> = await this.dataSource.query(
             `INSERT INTO "payment_order"
-                ("user_id", "user_email", "product", "amount_kopecks", "is_test", "recurring_parent", "project_id")
+                ("user_id", "user_email", "product", "amount_kopecks", "is_test", "recurring_parent", "project_id", "receipt_method")
              VALUES ($1, $2, $3, $4, $5, $6,
-                (SELECT p."id" FROM "project" p WHERE p."id" = $7::uuid AND p."owner_user_id" = $1))
+                (SELECT p."id" FROM "project" p WHERE p."id" = $7::uuid AND p."owner_user_id" = $1), $8)
              RETURNING "inv_id"`,
             [
                 user.id,
@@ -170,6 +173,7 @@ export class PaymentsService {
                 config.testMode,
                 recurringParent,
                 dto.projectId ?? null,
+                config.receipt ? product.receiptMethod : null,
             ],
         );
         const invId = String(rows[0].inv_id);
@@ -186,6 +190,7 @@ export class PaymentsService {
             receiptJson: buildReceipt(config.receipt, {
                 name: product.description,
                 kopecks: product.amountKopecks,
+                method: product.receiptMethod,
             }),
             recurring: recurringParent,
             shp: { [SHP_PRODUCT]: product.id },
@@ -585,6 +590,9 @@ export class PaymentsService {
                 clientEmail: order.user_email,
                 projectId: order.project_id,
                 isTest: order.is_test,
+                needsFinalReceipt:
+                    !order.is_test &&
+                    order.receipt_method === "full_prepayment",
             }),
         };
     }
@@ -701,6 +709,7 @@ export class PaymentsService {
                             to: user.email,
                             name: user.name,
                             invId: order.inv_id,
+                            prepaid: order.receipt_method === "full_prepayment",
                             link: `${origin}/payment/success?InvId=${order.inv_id}`,
                         }),
                         "designer_order_client",

@@ -8,6 +8,7 @@ import { PaymentsEnabledGuard } from "../guards/payments-enabled.guard";
 import { AuthModule } from "../modules/AuthModule/auth.module";
 import { MailService } from "../services/MailService/mail.service";
 import { OperationalLogger } from "../services/OperationalLogger/operational-logger.service";
+import { FinalReceiptsService } from "./final-receipts.service";
 import { PaymentsController } from "./payments.controller";
 import { PaymentsScheduler } from "./payments.scheduler";
 import { PaymentsService } from "./payments.service";
@@ -21,6 +22,7 @@ import { PaymentsService } from "./payments.service";
     providers: [
         PaymentsService,
         PaymentsScheduler,
+        FinalReceiptsService,
         PaymentsEnabledGuard,
         MailService,
         OperationalLogger,

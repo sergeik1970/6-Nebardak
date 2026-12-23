@@ -1,12 +1,14 @@
 #!/bin/bash
-# Paid refinement orders and closing a refunded subscription, for the owner
-# (DEPLOY.md, «Заказы и возвраты»):
+# Paid refinement orders, their second receipt and closing a refunded
+# subscription, for the owner (DEPLOY.md, «Заказы и возвраты»):
 #
 #   sudo bash infra/orders.sh               lists paid refinement orders, newest first
+#   sudo bash infra/orders.sh done 1005     order 1005 is finished: send the second receipt
 #   sudo bash infra/orders.sh close 1005    ends the access bought with order 1005
 #
-# Listing only reads. `close` is for a payment already returned in the Robokassa
-# cabinet: it never moves money. psql runs inside the db container as the
+# Listing only reads. `done` only marks the order: the API sends the receipt
+# (nest/src/payments/final-receipts.service.ts). `close` is for a payment already
+# returned in the Robokassa cabinet: it never moves money. psql runs inside the db container as the
 # database owner, the way infra/update-server.sh and infra/backup do it.
 set -Eeuo pipefail
 
@@ -21,6 +23,7 @@ fail() {
 usage() {
     fail 'Как пользоваться:
   sudo bash infra/orders.sh                     показать оплаченные заказы доработки
+  sudo bash infra/orders.sh done НОМЕР_ЗАКАЗА   доработка передана клиенту: отправить второй чек
   sudo bash infra/orders.sh close НОМЕР_ЗАКАЗА  закрыть доступ по подписке после возврата денег'
 }
 
@@ -44,6 +47,16 @@ SELECT o."inv_id" AS "Заказ",
        to_char(o."paid_at" AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS "Оплачен (МСК)",
        CASE WHEN o."is_test" THEN 'ТЕСТОВЫЙ, денег не было' ELSE 'настоящий' END AS "Вид",
        COALESCE(u."email", NULLIF(o."user_email", ''), '—') AS "Почта аккаунта",
+       CASE WHEN o."is_test" OR o."receipt_method" IS DISTINCT FROM 'full_prepayment'
+                THEN 'сайт его не отправляет'
+            WHEN o."final_receipt_status" IS NULL
+                THEN 'когда передадите результат: sudo bash infra/orders.sh done ' || o."inv_id"
+            WHEN o."final_receipt_status" = 'waiting' THEN 'ждёт отправки'
+            WHEN o."final_receipt_status" = 'sent' THEN 'отправлен, Робокасса его регистрирует'
+            WHEN o."final_receipt_status" = 'done' THEN 'готов'
+            WHEN o."final_receipt_status" = 'refused' THEN 'Робокасса отказала'
+            ELSE 'отправлен, подтверждения нет'
+       END || COALESCE(' (' || o."final_receipt_note" || ')', '') AS "Второй чек",
        CASE WHEN r."id" IS NULL THEN 'ещё не заполнена'
             WHEN r."contact" = '' THEN 'удалена по сроку хранения'
             ELSE 'получена ' || to_char(r."created_at" AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI')
@@ -163,12 +176,82 @@ COMMIT;
 SQL
 }
 
+# Whether the second receipt of the order may be queued, shared by the question
+# and the change. The API marks an order "unknown" just before it sends: for two
+# minutes the answer may still be on its way.
+RECEIPT_STATE_SQL=$(
+    cat <<'SQL'
+CASE WHEN "product" <> 'designer_service' THEN 'subscription'
+     WHEN "status" <> 'paid' THEN 'unpaid'
+     WHEN "is_test" THEN 'test'
+     WHEN "receipt_method" IS DISTINCT FROM 'full_prepayment' THEN 'no-prepayment'
+     WHEN "final_receipt_status" = 'unknown'
+          AND "final_receipt_checked_at" > now() - interval '2 minutes' THEN 'busy'
+     ELSE COALESCE("final_receipt_status", 'open') END
+SQL
+)
+
+receipt_state() {
+    db -A -t -v inv_id="$1" <<SQL
+BEGIN TRANSACTION READ ONLY;
+SELECT $RECEIPT_STATE_SQL FROM "payment_order" WHERE "inv_id" = :'inv_id'::bigint;
+COMMIT;
+SQL
+}
+
+show_receipt() {
+    db -x -t -v inv_id="$1" <<'SQL'
+BEGIN TRANSACTION READ ONLY;
+SELECT "inv_id" AS "Заказ",
+       to_char("paid_at" AT TIME ZONE 'Europe/Moscow', 'DD.MM.YYYY HH24:MI') AS "Оплачен (МСК)",
+       ("amount_kopecks" / 100.0)::numeric(12, 2) || ' ₽' AS "Сумма",
+       "user_email" AS "Чек придёт на"
+FROM "payment_order" WHERE "inv_id" = :'inv_id'::bigint;
+COMMIT;
+SQL
+}
+
+# A refused receipt is repeated under a new number: Robokassa keeps the old one
+# as failed. An unanswered one keeps its number, so that Robokassa can tell it is
+# the same receipt.
+queue_receipt() {
+    db -A -t -v inv_id="$1" <<SQL
+UPDATE "payment_order"
+SET "completed_at" = COALESCE("completed_at", now()),
+    "final_receipt_id" = CASE WHEN "final_receipt_status" = 'unknown' THEN "final_receipt_id"
+                              ELSE nextval('payment_order_inv_id_seq') END,
+    "final_receipt_status" = 'waiting',
+    "final_receipt_note" = NULL,
+    "final_receipt_checked_at" = NULL
+WHERE "inv_id" = :'inv_id'::bigint
+  AND $RECEIPT_STATE_SQL IN ('open', 'refused', 'unknown')
+RETURNING 'queued';
+SQL
+}
+
+# Whether the running API sends receipts, by its own rules. While payments are off
+# nothing would pick the mark up, so no receipt may be promised.
+site_receipts() {
+    compose exec -T nest node -e '
+        const config = require("./dist/src/config/payments.config").getPaymentsConfig();
+        console.log(!config || config.testMode ? "payments-off" : config.receipt ? "on" : "receipts-off");
+    ' </dev/null
+}
+
+confirm() {
+    printf '%s, введите номер заказа ещё раз (Enter — отмена): ' "$1"
+    answer=
+    read -r answer || true
+    echo
+    [ "$answer" = "$INV_ID" ] || fail 'Отменено, ничего не изменилось.'
+}
+
 NO_DATABASE='База не ответила, ничего не изменилось. Проверьте, что сайт запущен: DEPLOY.md, раздел 3, «Проверка».'
 
 command=list
 if [ $# -gt 0 ]; then
-    [ $# -eq 2 ] && [ "$1" = close ] || usage
-    command=close
+    [ $# -eq 2 ] || usage
+    case "$1" in close | done) command=$1 ;; *) usage ;; esac
     INV_ID=$2
     # The digits are listed one by one: a range may mean more in some locales.
     case "$INV_ID" in
@@ -189,6 +272,54 @@ if [ "$command" = list ]; then
     exit 0
 fi
 
+if [ "$command" = done ]; then
+    warning=
+    state=$(receipt_state "$INV_ID") || fail "$NO_DATABASE"
+    case "$state" in
+        open) ;;
+        refused) warning='Робокасса не приняла прошлый чек. Отправляйте новый, когда причина устранена.' ;;
+        unknown)
+            warning='Чек уже отправляли, но Робокасса его не подтвердила. Сначала найдите заказ
+в кабинете Робокассы: если второй чек там есть, повторять его нельзя.'
+            ;;
+        '') fail "Заказа №$INV_ID нет." ;;
+        subscription) fail "Заказ №$INV_ID — подписка. По ней один чек, второй не нужен." ;;
+        unpaid) fail "Заказ №$INV_ID не оплачен, второй чек не нужен." ;;
+        test) fail "Заказ №$INV_ID тестовый: денег не было, чеков по нему нет." ;;
+        no-prepayment)
+            fail "По заказу №$INV_ID сайт не отправлял первый чек, на предоплату. Второй тоже не отправит."
+            ;;
+        busy) fail 'Сайт прямо сейчас отправляет этот чек. Запустите команду ещё раз через пару минут.' ;;
+        waiting) fail "Заказ №$INV_ID уже отмечен, чек ждёт отправки." ;;
+        sent) fail "Чек по заказу №$INV_ID уже отправлен, Робокасса его регистрирует." ;;
+        done) fail "Второй чек по заказу №$INV_ID уже готов." ;;
+        *) fail "$NO_DATABASE" ;;
+    esac
+
+    site=$(site_receipts) ||
+        fail 'Сервер сайта не ответил, ничего не изменилось. Проверьте, что сайт запущен: DEPLOY.md, раздел 3, «Проверка».'
+    case "$site" in
+        on) ;;
+        receipts-off) fail 'Сайт не отправляет чеки (ROBOKASSA_TAX=off): второй чек пробивает компания. Ничего не изменилось.' ;;
+        *) fail 'Настоящая оплата на сайте выключена, поэтому чек не уйдёт. Включите её и повторите команду. Ничего не изменилось.' ;;
+    esac
+
+    show_receipt "$INV_ID" || fail "$NO_DATABASE"
+    echo
+    [ -z "$warning" ] || printf '%s\n\n' "$warning"
+    echo 'Клиент получит второй чек, на полный расчёт. Отменить его отсюда нельзя.'
+    echo 'Не продолжайте, если результат ещё не передан или вы вернули деньги.'
+    confirm 'Чтобы отправить чек'
+
+    result=$(queue_receipt "$INV_ID") ||
+        fail 'База не ответила. Запустите команду ещё раз: если заказ уже отмечен, она так и скажет.'
+    [ "$result" = queued ] ||
+        fail 'Заказ за это время изменился, чек не отправлен. Запустите команду ещё раз.'
+    printf 'Готово. Сайт отправит второй чек по заказу №%s в течение 10 минут.\n' "$INV_ID"
+    echo 'Проверить: sudo bash infra/orders.sh, строка «Второй чек».'
+    exit 0
+fi
+
 state=$(order_state "$INV_ID") || fail "$NO_DATABASE"
 case "$state" in
     open) ;;
@@ -203,11 +334,7 @@ esac
 show_order "$INV_ID" || fail "$NO_DATABASE"
 echo
 echo 'Эта команда не возвращает деньги. Сначала верните их в кабинете Робокассы.'
-printf 'Чтобы закрыть доступ, введите номер заказа ещё раз (Enter — отмена): '
-answer=
-read -r answer || true
-echo
-[ "$answer" = "$INV_ID" ] || fail 'Отменено, ничего не изменилось.'
+confirm 'Чтобы закрыть доступ'
 
 # The connection may also break right after COMMIT, so nothing is promised here.
 result=$(close_order "$INV_ID") ||

@@ -45,6 +45,7 @@ interface OrderFixture {
     recurring_parent: boolean;
     previous_inv_id: string | null;
     project_id: string | null;
+    receipt_method: "full_payment" | "full_prepayment" | null;
     created_at: Date;
 }
 
@@ -60,6 +61,7 @@ const order = (overrides: Partial<OrderFixture> = {}): OrderFixture => ({
     recurring_parent: false,
     previous_inv_id: null,
     project_id: null,
+    receipt_method: null,
     created_at: new Date("2026-12-16T10:00:00.000Z"),
     ...overrides,
 });
@@ -183,6 +185,7 @@ describe("PaymentsService", () => {
                 true,
                 false,
                 "3f0c2a52-9a43-4c2b-8f3e-2b1d7c9e4a10",
+                null,
             ]);
 
             const url = new URL(result.url);
@@ -235,6 +238,38 @@ describe("PaymentsService", () => {
                 ],
             });
         });
+
+        it.each([
+            ["designer_service", "full_prepayment", "vat122"],
+            ["subscription_month", "full_payment", "vat22"],
+        ] as const)(
+            "prints and remembers the receipt of %s as %s",
+            async (product, method, tax) => {
+                process.env.ROBOKASSA_TAX = "vat22";
+                process.env.ROBOKASSA_SNO = "osn";
+                const { service, query } = makeService(() => [
+                    { inv_id: "1046" },
+                ]);
+
+                const { url } = await service.checkout(user, {
+                    product,
+                    offerConsent: true,
+                });
+
+                const receipt = JSON.parse(
+                    decodeURIComponent(
+                        new URL(url).searchParams.get("Receipt")!,
+                    ),
+                );
+                expect(receipt.sno).toBe("osn");
+                expect(receipt.items).toEqual([
+                    expect.objectContaining({ payment_method: method, tax }),
+                ]);
+                const [sql, parameters] = query.mock.calls[0];
+                expect(sql).toContain(`"project_id", "receipt_method")`);
+                expect(parameters[7]).toBe(method);
+            },
+        );
 
         it("asks for auto-debit consent when recurring charges are on", async () => {
             process.env.ROBOKASSA_RECURRING_ENABLED = "true";

@@ -17,7 +17,16 @@ const client = {
     link: "https://stilfanya.example/planner",
 };
 const activeUntil = new Date("2027-01-09T22:30:00.000Z");
-const clientOrder = designerOrderClientEmail({ ...client, invId: "1005" });
+const clientOrder = designerOrderClientEmail({
+    ...client,
+    invId: "1005",
+    prepaid: false,
+});
+const prepaidOrder = designerOrderClientEmail({
+    ...client,
+    invId: "1005",
+    prepaid: true,
+});
 const paidMonth = subscriptionPaidEmail({
     ...client,
     activeUntil,
@@ -30,9 +39,11 @@ const teamOrder = designerOrderTeamEmail({
     clientEmail: "maria@example.com",
     projectId: null,
     isTest: false,
+    needsFinalReceipt: true,
 });
 const letters = [
     clientOrder,
+    prepaidOrder,
     paidMonth,
     subscriptionPaidEmail({ ...client, activeUntil, autoRenew: true }),
     subscriptionReminderEmail({ ...client, activeUntil }),
@@ -83,6 +94,31 @@ describe("payment letters", () => {
             expect(body).toContain(`на ${CONTACT_EMAIL}`);
             expect(body).toContain("номер заказа 1005");
         }
+    });
+
+    it("explain the two receipts of a prepaid order", () => {
+        expect(prepaidOrder.text).toContain(
+            "Чек на предоплату придёт отдельным письмом. Второй чек, на полный расчёт, пришлём, когда передадим вам результат.",
+        );
+    });
+
+    it("tell the team how to send the second receipt, if one is due", () => {
+        for (const body of [teamOrder.text, teamOrder.html]) {
+            // From any folder: that is where a login on the server starts.
+            expect(body.replace(/&amp;/g, "&")).toContain(
+                "cd /root/6-Nebardak && sudo bash infra/orders.sh done 1005",
+            );
+        }
+        const single = designerOrderTeamEmail({
+            to: "team@example.com",
+            invId: "1005",
+            amountRub: 3000,
+            clientEmail: "maria@example.com",
+            projectId: null,
+            isTest: true,
+            needsFinalReceipt: false,
+        });
+        expect(single.text).not.toContain("orders.sh");
     });
 
     it("promise a receipt without saying who sends it", () => {

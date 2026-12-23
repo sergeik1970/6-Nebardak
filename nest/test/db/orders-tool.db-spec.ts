@@ -7,7 +7,7 @@ import { DataSource } from "typeorm";
 /**
  * The owner's tool infra/orders.sh against the migrated PostgreSQL: the real
  * script and its real psql, with only `docker compose exec db` redirected to
- * the throwaway container. Run through `npm run test:db`.
+ * the throwaway container and the API's answer about receipts made up. Run through `npm run test:db`.
  */
 const ROOT = join(__dirname, "../../..");
 const DAY_MS = 24 * 60 * 60_000;
@@ -16,6 +16,12 @@ const DAY_MS = 24 * 60 * 60_000;
 const FAKE_DOCKER = `#!/bin/bash
 set -eu
 container=\${TEST_DB_CONTAINER:?run this through npm run test:db}
+case " $* " in *" exec -T nest "*)
+    [ "$TEST_SITE_RECEIPTS" != down ] || exit 1
+    echo "$TEST_SITE_RECEIPTS"
+    exit
+    ;;
+esac
 while [ "$1" != db ]; do shift; done
 shift
 PATH=\${PATH#*:}
@@ -59,7 +65,7 @@ describe("infra/orders.sh", () => {
         userId = row.id;
     });
 
-    const run = (args: string[] = [], input = "") => {
+    const run = (args: string[] = [], input = "", siteReceipts = "on") => {
         const result = spawnSync(
             "bash",
             [join(ROOT, "infra/orders.sh"), ...args],
@@ -69,6 +75,7 @@ describe("infra/orders.sh", () => {
                 env: {
                     ...process.env,
                     ENV_FILE: ".env.server.example",
+                    TEST_SITE_RECEIPTS: siteReceipts,
                     PATH: `${bin}${delimiter}${process.env.PATH}`,
                 },
             },
@@ -82,6 +89,7 @@ describe("infra/orders.sh", () => {
             status?: string;
             isTest?: boolean;
             paidDaysAgo?: number;
+            receiptMethod?: string;
         } = {},
     ): Promise<{ id: string; invId: string }> => {
         const product = overrides.product ?? "subscription_month";
@@ -89,8 +97,8 @@ describe("infra/orders.sh", () => {
         const [row] = await dataSource.query(
             `INSERT INTO "payment_order"
                  ("user_id", "user_email", "product", "amount_kopecks",
-                  "status", "is_test", "paid_at")
-             VALUES ($1, 'owner-tool@example.test', $2, $3, $4, $5, $6)
+                  "status", "is_test", "paid_at", "receipt_method")
+             VALUES ($1, 'owner-tool@example.test', $2, $3, $4, $5, $6, $7)
              RETURNING "id", "inv_id"`,
             [
                 userId,
@@ -103,6 +111,7 @@ describe("infra/orders.sh", () => {
                           Date.now() - (overrides.paidDaysAgo ?? 0) * DAY_MS,
                       )
                     : null,
+                overrides.receiptMethod ?? null,
             ],
         );
         return { id: row.id, invId: String(row.inv_id) };
@@ -285,7 +294,169 @@ describe("infra/orders.sh", () => {
         expect((await subscription()).auto_renew).toBe(true);
     });
 
+    describe("done", () => {
+        const refinement = (overrides = {}) =>
+            insertOrder({
+                product: "designer_service",
+                receiptMethod: "full_prepayment",
+                ...overrides,
+            });
+        const receiptOf = async (invId: string) =>
+            (
+                await dataSource.query(
+                    `SELECT "completed_at", "final_receipt_id",
+                            "final_receipt_status", "final_receipt_note",
+                            "final_receipt_checked_at"
+                     FROM "payment_order" WHERE "inv_id" = $1`,
+                    [invId],
+                )
+            )[0];
+        const answered = (invId: string, status: string, minutesAgo = 10) =>
+            dataSource.query(
+                `UPDATE "payment_order"
+                 SET "final_receipt_status" = $2, "final_receipt_note" = 'Fail',
+                     "final_receipt_checked_at" = now() - $3 * interval '1 minute'
+                 WHERE "inv_id" = $1`,
+                [invId, status, minutesAgo],
+            );
+
+        it("queues the second receipt once", async () => {
+            const { invId } = await refinement();
+            expect(run().out).toContain(`infra/orders.sh done ${invId}`);
+
+            const { code, out } = run(["done", invId], `${invId}\n`);
+
+            expect(code).toBe(0);
+            expect(out).toContain("owner-tool@example.test");
+            expect(out).toContain("3000.00 ₽");
+            expect(out).toContain("вернули деньги");
+            expect(out).toContain("второй чек");
+            const receipt = await receiptOf(invId);
+            expect(receipt.final_receipt_status).toBe("waiting");
+            expect(receipt.completed_at).not.toBeNull();
+            expect(Number(receipt.final_receipt_id)).toBeGreaterThan(
+                Number(invId),
+            );
+            expect(run().out).toContain("ждёт отправки");
+
+            const again = run(["done", invId], `${invId}\n`);
+            expect(again.code).toBe(1);
+            expect(again.err).toContain("ждёт отправки");
+            expect(await receiptOf(invId)).toEqual(receipt);
+        });
+
+        it("repeats a refused receipt under a new number", async () => {
+            const { invId } = await refinement();
+            run(["done", invId], `${invId}\n`);
+            const first = await receiptOf(invId);
+            await answered(invId, "refused");
+            expect(run().out).toContain("отказала (Fail)");
+
+            expect(run(["done", invId], `${invId}\n`).code).toBe(0);
+
+            const second = await receiptOf(invId);
+            expect(second).toMatchObject({
+                completed_at: first.completed_at,
+                final_receipt_status: "waiting",
+                final_receipt_note: null,
+                final_receipt_checked_at: null,
+            });
+            expect(second.final_receipt_id).not.toBe(first.final_receipt_id);
+        });
+
+        it("repeats an unanswered receipt under the same number, but not while it is being sent", async () => {
+            const { invId } = await refinement();
+            run(["done", invId], `${invId}\n`);
+            const first = await receiptOf(invId);
+
+            await answered(invId, "unknown", 0);
+            const busy = run(["done", invId], `${invId}\n`);
+            expect(busy.code).toBe(1);
+            expect(busy.err).toContain("прямо сейчас");
+
+            await answered(invId, "unknown");
+            const { code, out } = run(["done", invId], `${invId}\n`);
+            expect(code).toBe(0);
+            expect(out).toContain("в кабинете Робокассы");
+            expect(await receiptOf(invId)).toMatchObject({
+                final_receipt_id: first.final_receipt_id,
+                final_receipt_status: "waiting",
+            });
+        });
+
+        it.each(["sent", "done"])(
+            "never repeats a receipt that is %s",
+            async (status) => {
+                const { invId } = await refinement();
+                run(["done", invId], `${invId}\n`);
+                await answered(invId, status);
+
+                expect(run(["done", invId], `${invId}\n`).code).toBe(1);
+                expect((await receiptOf(invId)).final_receipt_status).toBe(
+                    status,
+                );
+            },
+        );
+
+        it("refuses orders without a prepayment receipt", async () => {
+            for (const [order, message] of [
+                [await insertOrder(), "подписка"],
+                [await refinement({ status: "pending" }), "не оплачен"],
+                [await refinement({ isTest: true }), "тестовый"],
+                [
+                    await insertOrder({ product: "designer_service" }),
+                    "первый чек",
+                ],
+            ] as const) {
+                const { code, err } = run(
+                    ["done", order.invId],
+                    `${order.invId}\n`,
+                );
+                expect(code).toBe(1);
+                expect(err).toContain(message);
+                expect(
+                    (await receiptOf(order.invId)).final_receipt_status,
+                ).toBeNull();
+            }
+        });
+
+        it.each([
+            ["payments-off", "оплата на сайте выключена"],
+            ["receipts-off", "ROBOKASSA_TAX=off"],
+            ["down", "не ответил"],
+        ])(
+            "promises no receipt when the site is %s",
+            async (siteReceipts, message) => {
+                const { invId } = await refinement();
+
+                const { code, err } = run(
+                    ["done", invId],
+                    `${invId}\n`,
+                    siteReceipts,
+                );
+
+                expect(code).toBe(1);
+                expect(err).toContain(message);
+                expect(
+                    (await receiptOf(invId)).final_receipt_status,
+                ).toBeNull();
+            },
+        );
+
+        it("changes nothing without the exact confirmation", async () => {
+            const { invId } = await refinement();
+
+            const { code, err } = run(["done", invId], "да\n");
+
+            expect(code).toBe(1);
+            expect(err).toContain("ничего не изменилось");
+            expect((await receiptOf(invId)).final_receipt_status).toBeNull();
+        });
+    });
+
     it.each([
+        ["done"],
+        ["done", "1005'"],
         ["close"],
         ["close", "1005; DROP TABLE x"],
         ["close", "1005'"],
