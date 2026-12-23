@@ -87,6 +87,9 @@ describe("RelayRobokassaTransport", () => {
                 "/Merchant/Recurring",
                 "",
             ),
-        ).rejects.toThrow("Robokassa request timed out");
+        ).rejects.toMatchObject({
+            message: "Robokassa request timed out",
+            code: "ETIMEDOUT",
+        });
     });
 });

@@ -4,6 +4,7 @@ import {
     layout,
 } from "../services/MailService/mail-templates";
 import { PriceSegment } from "../entities/DesignerRequest/designer-request.entity";
+import { CONTACT_EMAIL } from "../legal/contact";
 
 const PRICE_SEGMENT_LABELS: Record<PriceSegment, string> = {
     economy: "эконом",
@@ -11,14 +12,16 @@ const PRICE_SEGMENT_LABELS: Record<PriceSegment, string> = {
     premium: "премиум",
 };
 
-/** «10 января 2027» in Moscow time, as the site shows dates. */
+/** «10 января 2027» in Moscow time: the «г.» would double the full stop. */
 export function formatRussianDate(date: Date): string {
-    return date.toLocaleDateString("ru-RU", {
-        timeZone: "Europe/Moscow",
-        day: "numeric",
-        month: "long",
-        year: "numeric",
-    });
+    return date
+        .toLocaleDateString("ru-RU", {
+            timeZone: "Europe/Moscow",
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+        })
+        .replace(/\s*г\.$/, "");
 }
 
 /** A letter to the team: a title and a list of facts, no buttons. */
@@ -52,6 +55,9 @@ ${filled
     return { to, subject, text, html };
 }
 
+/** Orders made with Robokassa's test method: no money, no work to do. */
+const testMark = (isTest: boolean): string => (isTest ? "[ТЕСТ] " : "");
+
 export function designerOrderTeamEmail(input: {
     to: string;
     invId: string;
@@ -62,14 +68,14 @@ export function designerOrderTeamEmail(input: {
 }): MailMessage {
     return teamLetter(
         input.to,
-        `${input.isTest ? "[ТЕСТ] " : ""}Новый заказ доработки (${input.amountRub} ₽) №${input.invId}`,
+        `${testMark(input.isTest)}Новый заказ доработки (${input.amountRub} ₽) №${input.invId}`,
         [
             ["Заказ", `№${input.invId}`],
             ["Почта клиента", input.clientEmail],
             ["Проект", input.projectId],
             [
                 "Дальше",
-                "Клиент заполнит анкету после оплаты; она придёт отдельным письмом.",
+                `Анкета придёт отдельным письмом. План комнаты клиент пришлёт на ${CONTACT_EMAIL} и укажет номер заказа ${input.invId}.`,
             ],
         ],
     );
@@ -85,19 +91,29 @@ export function designerRequestTeamEmail(input: {
     contactTime: string | null;
     comment: string | null;
     projectId: string | null;
+    isTest: boolean;
 }): MailMessage {
-    return teamLetter(input.to, `Анкета к заказу доработки №${input.invId}`, [
-        ["Заказ", `№${input.invId}`],
-        ["Ценовой сегмент", PRICE_SEGMENT_LABELS[input.priceSegment]],
-        ["Имя", input.contactName],
-        ["Телефон или Telegram", input.contact],
-        ["Удобное время", input.contactTime],
-        ["Комментарий", input.comment],
-        ["Проект", input.projectId],
-        ["Почта клиента", input.clientEmail],
-    ]);
+    return teamLetter(
+        input.to,
+        `${testMark(input.isTest)}Анкета к заказу доработки №${input.invId}`,
+        [
+            ["Заказ", `№${input.invId}`],
+            ["Ценовой сегмент", PRICE_SEGMENT_LABELS[input.priceSegment]],
+            ["Имя", input.contactName],
+            ["Телефон или Telegram", input.contact],
+            ["Удобное время", input.contactTime],
+            ["Комментарий", input.comment],
+            ["Проект", input.projectId],
+            ["Почта клиента", input.clientEmail],
+        ],
+    );
 }
 
+/**
+ * Two things are needed from the client: the brief and a plan of the room.
+ * Any drawing with sizes will do: a buyer without a subscription has only the
+ * sample room on the site, and the specialist cannot open anybody's plan there.
+ */
 export function designerOrderClientEmail(input: {
     to: string;
     name: string;
@@ -108,12 +124,12 @@ export function designerOrderClientEmail(input: {
         to: input.to,
         name: input.name,
         subject: `Оплата заказа №${input.invId} получена`,
-        lead: "Спасибо! Оплата доработки плана профессионалом получена. Расскажите о бюджете и о том, как с вами связаться, — специалист напишет вам.",
+        lead: `Спасибо! Оплата доработки плана профессионалом получена. Осталось два шага. Первый: заполните анкету — расскажите о бюджете и о том, как с вами связаться. Второй: пришлите план вашей комнаты с размерами: чертёж, скан или фото рисунка от руки. Если комната уже построена в планировщике, на вкладке «Итог» нажмите «Скачать PDF». Файл отправьте на ${CONTACT_EMAIL} и укажите номер заказа ${input.invId}.`,
         action: "Заполнить анкету",
         link: input.link,
         notes: [
-            "Чек придёт отдельным письмом от Робокассы.",
-            "Если анкета уже заполнена, ничего делать не нужно.",
+            "Чек придёт отдельным письмом.",
+            "Если анкета уже заполнена, второй раз заполнять её не нужно.",
         ],
     });
 }
@@ -137,7 +153,7 @@ export function subscriptionPaidEmail(input: {
             input.autoRenew
                 ? "Подписка продлится автоматически. Отключить автопродление можно в личном кабинете — доступ сохранится до конца оплаченного срока."
                 : "Подписка не продлевается сама: за три дня до окончания мы напомним о ней письмом.",
-            "Чек придёт отдельным письмом от Робокассы.",
+            "Чек придёт отдельным письмом.",
         ],
     });
 }

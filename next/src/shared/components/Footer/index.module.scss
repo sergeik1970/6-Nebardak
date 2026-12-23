@@ -199,6 +199,20 @@
     }
 }
 
+.footer-seller {
+    text-align: start;
+    margin: var(--sf-space-3) 0 0;
+    color: var(--sf-color-ink-muted);
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+
+    a {
+        color: inherit;
+        text-underline-offset: 3px;
+    }
+}
+
 .footer-legal {
     display: flex;
     flex-wrap: wrap;

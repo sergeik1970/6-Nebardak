@@ -39,6 +39,12 @@
         height: 18px;
         margin: 2px 0 0;
         accent-color: var(--sf-color-brand);
+
+        // The card around it shows the focus ring; the global one would double it.
+        &:focus-visible {
+            outline: none;
+            box-shadow: none;
+        }
     }
 }
 
@@ -90,6 +96,11 @@
     color: var(--sf-color-error);
     font-size: 13px;
     font-weight: 700;
+}
+
+.mail {
+    color: var(--sf-color-brand-active);
+    text-underline-offset: 3px;
 }
 
 .optional {

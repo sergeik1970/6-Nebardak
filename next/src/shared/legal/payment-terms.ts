@@ -2,10 +2,10 @@ import { LEGAL_OPERATOR } from "@/shared/legal/operator";
 import { FALLBACK_PRODUCTS, findProduct } from "@/shared/lib/payments/products";
 
 /** Edition of the public offer (/offer). */
-export const CURRENT_OFFER_DATE = "22 декабря 2026 г.";
+export const CURRENT_OFFER_DATE = "23 декабря 2026 г.";
 
 /** Edition of the refund terms (/refund). */
-export const CURRENT_REFUND_DATE = "22 декабря 2026 г.";
+export const CURRENT_REFUND_DATE = "23 декабря 2026 г.";
 
 /**
  * Prices quoted in the legal texts. They come from the same list the
@@ -30,11 +30,13 @@ export const PAYMENT_PROVIDER = "ООО «Робокасса»";
  */
 export const LEGAL_SELLER = {
     name: "ООО «НПП ЮВЕЛИРСОФТ»",
+    fullName: "Общество с ограниченной ответственностью «НПП ЮВЕЛИРСОФТ»",
     inn: "4401040304",
     kpp: "440101001",
     ogrn: "1034408638142",
     legalAddress: "156011, Костромская область, г. Кострома, ул. Суслова, д. 2а",
     postalAddress: "156000, г. Кострома, а/я 20",
+    phone: "+7 905 150-52-04",
     email: LEGAL_OPERATOR.email,
 } as const;
 

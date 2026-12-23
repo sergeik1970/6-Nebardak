@@ -53,6 +53,15 @@ describe("account subscription summary", () => {
         );
     });
 
+    it("promises no charge while the server has auto-debit switched off", () => {
+        expect(describeSubscription(status({ recurringAvailable: false }))).toEqual({
+            title: "Подписка «Своя комната» активна до 10 января 2027 г.",
+            details:
+                "Автосписания сейчас отключены, деньги сами не спишутся. Доступ сохранится до 10 января 2027 г. Продлить подписку можно новой оплатой.",
+            canCancel: true,
+        });
+    });
+
     it("tells when a subscription ended and when there was none", () => {
         expect(describeSubscription(status({ active: false, autoRenew: false })).details).toMatch(
             /^Подписка «Своя комната» закончилась 10 января 2027 г\. Проекты сохранены/,
@@ -70,6 +79,25 @@ describe("account subscription block", () => {
         expect(text).toContain("Подписка «Своя комната» активна до 10 января 2027 г.");
         expect(text).toContain("Автопродление включено");
         expect(text).toContain("Отменить автопродление");
+        expect(render()).not.toContain('href="/pricing"');
+    });
+
+    it("links the prices for an early extension once auto-renewal is off", () => {
+        const markup = render({ load: { kind: "ready", status: status({ autoRenew: false }) } });
+
+        expect(textOf(markup)).toContain("Продлить подписку можно новой оплатой.");
+        expect(markup).toMatch(/<a [^>]*href="\/pricing"[^>]*>Тарифы<\/a>/);
+        expect(markup.match(/Отменить автопродление/g)).toHaveLength(2); // only the closed dialog
+    });
+
+    it("offers both the extension and the cancellation while auto-debit is switched off", () => {
+        const markup = render({
+            load: { kind: "ready", status: status({ recurringAvailable: false }) },
+        });
+
+        expect(textOf(markup)).not.toContain("спишутся в конце");
+        expect(markup).toMatch(/<a [^>]*href="\/pricing"[^>]*>Тарифы<\/a>/);
+        expect(markup.match(/Отменить автопродление/g)).toHaveLength(3); // the block's button too
     });
 
     it("asks for confirmation and says access stays until the end date", () => {

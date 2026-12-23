@@ -110,6 +110,12 @@
     }
 }
 
+// A running subscription: its end date and, without auto-renewal, the extension.
+.running {
+    display: grid;
+    gap: var(--sf-space-3);
+}
+
 .action {
     margin-top: auto;
     padding-top: var(--sf-space-2);

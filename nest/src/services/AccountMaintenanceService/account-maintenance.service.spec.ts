@@ -37,6 +37,10 @@ describe("AccountMaintenanceService", () => {
         // Accounts created before sign-up consent existed are never removed.
         expect(sql).toMatch(/"consentAt" IS NOT NULL/);
         expect(sql).toMatch(/NOT EXISTS[\s\S]*"last_seen_at" >= \$1/);
+        // Nor are accounts that really paid: test payments do not count.
+        expect(sql).toMatch(
+            /NOT EXISTS[\s\S]*"payment_order"[\s\S]*'paid'[\s\S]*NOT o\."is_test"/,
+        );
         expect(parameters).toEqual([
             new Date(now.getTime() - UNVERIFIED_ACCOUNT_RETENTION_MS),
         ]);
@@ -57,6 +61,7 @@ describe("AccountMaintenanceService", () => {
         expect(logger.event).toHaveBeenCalledWith("account.maintenance", {
             expiredSessions: 2,
             deletedUnverifiedAccounts: 2,
+            clearedOrderContacts: 4,
         });
     });
 

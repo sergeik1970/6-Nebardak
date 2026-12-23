@@ -6,6 +6,7 @@ import {
     type DesignerRequest,
     type PaymentOrder,
     type PriceSegment,
+    type SubscriptionStatus,
 } from "@/shared/lib/payments/api";
 
 /** Payments need accounts: an order always belongs to a signed-in person. */
@@ -23,11 +24,16 @@ export const readInvId = (query: ParsedUrlQuery): number | null => {
     return Number.isSafeInteger(invId) && invId > 0 ? invId : null;
 };
 
+/** How long a silent server keeps people waiting before they can ask again. */
+export const ANSWER_TIMEOUT_MS = 15_000;
+
 export interface PollOptions {
     load?: (invId: number, signal?: AbortSignal) => Promise<PaymentOrder>;
     wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
     attempts?: number;
     intervalMs?: number;
+    /** The longest wait for one answer. */
+    timeoutMs?: number;
     signal?: AbortSignal;
 }
 
@@ -50,19 +56,35 @@ const sleep = (ms: number, signal?: AbortSignal) =>
         );
     });
 
+const withTimeout = <T>(answer: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout>;
+    const silence = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("No answer")), ms);
+    });
+    return Promise.race([answer, silence]).finally(() => clearTimeout(timer));
+};
+
 /**
  * Asks for the order until Robokassa's ResultURL has settled it. The browser
  * often comes back before the server has heard from Robokassa, so a pending
- * answer is normal for a few seconds. Errors are not retried.
+ * answer is normal for a few seconds. Errors and a silent server are not
+ * retried: the person is offered to check again.
  */
 export const pollOrder = async (
     invId: number,
-    { load = getOrder, wait = sleep, attempts = 20, intervalMs = 3000, signal }: PollOptions = {},
+    {
+        load = getOrder,
+        wait = sleep,
+        attempts = 20,
+        intervalMs = 3000,
+        timeoutMs = ANSWER_TIMEOUT_MS,
+        signal,
+    }: PollOptions = {},
 ): Promise<PollResult> => {
-    let order = await load(invId, signal);
+    let order = await withTimeout(load(invId, signal), timeoutMs);
     for (let attempt = 1; attempt < attempts && order.status === "pending"; attempt += 1) {
         await wait(intervalMs, signal);
-        order = await load(invId, signal);
+        order = await withTimeout(load(invId, signal), timeoutMs);
     }
     return { order, settled: order.status !== "pending" };
 };
@@ -72,10 +94,25 @@ export const orderErrorMessage = (error: unknown): string => {
         if (error.status === 401) return "Войдите в аккаунт, с которого оплачивали заказ.";
         if (error.status === 404)
             return "Заказ не найден. Проверьте ссылку или откройте её из того же аккаунта.";
-        if (error.message) return error.message;
+        // A crash has only Nest's English «Internal server error» to say.
+        if (error.message && error.status !== 500) return error.message;
     }
     return "Не удалось узнать состояние оплаты. Попробуйте обновить страницу.";
 };
+
+/**
+ * The person's own flag stays on when recurring charges are switched off on
+ * the server, but nothing is charged then: such a subscription just ends.
+ */
+export const renewsByItself = (subscription: SubscriptionStatus): boolean =>
+    subscription.autoRenew && subscription.recurringAvailable;
+
+/**
+ * One more month is sold early only when nothing renews the subscription by
+ * itself; the server then counts it from the current end date.
+ */
+export const canExtendSubscription = (subscription: SubscriptionStatus | null): boolean =>
+    subscription !== null && subscription.active && !renewsByItself(subscription);
 
 const DATE_FORMAT = new Intl.DateTimeFormat("ru-RU", {
     day: "numeric",

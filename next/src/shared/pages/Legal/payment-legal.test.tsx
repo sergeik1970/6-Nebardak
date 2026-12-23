@@ -58,6 +58,14 @@ describe("public offer", () => {
         }
     });
 
+    it("never treats silence as consent to a new price or edition", () => {
+        // Such terms are void for a consumer (ЗоЗПП, art. 16; ГК РФ, art. 310).
+        expect(text).toContain("не меняет стоимость подписки с автопродлением без согласия");
+        expect(text).toContain("она применяется только с согласия Заказчика");
+        expect(text).not.toContain("Если Заказчик не согласен, он может");
+        expect(text).not.toContain("вне его контроля");
+    });
+
     it("promises the agreed terms of the one-off service", () => {
         expect(text).toContain("Заказчиком в течение 2 рабочих дней после получения анкеты");
         expect(text).toContain("передаёт результат в течение 5 рабочих дней после того, как");
@@ -85,6 +93,12 @@ describe("refund terms", () => {
     it("is a draft that belongs to the offer", () => {
         expect(markup).toMatch(/role="note">Черновик\./);
         expect(markup).toContain('href="/offer"');
+    });
+
+    it("returns money within 10 days and works the refund example out from the price", () => {
+        expect(text).toContain("вернём деньги в течение 10 дней со дня его получения");
+        expect(text).toContain("возвращаем 500 ÷ 30 × 20 = 333,33 ₽");
+        expect(text).toContain("Причину отказа указывать не обязательно");
     });
 
     it("covers the subscription and the one-off service", () => {
@@ -123,6 +137,8 @@ describe("privacy policy and payments", () => {
             text.indexOf("7. Как мы защищаем данные"),
         );
         expect(recipients).toContain("ООО «Робокасса»");
+        // Robokassa handles the payment as an operator of its own.
+        expect(recipients).toContain("как самостоятельный оператор");
     });
 });
 

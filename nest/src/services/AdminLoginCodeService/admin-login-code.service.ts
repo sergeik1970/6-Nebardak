@@ -9,6 +9,7 @@ import {
     hashSecretToken,
     isSecretTokenFormat,
 } from "../../security/secret-token";
+import { mailErrorDetails } from "../MailService/mail-error";
 import { MailService } from "../MailService/mail.service";
 import { adminLoginCodeEmail } from "../MailService/mail-templates";
 import { OperationalLogger } from "../OperationalLogger/operational-logger.service";
@@ -79,10 +80,7 @@ export class AdminLoginCodeService {
             await this.challengeRepository.delete({ id: saved.id });
             this.logger.event(
                 "account.admin_code_failed",
-                {
-                    userId: user.id,
-                    reason: error instanceof Error ? error.name : "unknown",
-                },
+                { userId: user.id, ...mailErrorDetails(error) },
                 "error",
             );
             throw error;

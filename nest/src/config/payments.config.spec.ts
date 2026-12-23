@@ -15,6 +15,7 @@ const production = {
     ROBOKASSA_PASSWORD1: "live-one",
     ROBOKASSA_PASSWORD2: "live-two",
     PAYMENTS_NOTIFY_EMAIL: "team@example.com",
+    ROBOKASSA_TAX: "none",
 };
 
 describe("payments config", () => {
@@ -73,6 +74,44 @@ describe("payments config", () => {
         ).toEqual({ sno: "usn_income", tax: "vat22" });
     });
 
+    it("refuses live production payments until the receipt is decided", () => {
+        for (const env of [
+            { ...production, ROBOKASSA_TAX: "" },
+            { ...production, ROBOKASSA_TAX: " " },
+            { ...production, ROBOKASSA_TAX: "", ROBOKASSA_SNO: "usn_income" },
+        ]) {
+            expect(() => getPaymentsConfig(env)).toThrow(/^ROBOKASSA_TAX /);
+        }
+    });
+
+    it("sends no receipt when the company has its own cash register", () => {
+        expect(
+            getPaymentsConfig({ ...production, ROBOKASSA_TAX: "off" })!.receipt,
+        ).toBeNull();
+        // The same .env.server must work while the shop is still in test mode.
+        expect(
+            getPaymentsConfig({ ...base, ROBOKASSA_TAX: "OFF" })!.receipt,
+        ).toBeNull();
+        expect(() =>
+            getPaymentsConfig({
+                ...production,
+                ROBOKASSA_TAX: "off",
+                ROBOKASSA_SNO: "usn_income",
+            }),
+        ).toThrow(/^ROBOKASSA_SNO /);
+    });
+
+    it("does not ask for a tax rate in test mode", () => {
+        expect(
+            getPaymentsConfig({
+                ...production,
+                ROBOKASSA_TEST_MODE: "true",
+                ROBOKASSA_TAX: "",
+                ROBOKASSA_SNO: "usn_income",
+            })!.receipt,
+        ).toBeNull();
+    });
+
     it.each([
         ["ROBOKASSA_SNO", "envd"],
         ["ROBOKASSA_TAX", "vat18"],
@@ -111,6 +150,39 @@ describe("payments config", () => {
                 ROBOKASSA_TEST_PASSWORD2: "test-one",
             }),
         ).toThrow(/must be different/);
+    });
+
+    it.each([
+        ["ROBOKASSA_PASSWORD1", "ROBOKASSA_TEST_PASSWORD1"],
+        ["ROBOKASSA_PASSWORD1", "ROBOKASSA_TEST_PASSWORD2"],
+        ["ROBOKASSA_PASSWORD2", "ROBOKASSA_TEST_PASSWORD1"],
+        ["ROBOKASSA_PASSWORD2", "ROBOKASSA_TEST_PASSWORD2"],
+    ])("refuses %s equal to %s in live mode only", (live, test) => {
+        const env = { ...production, [live]: "copied-secret" };
+        env[test] = " copied-secret ";
+        let message = "";
+        try {
+            getPaymentsConfig(env);
+        } catch (error) {
+            message = String(error);
+        }
+
+        expect(message).toContain(live);
+        expect(message).toContain(test);
+        expect(message).not.toContain("copied-secret");
+        expect(
+            getPaymentsConfig({ ...env, ROBOKASSA_TEST_MODE: "true" }),
+        ).not.toBeNull();
+    });
+
+    it("starts in live mode without any test passwords", () => {
+        expect(
+            getPaymentsConfig({
+                ...production,
+                ROBOKASSA_TEST_PASSWORD1: "",
+                ROBOKASSA_TEST_PASSWORD2: undefined,
+            }),
+        ).not.toBeNull();
     });
 
     it("requires accounts, an explicit mode and a team address in production", () => {

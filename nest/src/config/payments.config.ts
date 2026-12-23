@@ -39,6 +39,9 @@ export const ROBOKASSA_TAX_VALUES = [
 ] as const;
 export type RobokassaTax = (typeof ROBOKASSA_TAX_VALUES)[number];
 
+/** ROBOKASSA_TAX of a company that prints receipts on its own cash register. */
+const TAX_OFF = "off";
+
 export interface ReceiptConfig {
     /** Omitted from the receipt when blank: Robokassa then uses the shop's default. */
     sno?: RobokassaSno;
@@ -52,7 +55,10 @@ export interface PaymentsConfig {
     password2: string;
     testMode: boolean;
     hash: RobokassaHash;
-    /** Null when ROBOKASSA_TAX is blank: no Receipt is sent at all. */
+    /**
+     * Null when ROBOKASSA_TAX is off (or blank outside a live shop): no
+     * Receipt is sent, and Robokassa does not fill one in from the cabinet.
+     */
     receipt: ReceiptConfig | null;
     /** Robokassa approved recurring charges for this shop. */
     recurringEnabled: boolean;
@@ -178,9 +184,45 @@ export function getPaymentsConfig(
     if (password1 === password2) {
         throw new Error(`${first} and ${second} must be different`);
     }
+    if (!testMode) {
+        // Test passwords pasted into the live pair: Robokassa would refuse
+        // every payment, or the live ones have leaked into the test settings.
+        for (const [name, value] of [
+            [first, password1],
+            [second, password2],
+        ]) {
+            for (const test of [
+                "ROBOKASSA_TEST_PASSWORD1",
+                "ROBOKASSA_TEST_PASSWORD2",
+            ]) {
+                if (value === env[test]?.trim()) {
+                    throw new Error(
+                        `${name} must differ from ${test}: live payments need the shop's live passwords`,
+                    );
+                }
+            }
+        }
+    }
 
     const sno = readChoice(env, "ROBOKASSA_SNO", ROBOKASSA_SNO_VALUES);
-    const tax = readChoice(env, "ROBOKASSA_TAX", ROBOKASSA_TAX_VALUES);
+    const taxChoice = readChoice(env, "ROBOKASSA_TAX", [
+        ...ROBOKASSA_TAX_VALUES,
+        TAX_OFF,
+    ]);
+    const tax = taxChoice === TAX_OFF ? undefined : taxChoice;
+    // Selling without a receipt breaks 54-FZ, so a live shop must decide.
+    if (isProduction && !testMode) {
+        if (!taxChoice) {
+            throw new Error(
+                "ROBOKASSA_TAX is required for live payments: set the VAT rate for receipts, or off when the company uses its own cash register",
+            );
+        }
+        if (sno && !tax) {
+            throw new Error(
+                "ROBOKASSA_SNO needs a VAT rate in ROBOKASSA_TAX: leave it blank when ROBOKASSA_TAX=off",
+            );
+        }
+    }
 
     const notifyEmail = readString(
         env,

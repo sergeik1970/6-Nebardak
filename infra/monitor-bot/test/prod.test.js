@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { evaluateProd, formatRegistrations, parseProdStatus } from "../src/prod.js";
+import {
+    evaluateProd,
+    formatOrders,
+    formatRegistrations,
+    parseProdStatus,
+    rememberOrders,
+} from "../src/prod.js";
 
 const NOW = Date.UTC(2026, 9, 22, 12);
 const prod = {
@@ -96,4 +102,84 @@ test("sign-ups are announced only after the first poll and only when the last id
     );
     assert.match(formatRegistrations(54, users), /Новых регистраций: 3/);
     assert.equal(formatRegistrations(56, parseProdStatus(output()).users), null);
+});
+
+const pollOrders = (...lines) => parseProdStatus(["orders 1", ...lines, ""].join("\n")).orders;
+
+test("a paid designer order is announced once, and once more when its brief is filled", () => {
+    let known = rememberOrders(null, pollOrders());
+    const paid = pollOrders("order 1003 300000 live waiting");
+    assert.deepEqual(paid, [{ invId: "1003", rub: 3000, test: false, filled: false }]);
+    assert.equal(
+        formatOrders(known, paid),
+        "💰 Новый заказ доработки №1003, 3000 ₽. Клиент ещё не заполнил анкету.",
+    );
+    known = rememberOrders(known, paid);
+    assert.equal(formatOrders(known, paid), null);
+
+    const filled = pollOrders("order 1003 300000 live filled");
+    assert.equal(
+        formatOrders(known, filled),
+        "📝 Заказ доработки №1003, 3000 ₽. Анкета заполнена.\n" +
+            "Контакты клиента должны прийти письмом на почту для заказов. " +
+            "Если письма нет, проверьте почту на сервере.",
+    );
+    known = rememberOrders(known, filled);
+    assert.equal(formatOrders(known, filled), null);
+
+    assert.match(
+        formatOrders(known, pollOrders("order 1004 300000 test filled")),
+        /^💰 Новый заказ доработки №1004, 3000 ₽ \(тестовый\)\. Анкета заполнена\./,
+    );
+});
+
+test("a late answer from a slow poll does not repeat the brief message", () => {
+    const waiting = pollOrders("order 1003 300000 live waiting");
+    const filled = pollOrders("order 1003 300000 live filled");
+    let known = rememberOrders(rememberOrders(null, waiting), filled);
+    assert.equal(formatOrders(known, waiting), null);
+    known = rememberOrders(known, waiting);
+    assert.equal(formatOrders(known, filled), null);
+});
+
+test("order messages stay within Telegram's limit and keep the newest orders", () => {
+    const many = pollOrders(
+        ...Array.from({ length: 500 }, (_, i) => `order ${1000 + i} 300000 test filled`),
+    );
+    for (const text of [formatOrders(null, many), formatOrders(new Map(), many)]) {
+        assert.ok(text.length < 4096, `${text.length} characters`);
+        assert.match(text, /…и ещё 480 более ранних/);
+        assert.match(text, /№1499/);
+        assert.doesNotMatch(text, /№1479,/);
+    }
+});
+
+test("after a restart the bot lists the orders instead of announcing them", () => {
+    const { orders } = parseProdStatus(
+        "orders 2\norder 1003 300000 test filled\norder 1007 300000 live waiting\n",
+    );
+    assert.equal(
+        formatOrders(null, orders),
+        [
+            "🧾 Заказы доработки за 7 дней и все без анкеты:",
+            "• №1003, 3000 ₽ (тестовый): анкета заполнена",
+            "• №1007, 3000 ₽: ждём анкету от клиента",
+        ].join("\n"),
+    );
+    assert.equal(formatOrders(null, parseProdStatus("orders 0\n").orders), null);
+
+    // The brief of a listed order is filled later: not a second sale.
+    assert.match(
+        formatOrders(rememberOrders(null, orders), pollOrders("order 1007 300000 live filled")),
+        /^📝 Заказ доработки №1007, 3000 ₽\. Анкета заполнена\./,
+    );
+});
+
+test("a poll without order data neither announces nor forgets anything", () => {
+    const { orders } = parseProdStatus(output());
+    assert.equal(orders, null);
+    assert.equal(formatOrders(null, orders), null);
+    assert.equal(rememberOrders(null, orders), null);
+    const known = new Map([["1003", true]]);
+    assert.equal(rememberOrders(known, orders), known);
 });

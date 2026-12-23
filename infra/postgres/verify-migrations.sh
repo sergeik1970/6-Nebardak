@@ -90,8 +90,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 18 THEN
-        RAISE EXCEPTION 'expected 18 applied migrations, got %', applied_migrations;
+    IF applied_migrations <> 19 THEN
+        RAISE EXCEPTION 'expected 19 applied migrations, got %', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table still exists';
@@ -323,6 +323,17 @@ INSERT INTO "designer_request" ("order_id", "user_id", "price_segment", "contact
 SELECT "id", "user_id", 'middle', 'Runtime CI', '@runtime_ci'
 FROM "payment_order" WHERE "user_email" = 'runtime-ci@example.test'
 ON CONFLICT ("order_id") DO NOTHING;
+-- The follow-ups: a question to Robokassa and the marks of the team's letters.
+UPDATE "payment_order" SET "state_asked_at" = now()
+WHERE "id" = ANY (ARRAY(
+    SELECT "id" FROM "payment_order" WHERE "user_email" = 'runtime-ci@example.test'
+    FOR UPDATE SKIP LOCKED
+));
+SELECT pg_try_advisory_xact_lock(hashtextextended('designer_order_team:runtime-ci', 0));
+UPDATE "payment_order" SET "team_notified_at" = now()
+WHERE "user_email" = 'runtime-ci@example.test';
+UPDATE "designer_request" SET "team_notified_at" = now()
+WHERE "contact" = '@runtime_ci';
 INSERT INTO "subscription" AS s ("user_id", "active_until", "auto_renew")
 SELECT "id", now() + interval '1 month', false
 FROM "user" WHERE "email" = 'runtime-ci@example.test'
@@ -374,7 +385,8 @@ if dc --profile tools run --rm -T --entrypoint /bin/sh db-roles -c '
     exit 1
 fi
 
-# Twice: AddSiteActions, then CreatePayments.
+# Three times: AddPaymentFollowUps, AddSiteActions, then CreatePayments.
+dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate
@@ -387,8 +399,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 18 THEN
-        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 18', applied_migrations;
+    IF applied_migrations <> 19 THEN
+        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 19', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table returned after rollback/reapply';
@@ -398,6 +410,16 @@ BEGIN
        to_regclass('public.designer_request') IS NULL OR
        to_regclass('public.payment_order_inv_id_seq') IS NULL THEN
         RAISE EXCEPTION 'payments tables are missing after rollback/reapply';
+    END IF;
+    IF (SELECT COUNT(*) FROM information_schema.columns
+        WHERE table_schema = 'public' AND is_nullable = 'YES'
+          AND (table_name, column_name) IN (
+              ('payment_order', 'team_notified_at'),
+              ('payment_order', 'state_asked_at'),
+              ('payment_order', 'access_closed_at'),
+              ('designer_request', 'team_notified_at')
+          )) <> 4 THEN
+        RAISE EXCEPTION 'payment follow-up columns are missing after rollback/reapply';
     END IF;
     IF to_regclass('public.site_action_report') IS NULL OR
        to_regprocedure('public.record_site_action(uuid,text)') IS NULL THEN

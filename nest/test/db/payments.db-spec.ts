@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DataSource } from "typeorm";
+import { AddPaymentFollowUps1798000000000 } from "../../migrations/1798000000000-AddPaymentFollowUps";
 import { User } from "../../src/entities/User/user.entity";
 import { PaymentsScheduler } from "../../src/payments/payments.scheduler";
 import { PaymentsService } from "../../src/payments/payments.service";
@@ -12,8 +14,8 @@ import { OperationalLogger } from "../../src/services/OperationalLogger/operatio
 /**
  * The payments SQL on PostgreSQL 16 with every migration applied: invoice
  * numbers, the idempotent paid notification, the subscription upsert, the
- * one-brief-per-order rule and the recurring charge job. Run through
- * `npm run test:db`.
+ * one-brief-per-order rule, the recurring charge job, lost notifications and
+ * the letters to the team. Run through `npm run test:db`.
  */
 const PAYMENT_ENV = {
     NODE_ENV: "test",
@@ -24,12 +26,15 @@ const PAYMENT_ENV = {
     ROBOKASSA_TEST_MODE: "true",
     ROBOKASSA_TEST_PASSWORD1: "db-password-one",
     ROBOKASSA_TEST_PASSWORD2: "db-password-two",
+    ROBOKASSA_PASSWORD1: "db-live-password-one",
+    ROBOKASSA_PASSWORD2: "db-live-password-two",
     ROBOKASSA_HASH: "md5",
     ROBOKASSA_TAX: "",
     ROBOKASSA_SNO: "",
     ROBOKASSA_RECURRING_ENABLED: "true",
 };
 
+const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 
 function notification(invId: string, product: string, outSum: string) {
@@ -108,6 +113,37 @@ describe("payments on PostgreSQL", () => {
                 [userId],
             )
         )[0];
+
+    const makeScheduler = (postForm: jest.Mock = jest.fn()) =>
+        new PaymentsScheduler(
+            dataSource,
+            mail as unknown as MailService,
+            { event: jest.fn() } as unknown as OperationalLogger,
+            service,
+            { postForm },
+        );
+
+    const orderRow = async (invId: number | string) =>
+        (
+            await dataSource.query(
+                `SELECT * FROM "payment_order" WHERE "inv_id" = $1`,
+                [String(invId)],
+            )
+        )[0];
+
+    const lettersAbout = (subject: string) =>
+        mail.send.mock.calls.filter(([letter]) =>
+            letter.subject.includes(subject),
+        );
+
+    /** The letters after a payment go out in the background. */
+    const eventually = async (check: () => Promise<boolean>) => {
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+            if (await check()) return;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        throw new Error("the expected state was not reached in 5 seconds");
+    };
 
     it("numbers invoices from 1000 up and pays a subscription once", async () => {
         const first = await service.checkout(user, {
@@ -304,6 +340,75 @@ describe("payments on PostgreSQL", () => {
         expect(reminders[0][0].to).toBe("pay@example.test");
     });
 
+    it("gives the monitor bot order numbers without the client's contacts", async () => {
+        // The very SQL that infra/monitor-bot/prod/stylefinder-status runs.
+        const script = readFileSync(
+            join(
+                __dirname,
+                "../../../infra/monitor-bot/prod/stylefinder-status",
+            ),
+            "utf8",
+        );
+        const [count, orders] = script
+            .split(/<<'SQL'.*\r?\n/)[1]
+            .split(/\r?\nSQL\r?\n/)[0]
+            .split(";")
+            .map((statement) => statement.trim())
+            .filter((statement) => statement.startsWith("SELECT 'order"));
+        const facts = async () =>
+            (await dataSource.query(orders)).map((row: object) =>
+                Object.values(row).map(String),
+            );
+
+        const { invId } = await service.checkout(user, {
+            product: "designer_service",
+            offerConsent: true,
+        });
+        const subscription = await service.checkout(user, {
+            product: "subscription_month",
+            offerConsent: true,
+            recurringConsent: true,
+        });
+        await service.handleResult(
+            notification(
+                String(subscription.invId),
+                "subscription_month",
+                "500.00",
+            ),
+        );
+        await expect(facts()).resolves.toEqual([]);
+
+        await service.handleResult(
+            notification(String(invId), "designer_service", "3000.00"),
+        );
+        await expect(facts()).resolves.toEqual([
+            ["order", String(invId), "300000", "test", "waiting"],
+        ]);
+
+        // An order without a brief stays listed however old it is.
+        await dataSource.query(
+            `UPDATE "payment_order" SET "paid_at" = now() - interval '9 days'`,
+        );
+        await expect(facts()).resolves.toEqual([
+            ["order", String(invId), "300000", "test", "waiting"],
+        ]);
+        await service.createDesignerRequest(user, {
+            invId,
+            priceSegment: "economy",
+            contactName: "Мария",
+            contact: "+79990000000",
+        });
+        await expect(facts()).resolves.toEqual([
+            ["order", String(invId), "300000", "test", "filled"],
+        ]);
+        await dataSource.query(
+            `UPDATE "designer_request" SET "created_at" = now() - interval '8 days'`,
+        );
+        await expect(facts()).resolves.toEqual([]);
+        const [total] = await dataSource.query(count);
+        expect(Object.values(total).map(String)).toEqual(["orders", "1"]);
+    });
+
     it("keeps invoices and briefs when the account is deleted", async () => {
         const { invId } = await service.checkout(user, {
             product: "designer_service",
@@ -332,5 +437,367 @@ describe("payments on PostgreSQL", () => {
             `SELECT "user_id" FROM "designer_request"`,
         );
         expect(brief.user_id).toBeNull();
+    });
+
+    describe("a live payment whose notification was lost", () => {
+        const opState = (state: string, stateDate = new Date()) => ({
+            status: 200,
+            body: `<OperationStateResponse><Result><Code>0</Code></Result>
+<State><Code>${state}</Code><StateDate>${stateDate.toISOString()}</StateDate></State>
+<Info><IncCurrLabel>BankCardPSR</IncCurrLabel><IncSum>500.00</IncSum><OutSum>500.00</OutSum></Info>
+</OperationStateResponse>`,
+        });
+        const insertOrder = async (
+            ageMinutes: number,
+            overrides: {
+                status?: string;
+                isTest?: boolean;
+                previous?: number | null;
+                userId?: number | null;
+            } = {},
+        ): Promise<string> => {
+            const [row] = await dataSource.query(
+                `INSERT INTO "payment_order"
+                     ("user_id", "user_email", "product", "amount_kopecks",
+                      "status", "is_test", "previous_inv_id", "created_at")
+                 VALUES ($1, $2, 'subscription_month', 50000, $3, $4, $5,
+                         now() - $6 * interval '1 minute')
+                 RETURNING "inv_id"`,
+                [
+                    overrides.userId === undefined ? user.id : overrides.userId,
+                    user.email,
+                    overrides.status ?? "pending",
+                    overrides.isTest ?? false,
+                    overrides.previous ?? null,
+                    ageMinutes,
+                ],
+            );
+            return String(row.inv_id);
+        };
+        const askedAbout = (postForm: jest.Mock) =>
+            postForm.mock.calls
+                .map(([, body]) => new URLSearchParams(body).get("InvoiceID"))
+                .sort();
+
+        beforeEach(() => {
+            process.env.ROBOKASSA_TEST_MODE = "false";
+            process.env.ROBOKASSA_RECURRING_ENABLED = "false";
+        });
+
+        it("is settled once, and a late notification adds nothing", async () => {
+            const invId = await insertOrder(15);
+            const postForm = jest.fn().mockResolvedValue(opState("100"));
+
+            await makeScheduler(postForm).recoverOnce();
+
+            expect(await orderRow(invId)).toMatchObject({
+                status: "paid",
+                payment_method: "BankCardPSR",
+            });
+            const paid = await subscriptionOf(user.id);
+            expect(paid.is_test).toBe(false);
+
+            await service.handleResult({
+                OutSum: "500.00",
+                InvId: invId,
+                Shp_product: "subscription_month",
+                SignatureValue: resultSignature("md5", {
+                    outSum: "500.00",
+                    invId,
+                    password2: "db-live-password-two",
+                    shp: { Shp_product: "subscription_month" },
+                }),
+            });
+            await makeScheduler(postForm).recoverOnce(
+                new Date(Date.now() + 60 * MINUTE_MS),
+            );
+            expect(postForm).toHaveBeenCalledTimes(1);
+            expect((await subscriptionOf(user.id)).active_until).toEqual(
+                paid.active_until,
+            );
+        });
+
+        it("is not settled by an older payment under the same number", async () => {
+            const invId = await insertOrder(15);
+            const lastMonth = new Date(Date.now() - 30 * DAY_MS);
+            const postForm = jest
+                .fn()
+                .mockResolvedValue(opState("100", lastMonth));
+
+            await makeScheduler(postForm).recoverOnce();
+
+            expect(postForm).toHaveBeenCalledTimes(1);
+            expect((await orderRow(invId)).status).toBe("pending");
+            expect(await subscriptionOf(user.id)).toBeUndefined();
+        });
+
+        it("asks only about live first payments of the last three days", async () => {
+            const fresh = await insertOrder(11);
+            const old = await insertOrder(3 * 24 * 60 - 5);
+            await insertOrder(9);
+            await insertOrder(3 * 24 * 60 + 5);
+            await insertOrder(15, { isTest: true });
+            await insertOrder(15, { status: "failed" });
+            await insertOrder(15, { status: "paid" });
+            await insertOrder(15, { previous: 900 });
+            const postForm = jest.fn().mockResolvedValue(opState("5"));
+
+            await makeScheduler(postForm).recoverOnce();
+
+            expect(askedAbout(postForm)).toEqual([fresh, old].sort());
+            expect((await orderRow(fresh)).status).toBe("pending");
+        });
+
+        it("asks less often as an order ages and never twice at once", async () => {
+            const young = await insertOrder(12);
+            const old = await insertOrder(2 * 24 * 60);
+            const postForm = jest.fn().mockResolvedValue(opState("5"));
+            const now = Date.now();
+
+            await Promise.all([
+                makeScheduler(postForm).recoverOnce(new Date(now)),
+                makeScheduler(postForm).recoverOnce(new Date(now)),
+            ]);
+            expect(askedAbout(postForm)).toEqual([young, old].sort());
+
+            // Ten minutes later the young order has almost doubled its age.
+            postForm.mockClear();
+            await makeScheduler(postForm).recoverOnce(
+                new Date(now + 10 * MINUTE_MS),
+            );
+            expect(askedAbout(postForm)).toEqual([young]);
+
+            postForm.mockClear();
+            await makeScheduler(postForm).recoverOnce(
+                new Date(now + 361 * MINUTE_MS),
+            );
+            expect(askedAbout(postForm)).toEqual([young, old].sort());
+        });
+
+        it("asks about at most twenty orders in one run", async () => {
+            // Their accounts are deleted, so no account limit applies.
+            for (let order = 0; order < 23; order += 1) {
+                await insertOrder(15, { userId: null });
+            }
+            const postForm = jest.fn().mockResolvedValue(opState("5"));
+            const now = Date.now();
+
+            await makeScheduler(postForm).recoverOnce(new Date(now));
+            expect(postForm).toHaveBeenCalledTimes(20);
+            await makeScheduler(postForm).recoverOnce(new Date(now + 1000));
+            expect(postForm).toHaveBeenCalledTimes(23);
+        });
+
+        it("asks about the three newest orders of one account only", async () => {
+            const [other] = await dataSource.query(
+                `INSERT INTO "user" ("email", "name", "password")
+                 VALUES ('other@example.test', 'Пётр', 'x') RETURNING "id"`,
+            );
+            // Older than all the rest: the queue starts with the oldest.
+            for (let order = 0; order < 20; order += 1) {
+                await insertOrder(60 + order);
+            }
+            const newest = [
+                await insertOrder(50),
+                await insertOrder(40),
+                await insertOrder(30),
+            ];
+            // Too young to ask about and paid: neither takes a place.
+            await insertOrder(5);
+            await insertOrder(20, { status: "paid" });
+            const others = [
+                await insertOrder(15, { userId: other.id }),
+                await insertOrder(15, { userId: null }),
+                await insertOrder(15, { userId: null }),
+                await insertOrder(15, { userId: null }),
+                await insertOrder(15, { userId: null }),
+            ];
+            const postForm = jest.fn().mockResolvedValue(opState("5"));
+            const now = Date.now();
+
+            await makeScheduler(postForm).recoverOnce(new Date(now));
+            expect(askedAbout(postForm)).toEqual([...newest, ...others].sort());
+
+            // Once asked, they do not make room for the account's older ones.
+            postForm.mockClear();
+            await makeScheduler(postForm).recoverOnce(new Date(now + 1000));
+            expect(postForm).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("letters to the team", () => {
+        const payRefinement = async (): Promise<string> => {
+            const { invId } = await service.checkout(user, {
+                product: "designer_service",
+                offerConsent: true,
+            });
+            await service.handleResult(
+                notification(String(invId), "designer_service", "3000.00"),
+            );
+            return String(invId);
+        };
+        const brief = (invId: string) => ({
+            invId: Number(invId),
+            priceSegment: "middle" as const,
+            contactName: "Мария",
+            contact: "@maria",
+        });
+        const later = () => new Date(Date.now() + 6 * MINUTE_MS);
+        const ORDER = "Новый заказ доработки";
+        const BRIEF = "Анкета к заказу доработки";
+
+        it("are marked when sent and not sent again", async () => {
+            const invId = await payRefinement();
+            await eventually(
+                async () => (await orderRow(invId)).team_notified_at !== null,
+            );
+            await service.createDesignerRequest(user, brief(invId));
+            const [request] = await dataSource.query(
+                `SELECT "team_notified_at" FROM "designer_request"`,
+            );
+            expect(request.team_notified_at).not.toBeNull();
+
+            await service.resendTeamLetters(later());
+
+            expect(lettersAbout(ORDER)).toHaveLength(1);
+            expect(lettersAbout(BRIEF)).toHaveLength(1);
+        });
+
+        it("go out later, once, when mail did not work at first", async () => {
+            mail.send.mockRejectedValue(new Error("smtp down"));
+            const invId = await payRefinement();
+            await eventually(() =>
+                Promise.resolve(mail.send.mock.calls.length >= 2),
+            );
+            await service.createDesignerRequest(user, brief(invId));
+            expect((await orderRow(invId)).team_notified_at).toBeNull();
+            // The failed attempts may still hold their locks for a moment.
+            await new Promise((resolve) => setTimeout(resolve, 200));
+
+            mail.send.mockReset().mockResolvedValue(undefined);
+            // Too early: the first attempt might still be under way.
+            await service.resendTeamLetters(new Date());
+            expect(mail.send).not.toHaveBeenCalled();
+            // Two weeks later nobody needs the letter any more.
+            await service.resendTeamLetters(new Date(Date.now() + 15 * DAY_MS));
+            expect(mail.send).not.toHaveBeenCalled();
+
+            mail.send.mockImplementation(
+                () => new Promise((resolve) => setTimeout(resolve, 300)),
+            );
+            await Promise.all([
+                service.resendTeamLetters(later()),
+                service.resendTeamLetters(later()),
+            ]);
+            await service.resendTeamLetters(later());
+
+            expect(lettersAbout(ORDER)).toHaveLength(1);
+            expect(lettersAbout(BRIEF)).toHaveLength(1);
+        });
+
+        it("are left unsent by the migration only where they are owed", async () => {
+            const paid = await payRefinement();
+            await service.createDesignerRequest(user, brief(paid));
+            await eventually(
+                async () => (await orderRow(paid)).team_notified_at !== null,
+            );
+            const { invId: pending } = await service.checkout(user, {
+                product: "designer_service",
+                offerConsent: true,
+            });
+            const { invId: subscription } = await service.checkout(user, {
+                product: "subscription_month",
+                offerConsent: true,
+                recurringConsent: true,
+            });
+            await service.handleResult(
+                notification(
+                    String(subscription),
+                    "subscription_month",
+                    "500.00",
+                ),
+            );
+            await eventually(() =>
+                Promise.resolve(lettersAbout("оплачена").length === 1),
+            );
+
+            const queryRunner = dataSource.createQueryRunner();
+            try {
+                const migration = new AddPaymentFollowUps1798000000000();
+                await migration.down(queryRunner);
+                await migration.up(queryRunner);
+            } finally {
+                await queryRunner.release();
+            }
+
+            expect((await orderRow(paid)).team_notified_at).toBeNull();
+            expect((await orderRow(pending)).team_notified_at).not.toBeNull();
+            expect(
+                (await orderRow(subscription)).team_notified_at,
+            ).not.toBeNull();
+            const [request] = await dataSource.query(
+                `SELECT "team_notified_at" FROM "designer_request"`,
+            );
+            expect(request.team_notified_at).toBeNull();
+
+            // Marked while unpaid, but the team still hears of the payment.
+            mail.send.mockClear();
+            await service.handleResult(
+                notification(String(pending), "designer_service", "3000.00"),
+            );
+            await eventually(() =>
+                Promise.resolve(lettersAbout(ORDER).length === 1),
+            );
+        });
+    });
+
+    it("reminds again when the reminder could not be sent", async () => {
+        // Written by the database, so the date has microseconds.
+        await dataSource.query(
+            `INSERT INTO "subscription" ("user_id", "active_until", "auto_renew")
+             VALUES ($1, now() + interval '2 days', false)`,
+            [user.id],
+        );
+        const scheduler = makeScheduler();
+        const subject = "Подписка «Своя комната» скоро закончится";
+
+        mail.send.mockRejectedValueOnce(new Error("smtp down"));
+        await scheduler.runOnce(new Date());
+        expect((await subscriptionOf(user.id)).reminder_sent_for).toBeNull();
+        await scheduler.runOnce(new Date());
+        await scheduler.runOnce(new Date());
+
+        // One failed attempt and one letter.
+        expect(lettersAbout(subject)).toHaveLength(2);
+        expect(
+            (await subscriptionOf(user.id)).reminder_sent_for,
+        ).not.toBeNull();
+    });
+
+    it("takes no brief for a test order once the shop is live", async () => {
+        const { invId } = await service.checkout(user, {
+            product: "designer_service",
+            offerConsent: true,
+        });
+        await service.handleResult(
+            notification(String(invId), "designer_service", "3000.00"),
+        );
+        process.env.ROBOKASSA_TEST_MODE = "false";
+
+        await expect(
+            service.createDesignerRequest(user, {
+                invId,
+                priceSegment: "middle",
+                contactName: "Мария",
+                contact: "@maria",
+            }),
+        ).rejects.toMatchObject({
+            status: 409,
+            message: expect.stringContaining("тестовый"),
+        });
+        const [{ count }] = await dataSource.query(
+            `SELECT count(*)::integer AS "count" FROM "designer_request"`,
+        );
+        expect(count).toBe(0);
     });
 });

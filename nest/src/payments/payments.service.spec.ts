@@ -19,6 +19,8 @@ const PAYMENT_ENV = {
     ROBOKASSA_TEST_MODE: "true",
     ROBOKASSA_TEST_PASSWORD1: "test-one",
     ROBOKASSA_TEST_PASSWORD2: "test-two",
+    ROBOKASSA_PASSWORD1: "",
+    ROBOKASSA_PASSWORD2: "",
     ROBOKASSA_HASH: "",
     ROBOKASSA_TAX: "",
     ROBOKASSA_SNO: "",
@@ -43,6 +45,7 @@ interface OrderFixture {
     recurring_parent: boolean;
     previous_inv_id: string | null;
     project_id: string | null;
+    created_at: Date;
 }
 
 const order = (overrides: Partial<OrderFixture> = {}): OrderFixture => ({
@@ -57,6 +60,7 @@ const order = (overrides: Partial<OrderFixture> = {}): OrderFixture => ({
     recurring_parent: false,
     previous_inv_id: null,
     project_id: null,
+    created_at: new Date("2026-12-16T10:00:00.000Z"),
     ...overrides,
 });
 
@@ -87,6 +91,9 @@ function orderDatabase(stored: OrderFixture) {
     return (sql: string): unknown => {
         if (sql.includes(`FROM "payment_order"`) && sql.includes("FOR UPDATE"))
             return sql && stored ? [stored] : [];
+        if (sql.includes("pg_try_advisory_xact_lock"))
+            return [{ locked: true }];
+        if (sql.includes(`o."team_notified_at" IS NULL`)) return [stored];
         if (sql.includes(`UPDATE "payment_order"`)) return [[], 1];
         if (sql.includes(`INSERT INTO "subscription"`)) {
             return [
@@ -218,7 +225,7 @@ describe("PaymentsService", () => {
                 sno: "usn_income",
                 items: [
                     {
-                        name: "Своя комната",
+                        name: "Подписка Своя комната на 1 месяц",
                         quantity: 1,
                         sum: 500,
                         payment_method: "full_payment",
@@ -289,6 +296,8 @@ describe("PaymentsService", () => {
                 sql.includes(`UPDATE "payment_order"`),
             )!;
             expect(update[0]).toMatch(/"status" <> 'paid'/);
+            // An order older than the column was marked as notified unpaid.
+            expect(update[0]).toMatch(/"team_notified_at" = NULL/);
             expect(update[1]).toEqual(["order-uuid", "BankCard"]);
             const upsert = query.mock.calls.find(([sql]) =>
                 sql.includes(`INSERT INTO "subscription"`),
@@ -416,6 +425,72 @@ describe("PaymentsService", () => {
             );
         });
 
+        it("logs every letter that went out", async () => {
+            const { service, logger } = makeService(
+                orderDatabase(
+                    order({
+                        product: "designer_service",
+                        amount_kopecks: 300000,
+                    }),
+                ),
+            );
+
+            await service.handleResult(
+                notification({
+                    OutSum: "3000.00",
+                    Shp_product: "designer_service",
+                }),
+            );
+            await flush();
+
+            for (const kind of [
+                "designer_order_team",
+                "designer_order_client",
+            ]) {
+                expect(logger.event).toHaveBeenCalledWith("payment.mail_sent", {
+                    kind,
+                    invId: "1000",
+                });
+            }
+        });
+
+        it("logs why a letter failed without the server's words", async () => {
+            const { service, mail, logger } = makeService(
+                orderDatabase(order()),
+            );
+            mail.send.mockRejectedValue(
+                Object.assign(new Error("maria@example.com refused"), {
+                    code: "EENVELOPE",
+                    response: "550 maria@example.com refused",
+                    responseCode: 550,
+                    command: "RCPT TO",
+                }),
+            );
+
+            await service.handleResult(notification());
+            await flush();
+
+            expect(logger.event).toHaveBeenCalledWith(
+                "payment.mail_failed",
+                {
+                    kind: "subscription_paid",
+                    invId: "1000",
+                    reason: "Error",
+                    code: "EENVELOPE",
+                    responseCode: 550,
+                    command: "RCPT TO",
+                },
+                "error",
+            );
+            expect(JSON.stringify(logger.event.mock.calls)).not.toContain(
+                "maria@",
+            );
+            expect(logger.event).not.toHaveBeenCalledWith(
+                "payment.mail_sent",
+                expect.anything(),
+            );
+        });
+
         it("rejects a wrong signature before touching the database", async () => {
             const { service, query } = makeService(orderDatabase(order()));
 
@@ -534,6 +609,132 @@ describe("PaymentsService", () => {
         });
     });
 
+    describe("a first payment whose notification was lost", () => {
+        const live = (overrides: Partial<OrderFixture> = {}) =>
+            order({ is_test: false, ...overrides });
+
+        beforeEach(() => {
+            process.env.ROBOKASSA_TEST_MODE = "false";
+            process.env.ROBOKASSA_PASSWORD1 = "live-one";
+            process.env.ROBOKASSA_PASSWORD2 = "live-two";
+        });
+
+        it("is settled like a notified one: access, letters and logs", async () => {
+            const { service, query, mail, logger } = makeService(
+                orderDatabase(live()),
+            );
+
+            await expect(
+                service.settleMissedNotice(
+                    "1000",
+                    [50000],
+                    "BankCardPSR",
+                    new Date("2026-12-16T10:04:00.000Z"),
+                ),
+            ).resolves.toBe(true);
+            await flush();
+
+            expect(query.mock.calls[0][0]).toMatch(/FOR UPDATE/);
+            const update = query.mock.calls.find(([sql]) =>
+                sql.includes(`UPDATE "payment_order"`),
+            )!;
+            expect(update[1]).toEqual(["order-uuid", "BankCardPSR"]);
+            const upsert = query.mock.calls.find(([sql]) =>
+                sql.includes(`INSERT INTO "subscription"`),
+            )!;
+            expect(upsert[1]).toEqual([7, false, null, false, false]);
+            expect(mail.send).toHaveBeenCalledTimes(1);
+            expect(logger.event).toHaveBeenCalledWith("payment.paid", {
+                invId: "1000",
+                product: "subscription_month",
+                userId: 7,
+                isTest: false,
+                child: false,
+            });
+        });
+
+        it("grants nothing when the notification came first", async () => {
+            const { service, query, mail } = makeService(
+                orderDatabase(live({ status: "paid" })),
+            );
+
+            await expect(
+                service.settleMissedNotice("1000", [50000], null, null),
+            ).resolves.toBe(false);
+            await flush();
+
+            expect(
+                query.mock.calls.some(([sql]) =>
+                    /UPDATE "payment_order"|INSERT INTO "subscription"/.test(
+                        sql,
+                    ),
+                ),
+            ).toBe(false);
+            expect(mail.send).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["another amount", live(), [49999], "amount-mismatch"],
+            ["no readable amount", live(), [], "amount-mismatch"],
+            ["a child charge", live({ previous_inv_id: "900" }), [50000]],
+            ["a test order", live({ is_test: true }), [50000]],
+        ])(
+            "never settles %s",
+            async (_label, stored, amounts, reason = "mode-mismatch") => {
+                const { service, query } = makeService(orderDatabase(stored));
+
+                await expect(
+                    service.settleMissedNotice("1000", amounts, null, null),
+                ).rejects.toMatchObject({ reason });
+                expect(
+                    query.mock.calls.some(([sql]) =>
+                        sql.includes(`UPDATE "payment_order"`),
+                    ),
+                ).toBe(false);
+            },
+        );
+
+        it("never takes an older payment under the same number for this one", async () => {
+            // After a restore the database may give out a number once more.
+            const { service, query } = makeService(orderDatabase(live()));
+
+            await expect(
+                service.settleMissedNotice(
+                    "1000",
+                    [50000],
+                    null,
+                    new Date("2026-12-16T08:59:59.000Z"),
+                ),
+            ).rejects.toMatchObject({ reason: "date-mismatch" });
+            expect(query.mock.calls[0][0]).toContain(`"created_at"`);
+            expect(
+                query.mock.calls.some(([sql]) =>
+                    sql.includes(`UPDATE "payment_order"`),
+                ),
+            ).toBe(false);
+        });
+
+        it.each([
+            ["an hour of clock difference", new Date("2026-12-16T09:00:00Z")],
+            ["no readable date", null],
+        ])("is settled with %s", async (_label, stateDate) => {
+            const { service } = makeService(orderDatabase(live()));
+
+            await expect(
+                service.settleMissedNotice("1000", [50000], null, stateDate),
+            ).resolves.toBe(true);
+        });
+
+        it("never settles anything while the shop is in test mode", async () => {
+            process.env.ROBOKASSA_TEST_MODE = "true";
+            const { service } = makeService(orderDatabase(live()));
+
+            await expect(
+                service.settleMissedNotice("1000", [50000], null, null),
+            ).rejects.toMatchObject({ reason: "mode-mismatch" });
+        });
+    });
+
     describe("orders and subscription", () => {
         it("shows the owner's order and whether the refinement form is due", async () => {
             const { service, query } = makeService(() => [
@@ -644,13 +845,31 @@ describe("PaymentsService", () => {
             contactTime: "после 18:00",
             comment: "Нужен диван побольше",
         };
+        const letterRow = {
+            inv_id: "1000",
+            is_test: true,
+            client_email: "maria@example.com",
+            price_segment: "middle",
+            contact_name: "Мария",
+            contact: "@maria",
+            contact_time: "после 18:00",
+            comment: "Нужен диван побольше",
+            project_id: null,
+        };
+        const formDatabase =
+            (overrides: Partial<typeof letterRow> = {}): Handler =>
+            (sql) => {
+                if (sql.includes(`INSERT INTO "designer_request"`))
+                    return [{ id: "request-uuid" }];
+                if (sql.includes("pg_try_advisory_xact_lock"))
+                    return [{ locked: true }];
+                if (sql.includes(`r."team_notified_at" IS NULL`))
+                    return [{ ...letterRow, ...overrides }];
+                return [];
+            };
 
         it("stores the form for the owner's paid order and emails the team", async () => {
-            const { service, query, mail } = makeService((sql) =>
-                sql.includes(`INSERT INTO "designer_request"`)
-                    ? [{ project_id: null }]
-                    : [],
-            );
+            const { service, query, mail } = makeService(formDatabase());
 
             await service.createDesignerRequest(user, form);
 
@@ -671,26 +890,82 @@ describe("PaymentsService", () => {
                 "после 18:00",
                 "Нужен диван побольше",
                 null,
+                true,
             ]);
             expect(mail.send).toHaveBeenCalledWith(
                 expect.objectContaining({
                     to: "team@example.com",
-                    subject: "Анкета к заказу доработки №1000",
+                    subject: "[ТЕСТ] Анкета к заказу доработки №1000",
                 }),
             );
-            expect(mail.send.mock.calls[0][0].text).toContain("средний");
+            const { text } = mail.send.mock.calls[0][0];
+            for (const part of ["средний", "@maria", "после 18:00", "maria@"]) {
+                expect(text).toContain(part);
+            }
+        });
+
+        it("does not mark the form of a real order", async () => {
+            const { service, mail } = makeService(
+                formDatabase({ is_test: false }),
+            );
+
+            await service.createDesignerRequest(user, form);
+
+            expect(mail.send.mock.calls[0][0].subject).toBe(
+                "Анкета к заказу доработки №1000",
+            );
+        });
+
+        it("refuses the form of a test order once the shop is live", async () => {
+            process.env.ROBOKASSA_TEST_MODE = "false";
+            process.env.ROBOKASSA_PASSWORD1 = "live-one";
+            process.env.ROBOKASSA_PASSWORD2 = "live-two";
+            const { service, query, mail } = makeService((sql) =>
+                sql.startsWith(`SELECT o."is_test"`)
+                    ? [{ is_test: true, request_id: null }]
+                    : [],
+            );
+
+            const refused = service.createDesignerRequest(user, form);
+
+            await expect(refused).rejects.toBeInstanceOf(ConflictException);
+            await expect(refused).rejects.toThrow(/тестовый/);
+            expect(query.mock.calls[0][0]).toContain(
+                `(NOT o."is_test" OR $9::boolean)`,
+            );
+            expect(query.mock.calls[0][1]).toHaveLength(9);
+            expect(query.mock.calls[0][1][8]).toBe(false);
+            expect(mail.send).not.toHaveBeenCalled();
+        });
+
+        it("keeps a saved form when its letter runs into trouble", async () => {
+            const { service, logger } = makeService((sql, parameters) => {
+                if (sql.includes("pg_try_advisory_xact_lock"))
+                    throw new Error("connection lost");
+                return formDatabase()(sql, parameters);
+            });
+
+            await expect(
+                service.createDesignerRequest(user, form),
+            ).resolves.toBeUndefined();
+            expect(logger.event).toHaveBeenCalledWith(
+                "payment.notify_failed",
+                { kind: "designer_request_team", reason: "Error" },
+                "error",
+            );
         });
 
         it("accepts the form only once", async () => {
             const { service } = makeService((sql) =>
-                sql.includes(`FROM "designer_request" r`)
-                    ? [{ id: "request" }]
+                sql.startsWith(`SELECT o."is_test"`)
+                    ? [{ is_test: false, request_id: "request" }]
                     : [],
             );
 
-            await expect(
-                service.createDesignerRequest(user, form),
-            ).rejects.toBeInstanceOf(ConflictException);
+            const refused = service.createDesignerRequest(user, form);
+
+            await expect(refused).rejects.toBeInstanceOf(ConflictException);
+            await expect(refused).rejects.toThrow(/уже отправлена/);
         });
 
         it("answers 404 when there is no paid refinement order", async () => {
@@ -700,6 +975,97 @@ describe("PaymentsService", () => {
                 service.createDesignerRequest(user, form),
             ).rejects.toBeInstanceOf(NotFoundException);
             expect(mail.send).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("letters to the team", () => {
+        const now = new Date("2026-12-23T10:00:00.000Z");
+        const missing = [
+            { kind: "designer_order_team", id: "order-uuid" },
+            { kind: "designer_request_team", id: "request-uuid" },
+        ];
+        const letters =
+            (locked = true, unsent = true): Handler =>
+            (sql) => {
+                if (sql.includes("UNION ALL")) return missing;
+                if (sql.includes("pg_try_advisory_xact_lock"))
+                    return [{ locked }];
+                if (!unsent) return [];
+                if (sql.includes(`o."team_notified_at" IS NULL`)) {
+                    return [
+                        order({
+                            product: "designer_service",
+                            amount_kopecks: 300000,
+                            is_test: false,
+                        }),
+                    ];
+                }
+                if (sql.includes(`r."team_notified_at" IS NULL`)) {
+                    return [
+                        {
+                            inv_id: "1000",
+                            is_test: false,
+                            client_email: "maria@example.com",
+                            price_segment: "premium",
+                            contact_name: "Мария",
+                            contact: "@maria",
+                            contact_time: null,
+                            comment: null,
+                            project_id: null,
+                        },
+                    ];
+                }
+                return [[], 1];
+            };
+        const marks = (query: jest.Mock) =>
+            query.mock.calls.filter(([sql]: [string]) =>
+                sql.includes(`SET "team_notified_at" = now()`),
+            );
+
+        it("are sent again when they are missing, then marked", async () => {
+            const { service, query, mail } = makeService(letters());
+
+            await service.resendTeamLetters(now);
+
+            expect(
+                mail.send.mock.calls.map(([message]) => message.subject),
+            ).toEqual([
+                "Новый заказ доработки (3000 ₽) №1000",
+                "Анкета к заказу доработки №1000",
+            ]);
+            expect(marks(query).map(([, parameters]) => parameters)).toEqual([
+                ["order-uuid"],
+                ["request-uuid"],
+            ]);
+            const [select, parameters] = query.mock.calls[0];
+            expect(parameters).toEqual([now]);
+            // Not the ones being sent right now, not the long forgotten ones.
+            expect(select.match(/interval '5 minutes'/g)).toHaveLength(2);
+            expect(select.match(/interval '14 days'/g)).toHaveLength(2);
+            expect(select.match(/LIMIT 20/g)).toHaveLength(2);
+        });
+
+        it("stay unmarked while mail does not work", async () => {
+            const { service, query, mail } = makeService(letters());
+            mail.send.mockRejectedValue(new Error("smtp down"));
+
+            await service.resendTeamLetters(now);
+
+            // One broken letter does not hold back the next.
+            expect(mail.send).toHaveBeenCalledTimes(2);
+            expect(marks(query)).toHaveLength(0);
+        });
+
+        it.each([
+            ["another run is sending them", letters(false)],
+            ["another run has just sent them", letters(true, false)],
+        ])("are not sent twice when %s", async (_label, handler) => {
+            const { service, query, mail } = makeService(handler);
+
+            await service.resendTeamLetters(now);
+
+            expect(mail.send).not.toHaveBeenCalled();
+            expect(marks(query)).toHaveLength(0);
         });
     });
 });

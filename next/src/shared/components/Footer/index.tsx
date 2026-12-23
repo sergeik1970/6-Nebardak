@@ -1,6 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { LEGAL_SELLER } from "@/shared/legal/payment-terms";
 import { BRAND_NAME, BrandLogo } from "../BrandLogo";
 import styles from "./index.module.scss";
 
@@ -84,6 +85,12 @@ const Footer: React.FC = () => {
                     <Link href="/privacy">Политика обработки персональных данных</Link>
                     <Link href="/consent">Согласие на обработку данных</Link>
                     <Link href="/analytics-consent">Согласие на веб-аналитику</Link>
+                </p>
+                {/* Robokassa's moderation looks for the seller's details in the footer. */}
+                <p className={styles["footer-seller"]}>
+                    {LEGAL_SELLER.fullName}, ИНН {LEGAL_SELLER.inn}, ОГРН {LEGAL_SELLER.ogrn}.
+                    Адрес: {LEGAL_SELLER.legalAddress}. Электронная почта:{" "}
+                    <a href={`mailto:${LEGAL_SELLER.email}`}>{LEGAL_SELLER.email}</a>
                 </p>
             </div>
         </footer>

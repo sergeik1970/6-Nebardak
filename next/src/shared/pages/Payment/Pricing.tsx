@@ -5,7 +5,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useAuthModal } from "@/contexts/AuthModalContext";
 import Footer from "@/shared/components/Footer";
 import Navigation from "@/shared/components/Navigation";
-import CheckoutDialog from "@/shared/lib/payments/CheckoutDialog";
+import CheckoutDialog, { extensionNote } from "@/shared/lib/payments/CheckoutDialog";
 import { getSubscription, loadProducts, type SubscriptionStatus } from "@/shared/lib/payments/api";
 import {
     FALLBACK_PRODUCTS,
@@ -13,7 +13,7 @@ import {
     type PaymentProduct,
     type PaymentProductId,
 } from "@/shared/lib/payments/products";
-import { formatRuDate, paymentsAvailable } from "./payment-flow";
+import { canExtendSubscription, formatRuDate, paymentsAvailable } from "./payment-flow";
 import styles from "./Pricing.module.scss";
 
 const FREE_FEATURES = [
@@ -113,10 +113,26 @@ export const PricingView: React.FC<PricingViewProps> = ({
                         {!enabled ? (
                             <Soon />
                         ) : activeUntil ? (
-                            <p className={styles.active}>
-                                Подписка активна до {activeUntil}{" "}
-                                <Link href="/account">Личный кабинет</Link>
-                            </p>
+                            <div className={styles.running}>
+                                <p className={styles.active}>
+                                    Подписка активна до {activeUntil}{" "}
+                                    <Link href="/account">Личный кабинет</Link>
+                                </p>
+                                {subscription && canExtendSubscription(subscription) ? (
+                                    <>
+                                        <p className={styles.note}>
+                                            {extensionNote(subscription.recurringAvailable)}
+                                        </p>
+                                        <button
+                                            className={styles.primary}
+                                            onClick={() => onBuy("subscription_month")}
+                                            type="button"
+                                        >
+                                            Продлить на месяц
+                                        </button>
+                                    </>
+                                ) : null}
+                            </div>
                         ) : (
                             <button
                                 className={styles.primary}
@@ -152,8 +168,13 @@ export const PricingView: React.FC<PricingViewProps> = ({
             </ul>
 
             <p className={styles.terms}>
-                Оплата картой или другим способом через Робокассу, чек придёт на почту. Условия — в{" "}
-                <Link href="/offer">публичной оферте</Link> и{" "}
+                Оплату принимает платёжный сервис{" "}
+                <a href="https://robokassa.com/" rel="noopener noreferrer" target="_blank">
+                    Robokassa (ООО «Робокасса»)
+                </a>
+                . После нажатия «Оплатить» вы перейдёте на страницу Робокассы и выберете там способ
+                оплаты. Данные карты вы вводите только на ней: мы их не получаем и не храним. Чек
+                придёт на почту. Условия — в <Link href="/offer">публичной оферте</Link> и{" "}
                 <Link href="/refund">условиях возврата</Link>.
             </p>
         </>
@@ -227,6 +248,9 @@ const Pricing: React.FC = () => {
             <Footer />
             {checkout ? (
                 <CheckoutDialog
+                    extending={
+                        checkout === "subscription_month" && canExtendSubscription(subscription)
+                    }
                     onClose={() => setCheckout(null)}
                     open
                     product={findProduct(products, checkout)}

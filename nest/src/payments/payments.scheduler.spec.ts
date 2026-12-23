@@ -2,7 +2,7 @@ import { DataSource } from "typeorm";
 import { MailService } from "../services/MailService/mail.service";
 import { OperationalLogger } from "../services/OperationalLogger/operational-logger.service";
 import { MAX_FAILED_CHARGES, PaymentsScheduler } from "./payments.scheduler";
-import { PaymentsService } from "./payments.service";
+import { PaymentsService, ResultRejectedError } from "./payments.service";
 import { hashHex, paymentSignature } from "./robokassa";
 import { RobokassaTransport } from "./robokassa-transport";
 
@@ -15,6 +15,8 @@ const PAYMENT_ENV = {
     ROBOKASSA_TEST_MODE: "true",
     ROBOKASSA_TEST_PASSWORD1: "test-one",
     ROBOKASSA_TEST_PASSWORD2: "test-two",
+    ROBOKASSA_PASSWORD1: "",
+    ROBOKASSA_PASSWORD2: "",
     ROBOKASSA_HASH: "",
     ROBOKASSA_TAX: "",
     ROBOKASSA_SNO: "",
@@ -34,9 +36,14 @@ function database(
         stopped?: unknown[];
         reminders?: unknown[];
         pending?: unknown[];
+        unconfirmed?: unknown[];
     } = {},
 ): Handler {
     return (sql) => {
+        if (sql.includes(`SET "state_asked_at"`)) {
+            const rows = overrides.unconfirmed ?? [];
+            return [rows, rows.length];
+        }
         if (sql.includes(`SELECT "inv_id", "user_id" FROM "payment_order"`)) {
             return overrides.pending ?? [];
         }
@@ -88,6 +95,8 @@ function makeScheduler(
     const logger = { event: jest.fn() };
     const payments = {
         settleConfirmedCharge: jest.fn().mockResolvedValue(undefined),
+        settleMissedNotice: jest.fn().mockResolvedValue(true),
+        resendTeamLetters: jest.fn().mockResolvedValue(undefined),
     };
     const scheduler = new PaymentsScheduler(
         dataSource,
@@ -123,6 +132,7 @@ describe("PaymentsScheduler", () => {
         const { scheduler, query, transport } = makeScheduler();
 
         await scheduler.runOnce(now);
+        await scheduler.recoverOnce(now);
 
         expect(query).not.toHaveBeenCalled();
         expect(transport.postForm).not.toHaveBeenCalled();
@@ -140,6 +150,35 @@ describe("PaymentsScheduler", () => {
             expect(query).not.toHaveBeenCalled();
             scheduler.onApplicationShutdown();
         } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it("runs the upkeep every hour and the recovery every ten minutes", () => {
+        jest.useFakeTimers();
+        const nodeEnv = process.env.NODE_ENV;
+        try {
+            const { scheduler } = makeScheduler();
+            const upkeep = jest
+                .spyOn(scheduler, "runOnce")
+                .mockResolvedValue(undefined);
+            const recovery = jest
+                .spyOn(scheduler, "recoverOnce")
+                .mockResolvedValue(undefined);
+            process.env.NODE_ENV = "development";
+            scheduler.onApplicationBootstrap();
+            jest.advanceTimersByTime(60 * 60_000);
+
+            // Both also run once shortly after the start.
+            expect(upkeep).toHaveBeenCalledTimes(2);
+            expect(recovery).toHaveBeenCalledTimes(7);
+
+            scheduler.onApplicationShutdown();
+            jest.advanceTimersByTime(60 * 60_000);
+            expect(upkeep).toHaveBeenCalledTimes(2);
+            expect(recovery).toHaveBeenCalledTimes(7);
+        } finally {
+            process.env.NODE_ENV = nodeEnv;
             jest.useRealTimers();
         }
     });
@@ -195,6 +234,24 @@ describe("PaymentsScheduler", () => {
         expect(JSON.stringify(logger.event.mock.calls)).not.toContain(
             "test-one",
         );
+    });
+
+    it("names the subscription on the receipt of a child charge", async () => {
+        const tax = process.env.ROBOKASSA_TAX;
+        process.env.ROBOKASSA_TAX = "none";
+        try {
+            const { scheduler, transport } = makeScheduler();
+
+            await scheduler.runOnce(now);
+
+            const [, body] = (transport.postForm as jest.Mock).mock.calls[0];
+            const receipt = new URLSearchParams(body as string).get("Receipt")!;
+            expect(JSON.parse(decodeURIComponent(receipt)).items[0].name).toBe(
+                "Подписка Своя комната на 1 месяц",
+            );
+        } finally {
+            process.env.ROBOKASSA_TAX = tax;
+        }
     });
 
     it.each([
@@ -449,9 +506,244 @@ describe("PaymentsScheduler", () => {
         });
     });
 
+    describe("a first payment without a notification", () => {
+        const unconfirmed = [{ inv_id: "1010" }];
+        const opState = (state: string, info = "", result = "0") => ({
+            status: 200,
+            body: `<OperationStateResponse><Result><Code>${result}</Code></Result>
+<State><Code>${state}</Code><StateDate>2026-12-16T12:30:00+03:00</StateDate></State><Info>${info}</Info></OperationStateResponse>`,
+        });
+        const paid = opState(
+            "100",
+            "<IncCurrLabel>BankCardPSR</IncCurrLabel><IncSum>500.00</IncSum><OutSum>500.00</OutSum>",
+        );
+
+        beforeEach(() => {
+            process.env.ROBOKASSA_TEST_MODE = "false";
+            process.env.ROBOKASSA_PASSWORD1 = "live-one";
+            process.env.ROBOKASSA_PASSWORD2 = "live-two";
+            // Lost notices are looked for whether or not renewals are on.
+            process.env.ROBOKASSA_RECURRING_ENABLED = "false";
+        });
+
+        it("is settled once Robokassa reports it paid", async () => {
+            const postForm = jest.fn().mockResolvedValue(paid);
+            const { scheduler, payments, logger } = makeScheduler(
+                database({ unconfirmed }),
+                { postForm },
+            );
+
+            await scheduler.recoverOnce(now);
+
+            const [path, body] = postForm.mock.calls[0];
+            expect(path).toBe("/Merchant/WebService/Service.asmx/OpStateExt");
+            const form = new URLSearchParams(body as string);
+            expect(form.get("InvoiceID")).toBe("1010");
+            expect(form.get("Signature")).toBe(
+                hashHex("md5", "stilfanya:1010:live-two"),
+            );
+            expect(payments.settleMissedNotice).toHaveBeenCalledWith(
+                "1010",
+                [50000, 50000],
+                "BankCardPSR",
+                new Date("2026-12-16T09:30:00.000Z"),
+            );
+            expect(logger.event).toHaveBeenCalledWith(
+                "payment.missed_notice_recovered",
+                { invId: "1010" },
+                "warn",
+            );
+        });
+
+        it("is not called recovered when the notification came first", async () => {
+            const { scheduler, payments, logger } = makeScheduler(
+                database({ unconfirmed }),
+                { postForm: jest.fn().mockResolvedValue(paid) },
+            );
+            payments.settleMissedNotice.mockResolvedValue(false);
+
+            await scheduler.recoverOnce(now);
+
+            expect(logger.event).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["not paid yet", opState("5")],
+            ["cancelled", opState("10")],
+            ["money on hold", opState("20")],
+            ["being credited", opState("50")],
+            ["returned", opState("60")],
+            ["held for a check", opState("80")],
+            ["never opened", opState("", "", "3")],
+        ])("stays pending without a word on %s", async (_label, response) => {
+            const { scheduler, query, payments, logger } = makeScheduler(
+                database({ unconfirmed }),
+                { postForm: jest.fn().mockResolvedValue(response) },
+            );
+
+            await scheduler.recoverOnce(now);
+
+            expect(payments.settleMissedNotice).not.toHaveBeenCalled();
+            // Only the note of when it was asked: the status is not touched.
+            expect(sqlOf(query)).toHaveLength(1);
+            expect(sqlOf(query)[0]).toMatch(
+                /^UPDATE "payment_order" SET "state_asked_at" = \$1\s+WHERE/,
+            );
+            expect(logger.event).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            [
+                "ECONNREFUSED",
+                () =>
+                    Promise.reject(
+                        Object.assign(new Error("connect 10.0.0.1:8443"), {
+                            code: "ECONNREFUSED",
+                        }),
+                    ),
+            ],
+            ["TypeError", () => Promise.reject(new TypeError("secret"))],
+            [
+                "HTTP 500",
+                () => Promise.resolve({ status: 500, body: "maria@example" }),
+            ],
+            ["Result.Code 1", () => Promise.resolve(opState("", "", "1"))],
+            [
+                "unreadable answer",
+                () => Promise.resolve({ status: 200, body: "<html>secret" }),
+            ],
+        ])(
+            "stays pending with one warning a run on %s",
+            async (reason, postForm) => {
+                const { scheduler, query, payments, logger } = makeScheduler(
+                    database({
+                        unconfirmed: [{ inv_id: "1010" }, { inv_id: "1011" }],
+                    }),
+                    { postForm },
+                );
+
+                await scheduler.recoverOnce(now);
+
+                expect(payments.settleMissedNotice).not.toHaveBeenCalled();
+                expect(sqlOf(query)).toHaveLength(1);
+                expect(logger.event.mock.calls).toEqual([
+                    [
+                        "payment.state_check_failed",
+                        { orders: 2, reason },
+                        "warn",
+                    ],
+                ]);
+            },
+        );
+
+        it("counts only the orders nobody answered about", async () => {
+            const { scheduler, payments, logger } = makeScheduler(
+                database({
+                    unconfirmed: ["1010", "1011", "1012", "1013"].map(
+                        (inv_id) => ({ inv_id }),
+                    ),
+                }),
+                {
+                    postForm: jest
+                        .fn()
+                        .mockResolvedValueOnce({ status: 502, body: "" })
+                        .mockResolvedValueOnce(opState("5"))
+                        .mockRejectedValueOnce(
+                            Object.assign(new Error("socket hang up"), {
+                                code: "ECONNRESET",
+                            }),
+                        )
+                        .mockResolvedValueOnce(paid),
+                },
+            );
+
+            await scheduler.recoverOnce(now);
+
+            expect(payments.settleMissedNotice).toHaveBeenCalledTimes(1);
+            expect(logger.event).toHaveBeenCalledWith(
+                "payment.state_check_failed",
+                { orders: 2, reason: "HTTP 502, ECONNRESET" },
+                "warn",
+            );
+        });
+
+        it("goes on to the next order when one cannot be settled", async () => {
+            const { scheduler, payments, logger } = makeScheduler(
+                database({
+                    unconfirmed: [{ inv_id: "1010" }, { inv_id: "1011" }],
+                }),
+                { postForm: jest.fn().mockResolvedValue(paid) },
+            );
+            payments.settleMissedNotice.mockRejectedValueOnce(
+                new ResultRejectedError("amount-mismatch"),
+            );
+
+            await scheduler.recoverOnce(now);
+
+            expect(payments.settleMissedNotice).toHaveBeenCalledTimes(2);
+            expect(logger.event).toHaveBeenCalledWith(
+                "payment.missed_notice_failed",
+                { invId: "1010", reason: "amount-mismatch" },
+                "error",
+            );
+        });
+
+        it("asks about a bounded batch of live orders, less often as they age", async () => {
+            const { scheduler, query } = makeScheduler(database());
+
+            await scheduler.recoverOnce(now);
+
+            const [sql, parameters] = query.mock.calls[0];
+            expect(parameters).toEqual([now]);
+            expect(sql).toContain(`"status" = 'pending'`);
+            expect(sql).toContain(`"previous_inv_id" IS NULL`);
+            expect(sql).toContain(`NOT "is_test"`);
+            expect(sql).toContain(
+                `"created_at" < $1::timestamptz - interval '10 minutes'`,
+            );
+            expect(sql).toContain(
+                `"created_at" > $1::timestamptz - interval '3 days'`,
+            );
+            expect(sql).toContain(`LEAST(`);
+            expect(sql).toContain("LIMIT 20");
+            // PostgreSQL refuses window functions next to FOR UPDATE, so the
+            // lock names the plain table only.
+            expect(sql).toContain("FOR UPDATE OF o SKIP LOCKED");
+            expect(sql).toMatch(/"user_id" IS NULL OR [^)]*<= 3/);
+            // Both products: no filter by product.
+            expect(sql).not.toContain(`"product"`);
+        });
+
+        it("is not looked for while the shop is in test mode", async () => {
+            process.env.ROBOKASSA_TEST_MODE = "true";
+            const { scheduler, query, transport, payments } = makeScheduler(
+                database({ unconfirmed }),
+            );
+
+            await scheduler.recoverOnce(now);
+
+            expect(query).not.toHaveBeenCalled();
+            expect(transport.postForm).not.toHaveBeenCalled();
+            expect(payments.resendTeamLetters).toHaveBeenCalledWith(now);
+        });
+
+        it("logs a database failure instead of crashing the timer", async () => {
+            const { scheduler, logger } = makeScheduler(() => {
+                throw new Error("connection lost");
+            });
+
+            await expect(scheduler.recoverOnce(now)).resolves.toBeUndefined();
+            expect(logger.event).toHaveBeenCalledWith(
+                "payment.scheduler_failed",
+                { reason: "Error" },
+                "error",
+            );
+        });
+    });
+
     it("only reminds when recurring charges are off, without charging anyone", async () => {
         process.env.ROBOKASSA_RECURRING_ENABLED = "false";
-        const { scheduler, query, mail, transport } = makeScheduler(
+        const { scheduler, query, mail, transport, logger } = makeScheduler(
             database({
                 reminders: [
                     {
@@ -475,10 +767,14 @@ describe("PaymentsScheduler", () => {
         expect(mail.send.mock.calls[0][0].subject).toBe(
             "Подписка «Своя комната» скоро закончится",
         );
+        expect(logger.event).toHaveBeenCalledWith("payment.mail_sent", {
+            kind: "subscription_reminder",
+            userId: 7,
+        });
     });
 
-    it("keeps going when a letter cannot be sent", async () => {
-        const { scheduler, mail, logger } = makeScheduler(
+    it("reminds again on the next run when a letter cannot be sent", async () => {
+        const { scheduler, query, mail, logger } = makeScheduler(
             database({
                 due: [],
                 reminders: [
@@ -491,13 +787,67 @@ describe("PaymentsScheduler", () => {
                 ],
             }),
         );
-        mail.send.mockRejectedValue(new Error("smtp down"));
+        mail.send.mockRejectedValue(
+            Object.assign(new Error("smtp down"), {
+                code: "EAUTH",
+                responseCode: 535,
+                command: "AUTH PLAIN",
+            }),
+        );
 
         await expect(scheduler.runOnce(now)).resolves.toBeUndefined();
         expect(logger.event).toHaveBeenCalledWith(
             "payment.mail_failed",
-            { kind: "subscription_reminder", reason: "Error" },
+            {
+                kind: "subscription_reminder",
+                reason: "Error",
+                code: "EAUTH",
+                responseCode: 535,
+                command: "AUTH PLAIN",
+            },
             "error",
+        );
+        const release = query.mock.calls.find(([sql]: [string]) =>
+            sql.includes(`SET "reminder_sent_for" = NULL`),
+        );
+        // Compared in the database: a JS date would lose the microseconds.
+        expect(release?.[0]).toContain(`"reminder_sent_for" = "active_until"`);
+        expect(release?.[1]).toEqual([7, now]);
+    });
+
+    it("reminds the others when one mark cannot be released", async () => {
+        const answer = database({
+            due: [],
+            reminders: [7, 8].map((user_id) => ({
+                user_id,
+                active_until: activeUntil,
+                email: `user${user_id}@example.com`,
+                name: "Мария",
+            })),
+        });
+        const { scheduler, mail, logger } = makeScheduler((sql, parameters) => {
+            if (sql.includes(`SET "reminder_sent_for" = NULL`)) {
+                throw new Error("connection lost");
+            }
+            return answer(sql, parameters);
+        });
+        mail.send.mockRejectedValueOnce(new Error("smtp down"));
+
+        await scheduler.runOnce(now);
+
+        expect(mail.send.mock.calls.map(([letter]) => letter.to)).toEqual([
+            "user7@example.com",
+            "user8@example.com",
+        ]);
+        expect(logger.event).toHaveBeenCalledWith(
+            "payment.reminder_release_failed",
+            { userId: 7, reason: "Error" },
+            "error",
+        );
+        expect(logger.event).not.toHaveBeenCalledWith(
+            "payment.scheduler_failed",
+            expect.anything(),
+            expect.anything(),
         );
     });
 

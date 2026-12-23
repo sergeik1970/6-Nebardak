@@ -67,7 +67,11 @@ export class RelayRobokassaTransport implements RobokassaTransport {
                 },
             );
             outgoing.on("timeout", () =>
-                outgoing.destroy(new Error("Robokassa request timed out")),
+                outgoing.destroy(
+                    Object.assign(new Error("Robokassa request timed out"), {
+                        code: "ETIMEDOUT",
+                    }),
+                ),
             );
             outgoing.on("error", reject);
             outgoing.end(body);

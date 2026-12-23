@@ -8,11 +8,16 @@ import {
 import { DataSource } from "typeorm";
 import { getPaymentsConfig, PaymentsConfig } from "../config/payments.config";
 import { getRuntimeConfig } from "../config/runtime.config";
+import { mailErrorDetails } from "../services/MailService/mail-error";
 import { MailService } from "../services/MailService/mail.service";
 import { MailMessage } from "../services/MailService/mail-templates";
 import { OperationalLogger } from "../services/OperationalLogger/operational-logger.service";
 import { renewalFailedEmail, subscriptionReminderEmail } from "./payment-mails";
-import { PaymentsService, SHP_PRODUCT } from "./payments.service";
+import {
+    PaymentsService,
+    ResultRejectedError,
+    SHP_PRODUCT,
+} from "./payments.service";
 import { PAYMENT_PRODUCTS } from "./products";
 import {
     buildOpStateForm,
@@ -31,6 +36,12 @@ import {
 
 const RUN_INTERVAL_MS = 60 * 60_000;
 const FIRST_RUN_DELAY_MS = 2 * 60_000;
+/** More often than the upkeep: somebody has paid and is waiting. */
+const RECOVERY_INTERVAL_MS = 10 * 60_000;
+/** Most unpaid orders are abandoned checkouts, so the questions are rationed. */
+const STATE_QUESTIONS_PER_RUN = 20;
+/** Of these, so that one account cannot use up all the questions. */
+const STATE_QUESTIONS_PER_ACCOUNT = 3;
 /** Three daily attempts in a row, then auto-renewal is switched off. */
 export const MAX_FAILED_CHARGES = 3;
 const CHARGES_PER_RUN = 100;
@@ -73,6 +84,10 @@ function mutationRows<T>(result: unknown): T[] {
  * A charge whose outcome is unknown (no notification, a lost answer) is
  * asked about through OpStateExt and never repeated before Robokassa says
  * it failed, so a late notification cannot lead to a second debit.
+ *
+ * Every ten minutes it also looks after customers who have already paid: a
+ * first payment whose notification was lost, and letters to the team that
+ * did not go out. That part does not depend on auto-renewal.
  */
 @Injectable()
 export class PaymentsScheduler
@@ -96,9 +111,12 @@ export class PaymentsScheduler
         }
 
         const run = () => void this.runOnce();
+        const recover = () => void this.recoverOnce();
         this.timers = [
             setTimeout(run, FIRST_RUN_DELAY_MS),
             setInterval(run, RUN_INTERVAL_MS),
+            setTimeout(recover, FIRST_RUN_DELAY_MS),
+            setInterval(recover, RECOVERY_INTERVAL_MS),
         ];
         this.timers.forEach((timer) => timer.unref());
     }
@@ -124,6 +142,120 @@ export class PaymentsScheduler
                 "payment.scheduler_failed",
                 { reason: error instanceof Error ? error.name : "unknown" },
                 "error",
+            );
+        }
+    }
+
+    async recoverOnce(now = new Date()): Promise<void> {
+        const config = getPaymentsConfig();
+        if (!config) return;
+
+        try {
+            // OpStateExt knows nothing of test payments.
+            if (!config.testMode) await this.settleMissedNotices(now, config);
+            await this.payments.resendTeamLetters(now);
+        } catch (error) {
+            this.logger.event(
+                "payment.scheduler_failed",
+                { reason: error instanceof Error ? error.name : "unknown" },
+                "error",
+            );
+        }
+    }
+
+    /**
+     * First payments still pending after ten minutes: when Robokassa says one
+     * is paid, its notification was lost and the order is settled now. Any
+     * other answer changes nothing, because the client may still pay or the
+     * notification may still come. When Robokassa could not be asked, one
+     * warning a run says so: a client who has paid may be waiting.
+     *
+     * An order is asked about again once its age has grown by half, but at
+     * least every 6 hours, up to 3 days: about 20 questions in all. Only the
+     * newest unpaid orders of an account count; those of deleted accounts
+     * belong to nobody and all count. Noting the time before asking keeps two
+     * runs from asking the same question. ARRAY makes the locking subquery run
+     * once, so the limit really holds. The lock is on "o" alone: PostgreSQL
+     * does not lock rows that a window function has numbered.
+     */
+    private async settleMissedNotices(
+        now: Date,
+        config: PaymentsConfig,
+    ): Promise<void> {
+        const asked = mutationRows<{ inv_id: string }>(
+            await this.dataSource.query(
+                `UPDATE "payment_order" SET "state_asked_at" = $1
+                 WHERE "id" = ANY (ARRAY(
+                     SELECT o."id" FROM "payment_order" o
+                     JOIN (
+                         SELECT "id", "user_id", row_number() OVER (
+                             PARTITION BY "user_id"
+                             ORDER BY "created_at" DESC, "inv_id" DESC
+                         ) AS "place"
+                         FROM "payment_order"
+                         WHERE "previous_inv_id" IS NULL AND "status" = 'pending'
+                           AND NOT "is_test"
+                           AND "created_at" < $1::timestamptz - interval '10 minutes'
+                           AND "created_at" > $1::timestamptz - interval '3 days'
+                     ) recent ON recent."id" = o."id"
+                     WHERE (recent."user_id" IS NULL OR recent."place" <= ${STATE_QUESTIONS_PER_ACCOUNT})
+                       AND o."status" = 'pending'
+                       AND (o."state_asked_at" IS NULL OR
+                            $1::timestamptz - o."state_asked_at" >=
+                                LEAST(($1::timestamptz - o."created_at") / 3, interval '6 hours'))
+                     ORDER BY o."state_asked_at" NULLS FIRST, o."created_at"
+                     LIMIT ${STATE_QUESTIONS_PER_RUN}
+                     FOR UPDATE OF o SKIP LOCKED
+                 ))
+                 RETURNING "inv_id"`,
+                [now],
+            ),
+        );
+
+        const unanswered: string[] = [];
+        for (const order of asked) {
+            const invId = String(order.inv_id);
+            const state = await this.opState(config, invId);
+            if (state.kind === "unanswered") unanswered.push(state.reason);
+            if (state.kind !== "paid") continue;
+            try {
+                const recovered = await this.payments.settleMissedNotice(
+                    invId,
+                    state.amounts,
+                    state.paymentMethod,
+                    state.stateDate,
+                );
+                if (recovered) {
+                    this.logger.event(
+                        "payment.missed_notice_recovered",
+                        { invId },
+                        "warn",
+                    );
+                }
+            } catch (error) {
+                this.logger.event(
+                    "payment.missed_notice_failed",
+                    {
+                        invId,
+                        reason:
+                            error instanceof ResultRejectedError
+                                ? error.reason
+                                : error instanceof Error
+                                  ? error.name
+                                  : "unknown",
+                    },
+                    "error",
+                );
+            }
+        }
+        if (unanswered.length > 0) {
+            this.logger.event(
+                "payment.state_check_failed",
+                {
+                    orders: unanswered.length,
+                    reason: [...new Set(unanswered)].join(", "),
+                },
+                "warn",
             );
         }
     }
@@ -203,6 +335,7 @@ export class PaymentsScheduler
                     link: `${origin}/pricing`,
                 }),
                 "renewal_failed",
+                row.user_id,
             );
         }
     }
@@ -258,7 +391,7 @@ export class PaymentsScheduler
         );
         const origin = getRuntimeConfig().publicOrigin;
         for (const row of mutationRows<UserLetterRow>(result)) {
-            await this.send(
+            const sent = await this.send(
                 subscriptionReminderEmail({
                     to: row.email,
                     name: row.name,
@@ -266,7 +399,27 @@ export class PaymentsScheduler
                     link: `${origin}/pricing`,
                 }),
                 "subscription_reminder",
+                row.user_id,
             );
+            if (sent) continue;
+            // The next run tries again, unless the end date has moved since.
+            try {
+                await this.dataSource.query(
+                    `UPDATE "subscription" SET "reminder_sent_for" = NULL, "updated_at" = $2
+                     WHERE "user_id" = $1 AND "reminder_sent_for" = "active_until"`,
+                    [row.user_id, now],
+                );
+            } catch (error) {
+                // This client gets no reminder; the others still do.
+                this.logger.event(
+                    "payment.reminder_release_failed",
+                    {
+                        userId: row.user_id,
+                        reason: error instanceof Error ? error.name : "unknown",
+                    },
+                    "error",
+                );
+            }
         }
     }
 
@@ -318,7 +471,7 @@ export class PaymentsScheduler
             previousInvoiceId: previousInvId,
             description: product.description,
             receiptJson: buildReceipt(config.receipt, {
-                name: product.title,
+                name: product.description,
                 kopecks: product.amountKopecks,
             }),
             shp: { [SHP_PRODUCT]: product.id },
@@ -391,7 +544,7 @@ export class PaymentsScheduler
         );
     }
 
-    /** Robokassa's own record of an invoice; any trouble reads as unknown. */
+    /** Robokassa's own record of an invoice; any trouble reads as unanswered. */
     private async opState(
         config: PaymentsConfig,
         invId: string,
@@ -408,9 +561,14 @@ export class PaymentsScheduler
             );
             return response.status === 200
                 ? parseOpState(response.body)
-                : { kind: "unknown" };
-        } catch {
-            return { kind: "unknown" };
+                : { kind: "unanswered", reason: `HTTP ${response.status}` };
+        } catch (error) {
+            return {
+                kind: "unanswered",
+                reason:
+                    (error as NodeJS.ErrnoException | undefined)?.code ??
+                    (error instanceof Error ? error.name : "unknown"),
+            };
         }
     }
 
@@ -424,18 +582,23 @@ export class PaymentsScheduler
         return this.transport;
     }
 
-    private async send(message: MailMessage, kind: string): Promise<void> {
+    /** False when the mail server did not take the letter. */
+    private async send(
+        message: MailMessage,
+        kind: string,
+        userId: number,
+    ): Promise<boolean> {
         try {
             await this.mail.send(message);
         } catch (error) {
             this.logger.event(
                 "payment.mail_failed",
-                {
-                    kind,
-                    reason: error instanceof Error ? error.name : "unknown",
-                },
+                { kind, ...mailErrorDetails(error) },
                 "error",
             );
+            return false;
         }
+        this.logger.event("payment.mail_sent", { kind, userId });
+        return true;
     }
 }

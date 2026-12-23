@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/services/apiClient";
 import type { PaymentOrder } from "@/shared/lib/payments/api";
 import {
+    canExtendSubscription,
     formatRuDate,
     isPlausibleContact,
     orderErrorMessage,
@@ -85,6 +86,12 @@ describe("waiting for Robokassa's confirmation", () => {
         expect(wait).not.toHaveBeenCalled();
     });
 
+    it("does not wait for ever for a silent server", async () => {
+        const load = () => new Promise<PaymentOrder>(() => undefined);
+
+        await expect(pollOrder(1001, { load, timeoutMs: 10 })).rejects.toThrow();
+    });
+
     it("passes errors on and explains them in Russian", async () => {
         const failure = new ApiError(404, "Not Found");
         await expect(pollOrder(1001, { load: () => Promise.reject(failure) })).rejects.toBe(
@@ -95,6 +102,30 @@ describe("waiting for Robokassa's confirmation", () => {
             "Войдите в аккаунт, с которого оплачивали заказ.",
         );
         expect(orderErrorMessage(new Error("boom"))).toMatch(/^Не удалось узнать/);
+        // The server's own words for a crash are English and say nothing to a customer.
+        expect(orderErrorMessage(new ApiError(500, "Internal server error"))).toMatch(
+            /^Не удалось узнать/,
+        );
+    });
+});
+
+describe("early extension", () => {
+    const status = { active: true, activeUntil: "2027-01-10T09:00:00.000Z", autoRenew: false };
+
+    it("is offered only while the subscription runs and nothing renews it", () => {
+        expect(canExtendSubscription({ ...status, recurringAvailable: false })).toBe(true);
+        expect(canExtendSubscription({ ...status, recurringAvailable: true })).toBe(true);
+        expect(
+            canExtendSubscription({ ...status, autoRenew: true, recurringAvailable: true }),
+        ).toBe(false);
+        // The server charges nobody while recurring payments are switched off.
+        expect(
+            canExtendSubscription({ ...status, autoRenew: true, recurringAvailable: false }),
+        ).toBe(true);
+        expect(canExtendSubscription({ ...status, active: false, recurringAvailable: false })).toBe(
+            false,
+        );
+        expect(canExtendSubscription(null)).toBe(false);
     });
 });
 

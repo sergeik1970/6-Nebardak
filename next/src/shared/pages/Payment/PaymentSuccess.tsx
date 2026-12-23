@@ -6,7 +6,9 @@ import { useAuthModal } from "@/contexts/AuthModalContext";
 import { getSubscription, type PaymentOrder } from "@/shared/lib/payments/api";
 import AuthPageShell from "../Auth/AuthPageShell";
 import DesignerRequestForm from "./DesignerRequestForm";
+import { DoNotPayAgain, SendPlanFile } from "./OrderNotes";
 import {
+    ANSWER_TIMEOUT_MS,
     formatRuDate,
     orderErrorMessage,
     paymentsAvailable,
@@ -27,6 +29,8 @@ export type SuccessState =
 
 export interface PaymentSuccessViewProps {
     state: SuccessState;
+    /** The order in question; null until the address is read or when it names none. */
+    invId: number | null;
     defaultName?: string;
     designerFormSent: boolean;
     onDesignerFormSent: () => void;
@@ -79,6 +83,7 @@ const PaidDesignerService: React.FC<{
                         ? "Заявка отправлена. Специалист свяжется с вами в ближайшее время."
                         : `Заявка по заказу №${order.invId} уже у нас. Специалист свяжется с вами.`}
                 </p>
+                <SendPlanFile invId={order.invId} />
                 <p className={styles.text}>Подтверждение и чек придут на почту.</p>
                 <div className={styles.actions}>
                     <Link className={styles.primary} href="/planner">
@@ -104,6 +109,7 @@ const PaidDesignerService: React.FC<{
 
 export const PaymentSuccessView: React.FC<PaymentSuccessViewProps> = ({
     state,
+    invId,
     defaultName,
     designerFormSent,
     onDesignerFormSent,
@@ -147,6 +153,7 @@ export const PaymentSuccessView: React.FC<PaymentSuccessViewProps> = ({
                     <p className={styles.text}>
                         Войдите в аккаунт, с которого оплачивали заказ, чтобы увидеть его состояние.
                     </p>
+                    <DoNotPayAgain invId={invId} />
                     <div className={styles.actions}>
                         <button className={styles.primary} onClick={onSignIn} type="button">
                             Войти
@@ -155,7 +162,12 @@ export const PaymentSuccessView: React.FC<PaymentSuccessViewProps> = ({
                 </>
             );
         case "checking":
-            return <p className={styles.text}>Проверяем оплату…</p>;
+            return (
+                <>
+                    <p className={styles.text}>Проверяем оплату…</p>
+                    {invId !== null ? <DoNotPayAgain invId={invId} /> : null}
+                </>
+            );
         case "pending":
             return (
                 <>
@@ -163,6 +175,7 @@ export const PaymentSuccessView: React.FC<PaymentSuccessViewProps> = ({
                         Платёж ещё обрабатывается. Обычно это занимает до минуты; когда он пройдёт,
                         на почту придёт чек.
                     </p>
+                    <DoNotPayAgain invId={invId} />
                     <div className={styles.actions}>
                         <button className={styles.primary} onClick={onRetry} type="button">
                             Проверить ещё раз
@@ -176,9 +189,10 @@ export const PaymentSuccessView: React.FC<PaymentSuccessViewProps> = ({
                     <p className={`${styles.status} ${styles.error}`} role="alert">
                         {state.message}
                     </p>
+                    <DoNotPayAgain invId={invId} />
                     <div className={styles.actions}>
                         <button className={styles.primary} onClick={onRetry} type="button">
-                            Попробовать ещё раз
+                            Проверить ещё раз
                         </button>
                     </div>
                 </>
@@ -232,12 +246,14 @@ const PaymentSuccess: React.FC = () => {
     useCleanPaymentUrl(invId);
 
     useEffect(() => {
-        if (!paymentsAvailable || invId === undefined || isLoading) return;
+        if (!paymentsAvailable || invId === undefined) return;
+        // Asked again while the session still hangs, the server reads the cookie itself.
+        if (isLoading && attempt === 0) return;
         if (invId === null) {
             setState({ kind: "missing" });
             return;
         }
-        if (!signedIn) {
+        if (!isLoading && !signedIn) {
             setState({ kind: "signin" });
             return;
         }
@@ -268,12 +284,24 @@ const PaymentSuccess: React.FC = () => {
         return () => controller.abort();
     }, [invId, isLoading, signedIn, attempt]);
 
+    // The session may hang too; a late answer still starts the check above.
+    const sessionPending = paymentsAvailable && Boolean(invId) && isLoading && attempt === 0;
+    useEffect(() => {
+        if (!sessionPending) return;
+        const timer = setTimeout(
+            () => setState({ kind: "error", message: orderErrorMessage(null) }),
+            ANSWER_TIMEOUT_MS,
+        );
+        return () => clearTimeout(timer);
+    }, [sessionPending]);
+
     return (
         <AuthPageShell title="Оплата заказа" eyebrow="Оплата" heading="Оплата заказа">
             <div aria-live="polite">
                 <PaymentSuccessView
                     defaultName={user?.name}
                     designerFormSent={designerFormSent}
+                    invId={invId ?? null}
                     onDesignerFormSent={() => setDesignerFormSent(true)}
                     onRetry={() => setAttempt((value) => value + 1)}
                     onSignIn={openAuthModal}

@@ -23,7 +23,8 @@ export type PaymentOrderStatus = (typeof PAYMENT_ORDER_STATUSES)[number];
 /**
  * One Robokassa invoice. An accounting record: the API never deletes it, and
  * it outlives the account (the buyer's email is kept as a snapshot).
- * Mirrors migrations/1797000000000-CreatePayments.ts.
+ * Mirrors migrations/1797000000000-CreatePayments.ts and
+ * migrations/1798000000000-AddPaymentFollowUps.ts.
  */
 @Entity({ name: "payment_order" })
 @Check(
@@ -90,4 +91,19 @@ export class PaymentOrder {
 
     @Column({ name: "paid_at", type: "timestamptz", nullable: true })
     paidAt: Date | null;
+
+    /** The team's letter about a paid refinement went out. */
+    @Column({ name: "team_notified_at", type: "timestamptz", nullable: true })
+    teamNotifiedAt: Date | null;
+
+    /** When Robokassa was last asked about a first payment without a notification. */
+    @Column({ name: "state_asked_at", type: "timestamptz", nullable: true })
+    stateAskedAt: Date | null;
+
+    /**
+     * infra/orders.sh ended this month after a refund. The order itself stays
+     * paid: it is an accounting record.
+     */
+    @Column({ name: "access_closed_at", type: "timestamptz", nullable: true })
+    accessClosedAt: Date | null;
 }

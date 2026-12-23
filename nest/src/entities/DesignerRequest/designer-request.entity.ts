@@ -16,7 +16,8 @@ export type PriceSegment = (typeof PRICE_SEGMENTS)[number];
 
 /**
  * The client's brief for a paid professional refinement: one per order.
- * Mirrors migrations/1797000000000-CreatePayments.ts.
+ * Mirrors migrations/1797000000000-CreatePayments.ts and
+ * migrations/1798000000000-AddPaymentFollowUps.ts.
  */
 @Entity({ name: "designer_request" })
 @Check(
@@ -64,4 +65,8 @@ export class DesignerRequest {
 
     @CreateDateColumn({ name: "created_at", type: "timestamptz" })
     createdAt: Date;
+
+    /** The team's letter with this brief went out. */
+    @Column({ name: "team_notified_at", type: "timestamptz", nullable: true })
+    teamNotifiedAt: Date | null;
 }

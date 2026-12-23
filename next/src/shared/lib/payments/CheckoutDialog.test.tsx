@@ -176,6 +176,27 @@ describe("CheckoutDialog", () => {
         expect(needsRecurringConsent(subscription, null)).toBe(false);
     });
 
+    it("says where the month goes when a running subscription is extended", () => {
+        const plain = render({ extending: true });
+
+        expect(plain).toContain("Месяц добавится к текущей дате окончания подписки.");
+        expect(plain).not.toContain("автопродление");
+        expect(plain).toContain("Доступ на месяц без автосписания");
+        // The subscriber already has the room: no pitch to build one.
+        expect(plain).not.toContain("Постройте в планировщике свою комнату");
+
+        // The server takes no payment without the consent, so auto-renewal comes with it.
+        const renewing = render({ extending: true, recurringAvailable: true });
+        expect(renewing).toContain("После оплаты включится автопродление.");
+        expect(renewing).toContain("Согласен на ежемесячное автосписание");
+
+        // Until the terms are known, nothing is said about auto-renewal.
+        expect(render({ extending: true, recurringAvailable: null })).not.toContain(
+            "автопродление",
+        );
+        expect(render()).not.toContain("Месяц добавится");
+    });
+
     it("asks only for the offer for the professional refinement", () => {
         const markup = render({ product: designer, recurringAvailable: true });
 

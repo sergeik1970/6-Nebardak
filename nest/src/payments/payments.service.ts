@@ -7,8 +7,10 @@ import {
 import { DataSource, EntityManager } from "typeorm";
 import { getPaymentsConfig, PaymentsConfig } from "../config/payments.config";
 import { getRuntimeConfig } from "../config/runtime.config";
+import { PriceSegment } from "../entities/DesignerRequest/designer-request.entity";
 import { PaymentOrderStatus } from "../entities/PaymentOrder/payment-order.entity";
 import { User } from "../entities/User/user.entity";
+import { mailErrorDetails } from "../services/MailService/mail-error";
 import { MailService } from "../services/MailService/mail.service";
 import { MailMessage } from "../services/MailService/mail-templates";
 import { OperationalLogger } from "../services/OperationalLogger/operational-logger.service";
@@ -36,6 +38,13 @@ import {
 
 export const SHP_PRODUCT = "Shp_product";
 const INV_ID_PATTERN = /^[1-9]\d{0,17}$/;
+/** Younger letters may still be on their way from the request that wrote them. */
+const TEAM_LETTER_DELAY = "5 minutes";
+/** After two weeks the client has long been answered some other way. */
+const TEAM_LETTER_MAX_AGE = "14 days";
+const TEAM_LETTERS_PER_RUN = 20;
+/** How far Robokassa's clock may be behind ours. */
+const CLOCK_DIFFERENCE_MS = 60 * 60_000;
 
 /** Why a ResultURL notification was refused; logged, never echoed. */
 export type ResultRejection =
@@ -44,7 +53,8 @@ export type ResultRejection =
     | "unknown-order"
     | "amount-mismatch"
     | "product-mismatch"
-    | "mode-mismatch";
+    | "mode-mismatch"
+    | "date-mismatch";
 
 export class ResultRejectedError extends Error {
     constructor(readonly reason: ResultRejection) {
@@ -85,6 +95,21 @@ interface OrderRow {
     recurring_parent: boolean;
     previous_inv_id: string | null;
     project_id: string | null;
+    created_at: Date;
+}
+
+type TeamLetter = "designer_order_team" | "designer_request_team";
+
+interface DesignerRequestRow {
+    inv_id: string;
+    is_test: boolean;
+    client_email: string;
+    price_segment: PriceSegment;
+    contact_name: string;
+    contact: string;
+    contact_time: string | null;
+    comment: string | null;
+    project_id: string | null;
 }
 
 interface PaidSubscription {
@@ -100,7 +125,7 @@ function mutationRows<T>(result: unknown): T[] {
 }
 
 const ORDER_COLUMNS = `"id", "inv_id", "user_id", "user_email", "product", "amount_kopecks",
-    "status", "is_test", "recurring_parent", "previous_inv_id", "project_id"`;
+    "status", "is_test", "recurring_parent", "previous_inv_id", "project_id", "created_at"`;
 
 /**
  * Orders, Robokassa's payment confirmation and what a payment unlocks. Only
@@ -159,7 +184,7 @@ export class PaymentsService {
             email: user.email,
             testMode: config.testMode,
             receiptJson: buildReceipt(config.receipt, {
-                name: product.title,
+                name: product.description,
                 kopecks: product.amountKopecks,
             }),
             recurring: recurringParent,
@@ -241,13 +266,53 @@ export class PaymentsService {
         });
     }
 
-    /** Marks an order paid once and grants what it bought. */
+    /**
+     * A first payment whose ResultURL never came, but which OpStateExt
+     * reports as paid. Live shop only: OpStateExt does not know test
+     * payments. False when a notification has settled the order meanwhile.
+     *
+     * A database restored from a copy gives out some invoice numbers again,
+     * and Robokassa then reports the old payment. One made before the order
+     * is not the payment for it; without a readable date it is accepted.
+     */
+    async settleMissedNotice(
+        invId: string,
+        amounts: number[],
+        paymentMethod: string | null,
+        paidAt: Date | null,
+    ): Promise<boolean> {
+        const config = this.config();
+        return this.settle(invId, config, paymentMethod, (order) => {
+            if (
+                order.previous_inv_id !== null ||
+                order.is_test ||
+                config.testMode
+            ) {
+                throw new ResultRejectedError("mode-mismatch");
+            }
+            if (
+                paidAt &&
+                paidAt.getTime() <
+                    new Date(order.created_at).getTime() - CLOCK_DIFFERENCE_MS
+            ) {
+                throw new ResultRejectedError("date-mismatch");
+            }
+            if (!amounts.includes(order.amount_kopecks)) {
+                throw new ResultRejectedError("amount-mismatch");
+            }
+        });
+    }
+
+    /**
+     * Marks an order paid once and grants what it bought. False when it was
+     * paid already.
+     */
     private async settle(
         invId: string,
         config: PaymentsConfig,
         paymentMethod: string | null,
         check: (order: OrderRow) => void,
-    ): Promise<void> {
+    ): Promise<boolean> {
         const paid = await this.dataSource.transaction(async (manager) => {
             const orders: OrderRow[] = await manager.query(
                 `SELECT ${ORDER_COLUMNS} FROM "payment_order"
@@ -260,10 +325,13 @@ export class PaymentsService {
             if (order.status === "paid") return null;
 
             // Robokassa's confirmation is the truth: even a child charge we
-            // had given up on as failed becomes paid once it arrives.
+            // had given up on as failed becomes paid once it arrives. The
+            // team has not heard of it yet, even if the migration marked the
+            // unpaid order as notified.
             await manager.query(
                 `UPDATE "payment_order"
-                 SET "status" = 'paid', "paid_at" = now(), "payment_method" = $2
+                 SET "status" = 'paid', "paid_at" = now(), "payment_method" = $2,
+                     "team_notified_at" = NULL
                  WHERE "id" = $1 AND "status" <> 'paid'`,
                 [order.id, paymentMethod],
             );
@@ -276,7 +344,7 @@ export class PaymentsService {
 
         if (!paid) {
             this.logger.event("payment.result_repeated", { invId });
-            return;
+            return false;
         }
         this.logger.event("payment.paid", {
             invId,
@@ -287,6 +355,7 @@ export class PaymentsService {
         });
         // Letters must not delay Robokassa's answer or undo the payment.
         void this.notifyPaid(paid.order, paid.subscription, config);
+        return true;
     }
 
     async getOrder(userId: number, invId: string): Promise<OrderView> {
@@ -371,8 +440,9 @@ export class PaymentsService {
              FROM "payment_order" o
              WHERE o."inv_id" = $1 AND o."user_id" = $2
                AND o."product" = 'designer_service' AND o."status" = 'paid'
+               AND (NOT o."is_test" OR $9::boolean)
              ON CONFLICT ("order_id") DO NOTHING
-             RETURNING "project_id"`,
+             RETURNING "id"`,
             [
                 invId,
                 user.id,
@@ -382,19 +452,31 @@ export class PaymentsService {
                 dto.contactTime ?? null,
                 dto.comment ?? null,
                 dto.projectId ?? null,
+                config.testMode,
             ],
         );
-        const inserted = mutationRows<{ project_id: string | null }>(result);
+        const inserted = mutationRows<{ id: string }>(result);
         if (inserted.length === 0) {
-            const existing: Array<{ id: string }> = await this.dataSource.query(
-                `SELECT r."id" FROM "designer_request" r
-                 JOIN "payment_order" o ON o."id" = r."order_id"
-                 WHERE o."inv_id" = $1 AND o."user_id" = $2`,
+            const orders: Array<{
+                is_test: boolean;
+                request_id: string | null;
+            }> = await this.dataSource.query(
+                `SELECT o."is_test", r."id" AS "request_id"
+                 FROM "payment_order" o
+                 LEFT JOIN "designer_request" r ON r."order_id" = o."id"
+                 WHERE o."inv_id" = $1 AND o."user_id" = $2
+                   AND o."product" = 'designer_service' AND o."status" = 'paid'`,
                 [invId, user.id],
             );
-            if (existing.length > 0) {
+            if (orders[0]?.request_id) {
                 throw new ConflictException(
                     "Анкета по этому заказу уже отправлена",
+                );
+            }
+            // No money came for a test order, so nobody works on it.
+            if (orders[0]?.is_test && !config.testMode) {
+                throw new ConflictException(
+                    "Это тестовый заказ: денег за него не брали, поэтому анкету по нему мы не примем. Чтобы заказать доработку, оплатите её заново.",
                 );
             }
             throw new NotFoundException("Оплаченный заказ не найден");
@@ -404,23 +486,143 @@ export class PaymentsService {
             invId,
             userId: user.id,
         });
-        if (config.notifyEmail) {
-            await this.send(
-                designerRequestTeamEmail({
-                    to: config.notifyEmail,
-                    invId,
-                    clientEmail: user.email,
-                    priceSegment: dto.priceSegment,
-                    contactName: dto.contactName,
-                    contact: dto.contact,
-                    contactTime: dto.contactTime ?? null,
-                    comment: dto.comment ?? null,
-                    projectId: inserted[0].project_id,
-                }),
-                "designer_request_team",
-                invId,
+        await this.notifyTeam("designer_request_team", inserted[0].id, config);
+    }
+
+    /**
+     * Letters to the team that did not go out when the order was paid or the
+     * brief was sent, e.g. while SMTP was down.
+     */
+    async resendTeamLetters(now: Date): Promise<void> {
+        const config = this.config();
+        const missing: Array<{ kind: TeamLetter; id: string }> =
+            await this.dataSource.query(
+                `(SELECT 'designer_order_team' AS "kind", "id" FROM "payment_order"
+                  WHERE "product" = 'designer_service' AND "status" = 'paid'
+                    AND "team_notified_at" IS NULL
+                    AND "paid_at" < $1::timestamptz - interval '${TEAM_LETTER_DELAY}'
+                    AND "paid_at" > $1::timestamptz - interval '${TEAM_LETTER_MAX_AGE}'
+                  ORDER BY "paid_at" LIMIT ${TEAM_LETTERS_PER_RUN})
+                 UNION ALL
+                 (SELECT 'designer_request_team' AS "kind", "id" FROM "designer_request"
+                  WHERE "team_notified_at" IS NULL
+                    AND "created_at" < $1::timestamptz - interval '${TEAM_LETTER_DELAY}'
+                    AND "created_at" > $1::timestamptz - interval '${TEAM_LETTER_MAX_AGE}'
+                  ORDER BY "created_at" LIMIT ${TEAM_LETTERS_PER_RUN})`,
+                [now],
+            );
+        for (const letter of missing) {
+            await this.notifyTeam(letter.kind, letter.id, config);
+        }
+    }
+
+    /**
+     * One letter to the team about a paid order or a brief, marked as sent
+     * only after the mail server took it. The advisory lock keeps two runs
+     * from sending the same letter at once; unlike a row lock it does not
+     * hold up Robokassa's notification or the client's form meanwhile.
+     */
+    private async notifyTeam(
+        kind: TeamLetter,
+        id: string,
+        config: PaymentsConfig,
+    ): Promise<void> {
+        const to = config.notifyEmail;
+        if (!to) return;
+        try {
+            await this.dataSource.transaction(async (manager) => {
+                const lock: Array<{ locked: boolean }> = await manager.query(
+                    `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS "locked"`,
+                    [`${kind}:${id}`],
+                );
+                if (!lock[0]?.locked) return;
+                // Read after the lock: the previous holder may have sent it.
+                const letter =
+                    kind === "designer_order_team"
+                        ? await this.orderTeamLetter(manager, id, to)
+                        : await this.requestTeamLetter(manager, id, to);
+                if (!letter) return;
+                if (!(await this.send(letter.message, kind, letter.invId))) {
+                    return;
+                }
+                const table =
+                    kind === "designer_order_team"
+                        ? "payment_order"
+                        : "designer_request";
+                await manager.query(
+                    `UPDATE "${table}" SET "team_notified_at" = now() WHERE "id" = $1`,
+                    [id],
+                );
+            });
+        } catch (error) {
+            this.logger.event(
+                "payment.notify_failed",
+                { kind, ...mailErrorDetails(error) },
+                "error",
             );
         }
+    }
+
+    private async orderTeamLetter(
+        manager: EntityManager,
+        id: string,
+        to: string,
+    ): Promise<{ message: MailMessage; invId: string } | null> {
+        const rows: OrderRow[] = await manager.query(
+            `SELECT ${ORDER_COLUMNS} FROM "payment_order" o
+             WHERE o."id" = $1 AND o."team_notified_at" IS NULL`,
+            [id],
+        );
+        const order = rows[0];
+        if (!order) return null;
+        const invId = String(order.inv_id);
+        return {
+            invId,
+            message: designerOrderTeamEmail({
+                to,
+                invId,
+                amountRub: order.amount_kopecks / 100,
+                clientEmail: order.user_email,
+                projectId: order.project_id,
+                isTest: order.is_test,
+            }),
+        };
+    }
+
+    private async requestTeamLetter(
+        manager: EntityManager,
+        id: string,
+        to: string,
+    ): Promise<{ message: MailMessage; invId: string } | null> {
+        const rows: DesignerRequestRow[] = await manager.query(
+            `SELECT o."inv_id", o."is_test",
+                    COALESCE(u."email", o."user_email") AS "client_email",
+                    r."price_segment", r."contact_name", r."contact",
+                    r."contact_time", r."comment", r."project_id"
+             FROM "designer_request" r
+             JOIN "payment_order" o ON o."id" = r."order_id"
+             LEFT JOIN "user" u ON u."id" = r."user_id"
+             WHERE r."id" = $1 AND r."team_notified_at" IS NULL`,
+            [id],
+        );
+        const request = rows[0];
+        if (!request) return null;
+        const invId = String(request.inv_id);
+        return {
+            invId,
+            message: designerRequestTeamEmail({
+                to,
+                invId,
+                clientEmail: request.client_email,
+                priceSegment: request.price_segment,
+                contactName: request.contact_name,
+                contact: request.contact,
+                contactTime: request.contact_time,
+                comment: request.comment,
+                projectId: request.project_id,
+                isTest: request.is_test,
+            }),
+        };
     }
 
     private async extendSubscription(
@@ -492,20 +694,7 @@ export class PaymentsService {
             const user = users[0];
 
             if (order.product === "designer_service") {
-                if (config.notifyEmail) {
-                    await this.send(
-                        designerOrderTeamEmail({
-                            to: config.notifyEmail,
-                            invId: order.inv_id,
-                            amountRub: order.amount_kopecks / 100,
-                            clientEmail: order.user_email,
-                            projectId: order.project_id,
-                            isTest: order.is_test,
-                        }),
-                        "designer_order_team",
-                        order.inv_id,
-                    );
-                }
+                await this.notifyTeam("designer_order_team", order.id, config);
                 if (user) {
                     await this.send(
                         designerOrderClientEmail({
@@ -537,33 +726,30 @@ export class PaymentsService {
         } catch (error) {
             this.logger.event(
                 "payment.notify_failed",
-                {
-                    invId: order.inv_id,
-                    reason: error instanceof Error ? error.name : "unknown",
-                },
+                { invId: order.inv_id, ...mailErrorDetails(error) },
                 "error",
             );
         }
     }
 
+    /** False when the mail server did not take the letter. */
     private async send(
         message: MailMessage,
         kind: string,
         invId: string,
-    ): Promise<void> {
+    ): Promise<boolean> {
         try {
             await this.mail.send(message);
         } catch (error) {
             this.logger.event(
                 "payment.mail_failed",
-                {
-                    kind,
-                    invId,
-                    reason: error instanceof Error ? error.name : "unknown",
-                },
+                { kind, invId, ...mailErrorDetails(error) },
                 "error",
             );
+            return false;
         }
+        this.logger.event("payment.mail_sent", { kind, invId });
+        return true;
     }
 
     private paymentMethod(params: Record<string, string>): string | null {

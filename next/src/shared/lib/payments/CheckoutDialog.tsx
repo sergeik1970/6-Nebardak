@@ -95,6 +95,16 @@ const DESCRIPTIONS: Record<PaymentProduct["id"], string> = {
         "Специалист доработает расстановку мебели и подберёт мебель для покупки в выбранном ценовом сегменте. После оплаты заполните короткую анкету, и мы свяжемся с вами.",
 };
 
+/**
+ * What paying before the end date buys. The server sells the subscription only
+ * with the auto-debit consent once Robokassa allows it, so an extension then
+ * also turns auto-renewal on, even when the person had cancelled it.
+ */
+export const extensionNote = (recurringAvailable: boolean | null): string =>
+    recurringAvailable === true
+        ? "Месяц добавится к текущей дате окончания подписки. После оплаты включится автопродление."
+        : "Месяц добавится к текущей дате окончания подписки.";
+
 const TITLES: Record<PaymentProduct["id"], string> = {
     subscription_month: "Подписка «Своя комната»",
     designer_service: "Доработка плана профессионалом",
@@ -108,6 +118,8 @@ export interface CheckoutDialogProps {
      * null while that answer is still on its way.
      */
     recurringAvailable: boolean | null;
+    /** The subscription still runs: the payment adds a month to its end date. */
+    extending?: boolean;
     open: boolean;
     onClose: () => void;
 }
@@ -116,6 +128,7 @@ const CheckoutDialog: React.FC<CheckoutDialogProps> = ({
     product,
     projectId,
     recurringAvailable,
+    extending = false,
     open,
     onClose,
 }) => {
@@ -190,7 +203,7 @@ const CheckoutDialog: React.FC<CheckoutDialogProps> = ({
         >
             <form className={styles.form} id={formId} onSubmit={submit} noValidate>
                 <p className={styles.price}>{price}</p>
-                <p>{DESCRIPTIONS[product.id]}</p>
+                <p>{extending ? extensionNote(recurringAvailable) : DESCRIPTIONS[product.id]}</p>
                 <Checkbox
                     checked={offer}
                     className={styles.consent}

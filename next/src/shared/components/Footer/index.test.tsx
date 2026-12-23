@@ -14,6 +14,14 @@ describe("Footer", () => {
         expect(title?.[1]).toMatch(/<svg[^>]*aria-hidden="true"/);
     });
 
+    it("shows the seller's details that Robokassa's moderation looks for", () => {
+        const text = textOf(renderToStaticMarkup(<Footer />));
+
+        expect(text).toContain("Общество с ограниченной ответственностью «НПП ЮВЕЛИРСОФТ»");
+        expect(text).toContain("ИНН 4401040304, ОГРН 1034408638142");
+        expect(text).toContain("contact@stylefinder.online");
+    });
+
     it("names StilFanya in every contact label and nowhere the old brand", () => {
         const markup = renderToStaticMarkup(<Footer />);
 

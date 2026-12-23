@@ -11,10 +11,14 @@ export type PaymentProductId = (typeof PAYMENT_PRODUCT_IDS)[number];
 
 export interface PaymentProduct {
     id: PaymentProductId;
-    /** Shown on the site and printed on the receipt (at most 128 characters). */
+    /** Shown on the site. */
     title: string;
     amountKopecks: number;
-    /** Robokassa's Description: at most 100 characters, no special characters. */
+    /**
+     * Robokassa's Description and the item name on the receipt, so it has to
+     * say what was bought: at most 100 characters (the receipt allows 128),
+     * no special characters.
+     */
     description: string;
     period?: "month";
 }

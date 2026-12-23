@@ -1,0 +1,192 @@
+import { expect, test, type Page } from "@playwright/test";
+
+// What people see after Robokassa sends them back, and the early extension on
+// the prices page: the views have unit tests, this covers their wiring.
+//
+// Payments are a build-time flag, off in the regular e2e build, so this spec
+// runs like planner-paywall.spec.ts, against a build made with it on:
+//
+//   NEXT_PUBLIC_PAYMENTS_ENABLED=true NEXT_PUBLIC_AUTH_ENABLED=true \
+//     npx next dev --webpack --port 3300
+//   E2E_PAYMENTS=on PLAYWRIGHT_BASE_URL=http://127.0.0.1:3300 \
+//     npx playwright test e2e/payment-pages.spec.ts
+//
+// No API is needed: the session and the payments answers are stubbed here.
+
+test.skip(process.env.E2E_PAYMENTS !== "on", "Needs a build with NEXT_PUBLIC_PAYMENTS_ENABLED");
+
+const UNTIL = new Date(Date.now() + 20 * 24 * 3600 * 1000).toISOString();
+
+const user = {
+    id: 7,
+    name: "Анна",
+    email: "anna@example.test",
+    role: "designer",
+    emailVerified: true,
+    subscriptionActiveUntil: UNTIL,
+};
+
+const order = (status: "pending" | "paid") => ({
+    invId: 1042,
+    product: "subscription_month",
+    status,
+    amountRub: 500,
+    paidAt: status === "paid" ? new Date().toISOString() : null,
+    needsDesignerForm: false,
+});
+
+/** Stubs the API for a signed-in person with a running subscription. */
+const stubApi = async (page: Page, { autoRenew = false } = {}) => {
+    await page.route("**/api/**", (route) =>
+        route.fulfill({ status: 404, json: { message: "Not Found" } }),
+    );
+    await page.route("**/api/auth/session", (route) => route.fulfill({ json: { user } }));
+    await page.route("**/api/payments/subscription", (route) =>
+        route.fulfill({
+            json: { active: true, activeUntil: UNTIL, autoRenew, recurringAvailable: false },
+        }),
+    );
+};
+
+const main = (page: Page) => page.getByRole("main");
+const recheck = (page: Page) => main(page).getByRole("button", { name: "Проверить ещё раз" });
+
+/** Nobody knows the outcome yet: a warning with the order's number, no way to pay again. */
+const expectOutcomeUnknown = async (page: Page) => {
+    await expect(main(page)).toContainText("Не платите ещё раз: деньги не пропадут.");
+    await expect(main(page)).toContainText("укажите номер заказа 1042");
+    await expect(main(page)).not.toContainText("деньги не списаны");
+    await expect(main(page).locator("a[href^='/pricing']")).toHaveCount(0);
+};
+
+/** Skips the page's own waiting, `step` ms at a time, until it offers another check. */
+const passTimeUntilRecheck = (page: Page, step: number) =>
+    expect
+        .poll(
+            async () => {
+                await page.clock.fastForward(step);
+                return recheck(page).isVisible();
+            },
+            { intervals: [200], timeout: 30_000 },
+        )
+        .toBe(true);
+
+test("the fail page finds a payment that went through after all", async ({ page }) => {
+    await stubApi(page);
+    let paid = false;
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+    });
+    await page.route("**/api/payments/orders/1042", async (route) => {
+        await answered;
+        await route.fulfill(
+            paid
+                ? { json: order("paid") }
+                : { status: 503, json: { message: "Платежи временно недоступны." } },
+        );
+    });
+    await page.goto("/payment/fail?InvId=1042&OutSum=500.00");
+
+    await expect(main(page)).toContainText("Проверяем заказ…");
+    await expectOutcomeUnknown(page);
+
+    answer();
+    await expect(main(page).getByRole("alert")).toHaveText("Платежи временно недоступны.");
+    await expectOutcomeUnknown(page);
+
+    paid = true;
+    await recheck(page).click();
+    await expect(main(page)).toContainText("Похоже, оплата всё-таки прошла.");
+    await expect(main(page).getByRole("link", { name: "Открыть заказ" })).toHaveAttribute(
+        "href",
+        /^\/payment\/success\/?\?InvId=1042$/,
+    );
+});
+
+test("the fail page stops waiting for a silent server and lets people ask again", async ({
+    page,
+}) => {
+    await page.clock.install();
+    await stubApi(page);
+    let silent = true;
+    await page.route("**/api/payments/orders/1042", (route) =>
+        silent ? undefined : route.fulfill({ json: order("pending") }),
+    );
+    await page.goto("/payment/fail?InvId=1042");
+
+    await expect(main(page)).toContainText("Проверяем заказ…");
+    await expectOutcomeUnknown(page);
+    await passTimeUntilRecheck(page, 5_000);
+    await expect(main(page).getByRole("alert")).toContainText("Не удалось узнать состояние оплаты");
+    await expectOutcomeUnknown(page);
+
+    // The server answered at last: only now the page may say that no money was taken.
+    silent = false;
+    await recheck(page).click();
+    await expect(main(page)).toContainText("Оплата не прошла, деньги не списаны.");
+    await expect(main(page).getByRole("link", { name: "Попробовать ещё раз" })).toBeVisible();
+});
+
+test("the success page names the order while the payment is still pending", async ({ page }) => {
+    await page.clock.install();
+    await stubApi(page);
+    let status: "pending" | "paid" = "pending";
+    await page.route("**/api/payments/orders/1042", (route) =>
+        route.fulfill({ json: order(status) }),
+    );
+    await page.goto("/payment/success?InvId=1042&OutSum=500.00");
+
+    await expect(main(page)).toContainText("Проверяем оплату…");
+    await expectOutcomeUnknown(page);
+
+    await passTimeUntilRecheck(page, 3_000);
+    await expect(main(page)).toContainText("Платёж ещё обрабатывается.");
+    await expectOutcomeUnknown(page);
+
+    status = "paid";
+    await recheck(page).click();
+    await expect(main(page)).toContainText("Оплата прошла. Подписка «Своя комната» активна до");
+});
+
+for (const hangs of ["order", "session"] as const) {
+    test(`the success page stops waiting when the ${hangs} request gets no answer`, async ({
+        page,
+    }) => {
+        await page.clock.install();
+        await stubApi(page);
+        let silent = true;
+        await page.route("**/api/payments/orders/1042", (route) =>
+            silent && hangs === "order" ? undefined : route.fulfill({ json: order("paid") }),
+        );
+        if (hangs === "session") await page.route("**/api/auth/session", () => undefined);
+        await page.goto("/payment/success?InvId=1042");
+
+        await expect(main(page)).toContainText("Проверяем оплату…");
+        await passTimeUntilRecheck(page, 5_000);
+        await expect(main(page).getByRole("alert")).toContainText(
+            "Не удалось узнать состояние оплаты",
+        );
+        await expectOutcomeUnknown(page);
+
+        silent = false;
+        await recheck(page).click();
+        await expect(main(page)).toContainText("Оплата прошла. Подписка «Своя комната» активна до");
+    });
+}
+
+for (const autoRenew of [false, true]) {
+    // Auto-debit is off on the server, so a flag left on renews nothing.
+    test(`the prices page extends a subscription with auto-renewal ${autoRenew ? "left on" : "off"}`, async ({
+        page,
+    }) => {
+        await stubApi(page, { autoRenew });
+        await page.goto("/pricing");
+
+        await main(page).getByRole("button", { name: "Продлить на месяц" }).click();
+        const dialog = page.getByRole("dialog", { name: "Подписка «Своя комната»" });
+        await expect(dialog).toContainText("Месяц добавится к текущей дате окончания подписки.");
+        await expect(dialog).toContainText("Доступ на месяц без автосписания.");
+        await expect(dialog.getByRole("button", { name: /Оплатить 500/ })).toBeDisabled();
+    });
+}

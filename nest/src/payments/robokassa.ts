@@ -64,7 +64,8 @@ export function pickShp(params: Record<string, string>): ShpParams {
 
 /**
  * The 54-FZ receipt as compact JSON: one service paid in full. Undefined when
- * no tax rate is configured, and Robokassa then applies the shop's defaults.
+ * no tax rate is configured: the payment then goes without receipt data, and
+ * Robokassa does not take a rate from the cabinet instead.
  */
 export function buildReceipt(
     config: ReceiptConfig | null,
@@ -277,19 +278,31 @@ export function buildOpStateForm(input: {
 
 /**
  * What Robokassa knows of one invoice: "paid" (State 100), "refused"
- * (cancelled or returned, or no such operation at all) or "unknown" (still
- * in progress, an error, or an answer we cannot read).
+ * (cancelled or returned, or no such operation at all), "unknown" (still in
+ * progress) or "unanswered" (an error or an answer we cannot read, with a
+ * reason fit for the log). A paid one comes with the readable amounts in
+ * kopecks: what the client paid (IncSum) and what the shop received (OutSum).
+ * They differ by Robokassa's fee, and the shop's tariff decides which of the
+ * two is the invoice's price. stateDate is when it was paid.
  */
 export type OpState =
-    | { kind: "paid"; paymentMethod: string | null }
+    | {
+          kind: "paid";
+          paymentMethod: string | null;
+          amounts: number[];
+          stateDate: Date | null;
+      }
     | { kind: "refused" }
-    | { kind: "unknown" };
+    | { kind: "unknown" }
+    | { kind: "unanswered"; reason: string };
 
 /** Result 3: the operation was never created. */
 const OP_NOT_FOUND = 3;
 const STATE_PAID = 100;
 /** 10 cancelled, 60 refused or returned. */
 const STATES_REFUSED = new Set([10, 60]);
+/** 5 not paid yet, 20 on hold, 50 being credited, 80 held for a check. */
+const STATES_IN_PROGRESS = new Set([5, 20, 50, 80]);
 
 const xmlCode = (xml: string, element: string): number | null => {
     const match = new RegExp(
@@ -298,18 +311,55 @@ const xmlCode = (xml: string, element: string): number | null => {
     return match ? Number(match[1]) : null;
 };
 
+const xmlAmount = (xml: string, element: string): number | null => {
+    const match = new RegExp(`<${element}>([^<]{1,32})</${element}>`).exec(xml);
+    return match ? parseOutSum(match[1]) : null;
+};
+
+/**
+ * An XML dateTime, in Moscow time when it names no zone. Null for anything
+ * else, including .NET's "no date" (year 1).
+ */
+const xmlDate = (xml: string, element: string): Date | null => {
+    const match = new RegExp(
+        `<${element}>\\s*(20\\d\\d-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d)(?:\\.\\d+)?(Z|[+-]\\d\\d:\\d\\d)?\\s*</${element}>`,
+    ).exec(xml);
+    if (!match) return null;
+    const date = new Date(`${match[1]}${match[2] ?? "+03:00"}`);
+    return Number.isNaN(date.getTime()) ? null : date;
+};
+
 /** Reads the OperationStateResponse XML of OpStateExt. */
 export function parseOpState(xml: string): OpState {
     const result = xmlCode(xml, "Result");
     if (result === OP_NOT_FOUND) return { kind: "refused" };
-    if (result !== 0) return { kind: "unknown" };
+    if (result !== 0) return unanswered("Result", result);
     const state = xmlCode(xml, "State");
     if (state === STATE_PAID) {
         const label = /<IncCurrLabel>([^<]{1,64})<\/IncCurrLabel>/.exec(xml);
-        return { kind: "paid", paymentMethod: label ? label[1].trim() : null };
+        return {
+            kind: "paid",
+            paymentMethod: label ? label[1].trim() : null,
+            amounts: [
+                xmlAmount(xml, "IncSum"),
+                xmlAmount(xml, "OutSum"),
+            ].filter((amount): amount is number => amount !== null),
+            stateDate: xmlDate(xml, "StateDate"),
+        };
     }
     if (state !== null && STATES_REFUSED.has(state)) {
         return { kind: "refused" };
     }
-    return { kind: "unknown" };
+    if (state !== null && STATES_IN_PROGRESS.has(state)) {
+        return { kind: "unknown" };
+    }
+    return unanswered("State", state);
+}
+
+/** The code only: the answer itself never gets into the log. */
+function unanswered(element: string, code: number | null): OpState {
+    return {
+        kind: "unanswered",
+        reason: code === null ? "unreadable answer" : `${element}.Code ${code}`,
+    };
 }

@@ -7,7 +7,11 @@ import {
     type SubscriptionStatus,
 } from "@/shared/lib/payments/api";
 import { FALLBACK_PRODUCTS, findProduct } from "@/shared/lib/payments/products";
-import { formatRuDate } from "@/shared/pages/Payment/payment-flow";
+import {
+    canExtendSubscription,
+    formatRuDate,
+    renewsByItself,
+} from "@/shared/pages/Payment/payment-flow";
 import styles from "./index.module.scss";
 
 const MONTHLY_PRICE = findProduct(FALLBACK_PRODUCTS, "subscription_month").priceRub;
@@ -34,19 +38,23 @@ export const describeSubscription = (status: SubscriptionStatus): SubscriptionSu
     const title = until
         ? `Подписка «Своя комната» активна до ${until}`
         : "Подписка «Своя комната» активна";
-    if (status.autoRenew) {
+    if (renewsByItself(status)) {
         return {
             title,
             details: `Автопродление включено: ${MONTHLY_PRICE} ₽ спишутся в конце оплаченного месяца.`,
             canCancel: true,
         };
     }
+    const renewal = status.autoRenew
+        ? "Автосписания сейчас отключены, деньги сами не спишутся."
+        : "Автопродление выключено.";
     return {
         title,
         details: until
-            ? `Автопродление выключено. Доступ сохранится до ${until} Продлить подписку можно новой оплатой.`
-            : "Автопродление выключено.",
-        canCancel: false,
+            ? `${renewal} Доступ сохранится до ${until} Продлить подписку можно новой оплатой.`
+            : renewal,
+        // The flag would charge again once the server allows it.
+        canCancel: status.autoRenew,
     };
 };
 
@@ -112,7 +120,8 @@ export const SubscriptionSectionView: React.FC<SubscriptionSectionViewProps> = (
                             Отменить автопродление
                         </button>
                     ) : null}
-                    {load.kind === "ready" && !load.status.active ? (
+                    {load.kind === "ready" &&
+                    (!load.status.active || canExtendSubscription(load.status)) ? (
                         <Link className={styles.primary} href="/pricing">
                             Тарифы
                         </Link>

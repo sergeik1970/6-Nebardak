@@ -5,6 +5,7 @@ import {
     encodeReceipt,
     formatOutSum,
     hashHex,
+    parseOpState,
     parseOutSum,
     paymentSignature,
     pickShp,
@@ -12,6 +13,7 @@ import {
     shpSuffix,
     signaturesMatch,
 } from "./robokassa";
+import { PAYMENT_PRODUCTS } from "./products";
 
 // Expected digests were computed outside Node with
 // `printf '%s' '<string>' | openssl dgst -<algorithm>`.
@@ -192,6 +194,19 @@ describe("Robokassa receipt", () => {
         expect(buildReceipt(null, { name: "x", kopecks: 100 })).toBeUndefined();
     });
 
+    it.each(Object.values(PAYMENT_PRODUCTS))(
+        "names $id in full within the limits of the receipt and Description",
+        (product) => {
+            // 100 characters for Description, 128 for the receipt item.
+            expect(product.description.length).toBeLessThanOrEqual(100);
+            const receipt = buildReceipt(
+                { tax: "none" },
+                { name: product.description, kopecks: product.amountKopecks },
+            )!;
+            expect(JSON.parse(receipt).items[0].name).toBe(product.description);
+        },
+    );
+
     it("is URL-encoded once for the signature", () => {
         expect(encodeReceipt(RECEIPT_JSON)).toBe(RECEIPT_ENCODED);
         expect(decodeURIComponent(RECEIPT_ENCODED)).toBe(RECEIPT_JSON);
@@ -286,5 +301,78 @@ describe("Robokassa requests", () => {
             SignatureValue: "18a1363c9f778058706dc39a0c343b1a",
             Shp_product: "subscription_month",
         });
+    });
+});
+
+describe("Robokassa's own record of an invoice", () => {
+    const answer = (info: string, state = "100", result = "0") =>
+        `<OperationStateResponse><Result><Code>${result}</Code></Result>
+<State><Code>${state}</Code></State><Info>${info}</Info></OperationStateResponse>`;
+
+    it("reports both what the client paid and what the shop received", () => {
+        expect(
+            parseOpState(
+                answer(
+                    "<IncCurrLabel>BankCardPSR</IncCurrLabel><IncSum>500.000000</IncSum><OutSum>475.50</OutSum>",
+                ),
+            ),
+        ).toEqual({
+            kind: "paid",
+            paymentMethod: "BankCardPSR",
+            amounts: [50000, 47550],
+            stateDate: null,
+        });
+    });
+
+    it("reports a paid invoice without readable amounts as having none", () => {
+        expect(parseOpState(answer("<OutSum>много</OutSum>"))).toEqual({
+            kind: "paid",
+            paymentMethod: null,
+            amounts: [],
+            stateDate: null,
+        });
+    });
+
+    it.each([
+        // .NET writes up to seven digits of a second.
+        ["2026-12-16T13:00:00.1234567+03:00", "2026-12-16T10:00:00.000Z"],
+        ["2026-12-16T15:00:00+05:00", "2026-12-16T10:00:00.000Z"],
+        ["2026-12-16T10:00:00Z", "2026-12-16T10:00:00.000Z"],
+        // Without a zone it is Moscow time.
+        ["2026-12-16T13:00:00", "2026-12-16T10:00:00.000Z"],
+        // .NET's "no date".
+        ["0001-01-01T00:00:00", null],
+        ["2026-99-99T13:00:00", null],
+        ["вчера", null],
+    ])("reads the date of the payment %s as %s", (date, expected) => {
+        const state = parseOpState(
+            `<Result><Code>0</Code></Result>
+<State><Code>100</Code><RequestDate>2026-12-20T00:00:00</RequestDate><StateDate>${date}</StateDate></State>`,
+        );
+
+        expect(state).toMatchObject({
+            kind: "paid",
+            stateDate: expected === null ? null : new Date(expected),
+        });
+    });
+
+    it.each(["5", "20", "50", "80"])(
+        "does not take state %s for a payment",
+        (state) => {
+            expect(
+                parseOpState(answer("<OutSum>500.00</OutSum>", state)),
+            ).toEqual({ kind: "unknown" });
+        },
+    );
+
+    it.each([
+        ["a refused signature", answer("", "", "1"), "Result.Code 1"],
+        ["two operations", answer("", "", "4"), "Result.Code 4"],
+        ["a new state", answer("", "30"), "State.Code 30"],
+        ["no state", answer("", ""), "unreadable answer"],
+        ["another page", "<html>shop@example.com</html>", "unreadable answer"],
+        ["nothing", "", "unreadable answer"],
+    ])("calls %s no answer and names a safe reason", (_label, xml, reason) => {
+        expect(parseOpState(xml)).toEqual({ kind: "unanswered", reason });
     });
 });

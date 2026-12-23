@@ -24,5 +24,7 @@ done
 # pg_isready can succeed during the init restart; wait for a real query.
 until docker exec "$name" psql -U postgres -d stylefinder_test -c 'SELECT 1' >/dev/null 2>&1; do sleep 1; done
 
+# The container name is for the spec that runs infra/orders.sh with real psql.
 TEST_DB_HOST=127.0.0.1 TEST_DB_PORT="$port" TEST_DB_PASSWORD="$password" \
+    TEST_DB_CONTAINER="$name" \
     npx jest --config ./test/jest-db.json --runInBand "$@"

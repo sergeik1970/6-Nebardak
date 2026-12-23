@@ -19,6 +19,7 @@ vi.mock("@/contexts/AuthModalContext", () => ({
     useAuthModal: () => ({ openAuthModal: vi.fn() }),
 }));
 
+import ResultPanel from "../DrawRoom/ResultPanel";
 import DesignerRequestForm from "./DesignerRequestForm";
 import PaymentFail, { PaymentFailView } from "./PaymentFail";
 import PaymentSuccess, { PaymentSuccessView, type SuccessState } from "./PaymentSuccess";
@@ -46,11 +47,36 @@ const order = (patch: Partial<PaymentOrder> = {}): PaymentOrder => ({
     ...patch,
 });
 
-const success = (state: SuccessState, designerFormSent = false) =>
+type ButtonElement = React.ReactElement<{ children: React.ReactNode; onClick: () => void }>;
+
+/** Finds a button in a rendered tree without a DOM. */
+const buttonNamed = (node: React.ReactNode, name: string): ButtonElement => {
+    const search = (current: React.ReactNode): ButtonElement | null => {
+        for (const child of React.Children.toArray(current)) {
+            if (!React.isValidElement<{ children?: React.ReactNode }>(child)) continue;
+            if (child.type === "button" && child.props.children === name) {
+                return child as ButtonElement;
+            }
+            const found = search(child.props.children);
+            if (found) return found;
+        }
+        return null;
+    };
+    const button = search(node);
+    if (!button) throw new Error(`No button «${name}»`);
+    return button;
+};
+
+const success = (
+    state: SuccessState,
+    designerFormSent = false,
+    invId: number | null = state.kind === "done" ? state.order.invId : null,
+) =>
     renderToStaticMarkup(
         <PaymentSuccessView
             defaultName="Анна"
             designerFormSent={designerFormSent}
+            invId={invId}
             onDesignerFormSent={noop}
             onRetry={noop}
             onSignIn={noop}
@@ -120,11 +146,85 @@ describe("payment success page", () => {
     it("covers waiting, errors, a missing number and a signed-out visitor", () => {
         expect(textOf(success({ kind: "checking" }))).toBe("Проверяем оплату…");
         expect(textOf(success({ kind: "pending" }))).toContain("Проверить ещё раз");
-        expect(textOf(success({ kind: "error", message: "Заказ не найден." }))).toContain(
-            "Заказ не найден. Попробовать ещё раз",
+        expect(textOf(success({ kind: "error", message: "Заказ не найден." }))).toMatch(
+            /^Заказ не найден\. .* Проверить ещё раз$/,
         );
         expect(textOf(success({ kind: "missing" }))).toContain("В ссылке нет номера заказа.");
         expect(textOf(success({ kind: "signin" }))).toContain("Войти");
+    });
+
+    it("tells people not to pay twice until the payment's outcome is known", () => {
+        const states: SuccessState[] = [
+            { kind: "signin" },
+            { kind: "checking" },
+            { kind: "pending" },
+            { kind: "error", message: "Не удалось узнать состояние оплаты." },
+        ];
+        for (const state of states) {
+            const markup = success(state, false, 1042);
+            const text = textOf(markup);
+
+            expect(text, state.kind).toContain("Не платите ещё раз: деньги не пропадут.");
+            expect(text, state.kind).toContain(
+                "Если в течение часа доступ не откроется или заказ не подтвердится, напишите на contact@stylefinder.online и укажите номер заказа 1042.",
+            );
+            expect(markup, state.kind).toContain('href="mailto:contact@stylefinder.online"');
+            // Nothing on the page invites to pay for the same order again.
+            expect(markup, state.kind).not.toContain('href="/pricing"');
+            expect(text, state.kind).not.toContain("Попробовать ещё раз");
+        }
+    });
+
+    it("drops the warning once the outcome is known", () => {
+        for (const status of ["paid", "failed", "cancelled"] as const) {
+            const markup = success({ kind: "done", order: order({ status }), activeUntil: null });
+            expect(textOf(markup), status).not.toContain("Не платите ещё раз");
+        }
+    });
+
+    it("asks for a plan of the client's own room once the designer brief is sent", () => {
+        const designer = order({ product: "designer_service", needsDesignerForm: true });
+        const sentNow = success({ kind: "done", order: designer, activeUntil: null }, true);
+        const sentBefore = success({
+            kind: "done",
+            order: { ...designer, needsDesignerForm: false },
+            activeUntil: null,
+        });
+
+        for (const markup of [sentNow, sentBefore]) {
+            const text = textOf(markup);
+            // Without a subscription only the sample room opens, so any drawing will do.
+            expect(text).toContain(
+                "Пришлите план вашей комнаты с размерами: чертёж, скан или фото рисунка от руки.",
+            );
+            expect(text).toContain(
+                "Если комната уже построена в планировщике, на вкладке «Итог» нажмите «Скачать PDF».",
+            );
+            expect(text).toContain(
+                "Файл отправьте на contact@stylefinder.online и укажите номер заказа 1042.",
+            );
+        }
+        const subscription = success({ kind: "done", order: order(), activeUntil: null });
+        expect(textOf(subscription)).not.toContain("Скачать PDF");
+    });
+
+    it("names the plan's download as the planner itself does", () => {
+        const panel = renderToStaticMarkup(
+            <ResultPanel
+                busy={false}
+                conflictCount={0}
+                furnitureOnly={false}
+                onDownload={noop}
+                onPrint={noop}
+                onToggleFurnitureOnly={noop}
+                rooms={[]}
+                status=""
+                unassigned={[]}
+            />,
+        );
+
+        expect(panel).toContain('aria-label="Итог"');
+        expect(panel).toMatch(/<button[^>]*>Скачать PDF<\/button>/);
     });
 });
 
@@ -145,6 +245,28 @@ describe("payment fail page", () => {
 
         expect(textOf(markup)).toContain("Похоже, оплата всё-таки прошла.");
         expect(markup).toContain('href="/payment/success?InvId=1042"');
+    });
+
+    it("does not send people to pay again while the order's state is unknown", () => {
+        const markup = renderToStaticMarkup(
+            <PaymentFailView
+                invId={1042}
+                paidAfterAll={false}
+                unknown={{
+                    message: "Не удалось узнать состояние оплаты.",
+                    action: "Проверить ещё раз",
+                    onAction: noop,
+                }}
+            />,
+        );
+        const text = textOf(markup);
+
+        expect(text).toContain("Не удалось узнать состояние оплаты.");
+        expect(text).toContain("Не платите ещё раз: деньги не пропадут.");
+        expect(text).toContain("contact@stylefinder.online и укажите номер заказа 1042.");
+        expect(text).toContain("Проверить ещё раз");
+        expect(text).not.toContain("деньги не списаны");
+        expect(markup).not.toContain('href="/pricing"');
     });
 });
 
@@ -212,7 +334,60 @@ describe("pricing page", () => {
 
         expect(text).toContain("Подписка активна до 10 января 2027 г.");
         expect(text).not.toContain("Оформить подписку");
+        expect(text).not.toContain("Продлить на месяц");
         expect(text).toContain("Заказать доработку");
+    });
+
+    it("sells one more month early when nothing renews the subscription by itself", () => {
+        const running = (recurringAvailable: boolean, autoRenew = false) =>
+            textOf(
+                view(true, {
+                    active: true,
+                    activeUntil: "2027-01-10T09:00:00.000Z",
+                    autoRenew,
+                    recurringAvailable,
+                }),
+            );
+
+        expect(running(false)).toContain("Подписка активна до 10 января 2027 г.");
+        expect(running(false)).toContain(
+            "Месяц добавится к текущей дате окончания подписки. Продлить на месяц",
+        );
+        expect(running(false)).not.toContain("Оформить подписку");
+        // The server switched auto-debit off: the flag alone renews nothing.
+        expect(running(false, true)).toContain(
+            "Месяц добавится к текущей дате окончания подписки. Продлить на месяц",
+        );
+        // Checkout then asks for the auto-debit consent again, so the page says so first.
+        expect(running(true)).toContain(
+            "Месяц добавится к текущей дате окончания подписки. После оплаты включится автопродление. Продлить на месяц",
+        );
+    });
+
+    it("opens the subscription's checkout from the early extension", () => {
+        const onBuy = vi.fn();
+        const tree = PricingView({
+            enabled: true,
+            onBuy,
+            products: FALLBACK_PRODUCTS,
+            subscription: {
+                active: true,
+                activeUntil: "2027-01-10T09:00:00.000Z",
+                autoRenew: false,
+                recurringAvailable: false,
+            },
+        });
+
+        buttonNamed(tree, "Продлить на месяц").props.onClick();
+        expect(onBuy).toHaveBeenCalledWith("subscription_month");
+    });
+
+    it("links the payment service by its Russian name next to the payment terms", () => {
+        const markup = view(true);
+
+        expect(markup).toMatch(
+            /<a href="https:\/\/robokassa\.com\/" rel="noopener noreferrer" target="_blank">[^<]*«Робокасса»[^<]*<\/a>/,
+        );
     });
 
     it("uses the prices the server returned", () => {
