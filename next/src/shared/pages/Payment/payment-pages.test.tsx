@@ -12,6 +12,8 @@ const router = vi.hoisted(() => ({
 }));
 
 vi.mock("next/router", () => ({ useRouter: () => router }));
+// The pages as people see them; payments-on.test.tsx covers the first render.
+vi.mock("@/shared/hooks/useHydrated", () => ({ useHydrated: () => true }));
 vi.mock("@/contexts/AuthContext", () => ({
     useAuth: () => ({ user: null, isLoading: false, isAuthenticated: false, logout: vi.fn() }),
 }));

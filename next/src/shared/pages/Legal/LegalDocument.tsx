@@ -8,8 +8,6 @@ import styles from "./legal.module.scss";
 interface LegalDocumentProps {
     title: string;
     edition: string;
-    /** Marks a text as a draft even once the operator details are filled in. */
-    draft?: boolean;
     /** Placeholders of the page's own (e.g. the seller's details). */
     placeholders?: boolean;
     children: ReactNode;
@@ -18,7 +16,6 @@ interface LegalDocumentProps {
 const LegalDocument: React.FC<LegalDocumentProps> = ({
     title,
     edition,
-    draft = false,
     placeholders: ownPlaceholders = false,
     children,
 }) => {
@@ -35,12 +32,11 @@ const LegalDocument: React.FC<LegalDocumentProps> = ({
                 <article className={styles.document}>
                     <h1>{title}</h1>
                     <p className={styles.edition}>Редакция от {edition}</p>
-                    {placeholders || draft ? (
+                    {placeholders ? (
                         // Deliberately visible: a draft must never pass for the final text.
                         <p className={styles.draftNotice} role="note">
-                            {placeholders
-                                ? "Черновик. Реквизиты в квадратных скобках ещё не заполнены, текст не проверен юристом."
-                                : "Черновик. Текст не проверен юристом."}
+                            Черновик. Реквизиты в квадратных скобках ещё не заполнены, текст не
+                            проверен юристом.
                         </p>
                     ) : null}
                     {children}

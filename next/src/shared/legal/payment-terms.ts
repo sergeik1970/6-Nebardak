@@ -24,9 +24,8 @@ export const PAYMENT_PROVIDER = "ООО «Робокасса»";
 /**
  * The seller in the offer and the refund terms: the company (ООО) that
  * receives the payments through Robokassa. Robokassa's moderation checks
- * these details, so every value in square brackets must be filled in (and
- * the texts reviewed by a lawyer) before the live shop opens; until then
- * both pages show the draft banner.
+ * these details, so every value in square brackets must be filled in before
+ * the live shop opens; until then both pages show the draft banner.
  */
 export const LEGAL_SELLER = {
     name: "ООО «НПП ЮВЕЛИРСОФТ»",

@@ -13,13 +13,12 @@ import LegalDocument from "./LegalDocument";
 /** The worked example of a partial refund: day 10 of a 30-day month. */
 const REFUND_EXAMPLE_RUB = ((SUBSCRIPTION_PRICE_RUB / 30) * 20).toFixed(2).replace(".", ",");
 
-/** Draft of the refund terms; part of the public offer. Needs a lawyer's review. */
+/** The refund terms: part of the public offer, approved together with it. */
 const RefundTerms: React.FC = () => (
     <LegalDocument
         title="Условия возврата"
         edition={CURRENT_REFUND_DATE}
         placeholders={hasPaymentLegalPlaceholders()}
-        draft
     >
         <p>
             Эти условия — часть <Link href="/offer">публичной оферты</Link> сервиса StilFanya. Они

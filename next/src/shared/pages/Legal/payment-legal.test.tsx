@@ -27,8 +27,9 @@ describe("public offer", () => {
     const markup = renderToStaticMarkup(<PublicOffer />);
     const text = textOf(markup);
 
-    it("is marked as a draft", () => {
-        expect(markup).toMatch(/role="note">Черновик\./);
+    it("is the final text, with no draft notice", () => {
+        expect(text).not.toContain("Черновик");
+        expect(markup).not.toContain('role="note"');
     });
 
     it("states both prices", () => {
@@ -90,8 +91,9 @@ describe("refund terms", () => {
     const markup = renderToStaticMarkup(<RefundTerms />);
     const text = textOf(markup);
 
-    it("is a draft that belongs to the offer", () => {
-        expect(markup).toMatch(/role="note">Черновик\./);
+    it("is a final text that belongs to the offer", () => {
+        expect(text).not.toContain("Черновик");
+        expect(markup).not.toContain('role="note"');
         expect(markup).toContain('href="/offer"');
     });
 

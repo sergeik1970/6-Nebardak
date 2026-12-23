@@ -3,6 +3,7 @@ import { useRouter } from "next/router";
 import React, { useEffect, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAuthModal } from "@/contexts/AuthModalContext";
+import { useHydrated } from "@/shared/hooks/useHydrated";
 import { getOrder, type PaymentOrder } from "@/shared/lib/payments/api";
 import { LEGAL_OPERATOR } from "@/shared/legal/operator";
 import AuthPageShell from "../Auth/AuthPageShell";
@@ -107,7 +108,10 @@ const PaymentFail: React.FC = () => {
     const [readError, setReadError] = useState("");
     const [rechecking, setRechecking] = useState(false);
     const [attempt, setAttempt] = useState(0);
-    const invId = router.isReady ? readInvId(router.query) : undefined;
+    // The router is ready at once when nothing follows "?", which the prerendered
+    // page cannot know: the first render must not say more than that page does.
+    const hydrated = useHydrated();
+    const invId = hydrated && router.isReady ? readInvId(router.query) : undefined;
     const signedIn = Boolean(user);
     // Until the address is read (undefined) nothing is known either.
     const waiting =

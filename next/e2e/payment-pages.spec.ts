@@ -71,6 +71,22 @@ const passTimeUntilRecheck = (page: Page, step: number) =>
         )
         .toBe(true);
 
+// The prerendered HTML knows no address; a browser that reads another text into
+// it at once makes React throw the page away and draw it again.
+for (const path of ["/payment/fail", "/payment/success", "/pricing"]) {
+    test(`${path} without an order number opens without errors`, async ({ page }) => {
+        const errors: string[] = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        await stubApi(page);
+        await page.goto(path, { waitUntil: "networkidle" });
+
+        if (path === "/payment/fail") {
+            await expect(main(page)).toContainText("Оплата не прошла, деньги не списаны.");
+        }
+        expect(errors).toEqual([]);
+    });
+}
+
 test("the fail page finds a payment that went through after all", async ({ page }) => {
     await stubApi(page);
     let paid = false;

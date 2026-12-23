@@ -12,16 +12,15 @@ import {
 import LegalDocument from "./LegalDocument";
 
 /**
- * Draft of the public offer for the paid features. A lawyer must review it
- * before the live Robokassa shop opens: then fill LEGAL_SELLER and
- * DESIGNER_SERVICE_TERMS and remove `draft` (DEPLOY.md, «Порядок запуска»).
+ * The public offer for the paid features. The seller's director approved it
+ * in December 2026; no lawyer has reviewed it. A change of its terms needs a
+ * new approval and a new CURRENT_OFFER_DATE.
  */
 const PublicOffer: React.FC = () => (
     <LegalDocument
         title="Публичная оферта"
         edition={CURRENT_OFFER_DATE}
         placeholders={hasPaymentLegalPlaceholders()}
-        draft
     >
         <h2>1. Общие положения</h2>
         <p>

@@ -12,6 +12,7 @@ const auth = vi.hoisted(() => ({
     user: null as { name: string } | null,
     isLoading: false,
 }));
+const page = vi.hoisted(() => ({ hydrated: true }));
 
 vi.mock("next/router", () => ({ useRouter: () => router }));
 vi.mock("@/contexts/AuthContext", () => ({
@@ -20,6 +21,8 @@ vi.mock("@/contexts/AuthContext", () => ({
 vi.mock("@/contexts/AuthModalContext", () => ({
     useAuthModal: () => ({ openAuthModal: vi.fn() }),
 }));
+// The static renderer below always answers as the server does, i.e. "not yet".
+vi.mock("@/shared/hooks/useHydrated", () => ({ useHydrated: () => page.hydrated }));
 // The other page tests keep payments off, as CI and today's site do.
 vi.mock("@/shared/config/runtime", async (original) => ({
     ...(await original<typeof import("@/shared/config/runtime")>()),
@@ -41,6 +44,20 @@ describe("payment fail page with payments on", () => {
         router.query = {};
         auth.user = null;
         auth.isLoading = false;
+        page.hydrated = true;
+    });
+
+    // With nothing after "?" the router is ready at once in the browser, but
+    // never on the server: the first render must not depend on it.
+    it("first renders in the browser what the server rendered", () => {
+        auth.isLoading = true;
+        page.hydrated = false;
+        router.isReady = false;
+        const server = renderToStaticMarkup(<PaymentFail />);
+        router.isReady = true;
+
+        expect(renderToStaticMarkup(<PaymentFail />)).toBe(server);
+        expect(textOf(server)).toContain("Проверяем заказ…");
     });
 
     it.each([
