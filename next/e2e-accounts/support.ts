@@ -69,9 +69,8 @@ export const registerByUi = async (page: Page, account: Account = newAccount()) 
     await dialog.getByPlaceholder("Введите пароль").fill(account.password);
     const submit = dialog.locator('button[type="submit"]');
     await expect(submit).toBeDisabled();
-    await dialog
-        .getByText("Мне есть 18 лет, и я даю согласие на обработку моих персональных данных")
-        .click();
+    await dialog.getByText("Мне исполнилось 18 лет").click();
+    await dialog.getByText("Даю согласие на обработку моих персональных данных").click();
     await expect(submit).toBeEnabled();
     await submit.click();
     await expect(dialog).toBeHidden();
@@ -135,9 +134,26 @@ export const projectDocument = (styleLabel = "Прованс") => ({
 
 interface MailpitSummary {
     ID: string;
+    From: { Name: string; Address: string };
     Subject: string;
     To: Array<{ Address: string }>;
 }
+
+const searchMail = async (to: string) => {
+    if (!MAILPIT_URL) throw new Error("E2E_MAILPIT_URL is not set");
+    const search = await fetch(
+        `${MAILPIT_URL}/api/v1/search?query=${encodeURIComponent(`to:${to}`)}`,
+    );
+    // Mailpit lists the newest letter first.
+    return ((await search.json()) as { messages: MailpitSummary[] }).messages;
+};
+
+/** The newest letter to `to`: the sender's name as the inbox shows it, and the subject. */
+export const newestMailHeader = async (to: string) => {
+    const [newest] = await searchMail(to);
+    if (!newest) throw new Error(`No letter to ${to}`);
+    return { senderName: newest.From.Name, subject: newest.Subject };
+};
 
 /**
  * Waits for the newest letter to `to` whose text matches `pattern` and
@@ -149,17 +165,13 @@ const findInMail = async (
     what: string,
     stale?: string,
 ): Promise<string> => {
+    // Fail at once rather than poll a missing mail catcher for 20 s.
     if (!MAILPIT_URL) throw new Error("E2E_MAILPIT_URL is not set");
     let found: string | null = null;
     await expect
         .poll(
             async () => {
-                const search = await fetch(
-                    `${MAILPIT_URL}/api/v1/search?query=${encodeURIComponent(`to:${to}`)}`,
-                );
-                // Mailpit lists the newest letter first.
-                const { messages } = (await search.json()) as { messages: MailpitSummary[] };
-                for (const message of messages) {
+                for (const message of await searchMail(to)) {
                     const body = await fetch(`${MAILPIT_URL}/api/v1/message/${message.ID}`);
                     const { Text } = (await body.json()) as { Text: string };
                     const match = Text.match(pattern);

@@ -7,10 +7,28 @@
     --draw-orange: #e97800;
     /* The brand orange behind text: white on it reaches 5.3:1. */
     --draw-orange-strong: #ad5000;
+    /* The furniture catalogue stands out in the brand orange, with dark ink
+       on it (5.6:1); white text on this orange would fail AA. */
+    --draw-catalog: #e76700;
+    --draw-catalog-hover: #ff8f33;
+    --draw-catalog-ink: #1a1208;
     --draw-blue: #3e89ad;
     --draw-brown: #9a603c;
     --draw-green: #22856b;
     --draw-rose: #b54d40;
+    /* Wall types, as the team settled them: «Несущая» dark — a dark grey
+       under a dense dark hatch — and «Ненесущая (перегородка)» light grey, the
+       usual drafting habit. These tokens restyle the canvas, the wall card's
+       swatches and nothing else; the PDF keeps its own colours in plan-sheets. */
+    --draw-wall-bearing-fill: #6b7378;
+    --draw-wall-bearing-hatch: #182026;
+    --draw-wall-bearing-hatch-width: 1.25;
+    --draw-wall-partition-fill: #e3e6e7;
+    --draw-wall-partition-outline: #111719;
+    /* Radiators are a red outline, the same red as on the exported plan,
+       on paper so their whole body takes a click. */
+    --draw-radiator: #d0342c;
+    --draw-radiator-fill: #fffdfa;
     height: calc(100dvh - var(--sf-project-bar-height, 0px));
     min-height: 0;
     display: flex;
@@ -90,11 +108,8 @@
 .brandMark {
     width: 30px;
     height: 30px;
-    display: grid;
-    place-items: center;
-    border: 2px solid var(--draw-orange);
+    flex: 0 0 auto;
     color: var(--draw-orange);
-    font: 850 18px/1 var(--font-primary);
 }
 
 .crumb {
@@ -192,7 +207,9 @@
 }
 
 // The header is crowded below a wide desktop: the template keeps its icon.
-@media (max-width: 1439px) {
+// With its words and «Привязки» spelled out, a 1440–1599 px header cut the
+// page's own heading down to «Планиров…».
+@media (max-width: 1599px) {
     .topTools .templateButton {
         width: 44px;
         padding: 0;
@@ -200,6 +217,31 @@
         span {
             display: none;
         }
+    }
+}
+
+// Narrower, the heading still keeps its words: the crumb, which repeats it,
+// goes first; then «Вернуться к исходнику», «Вместить» and «К проектам» keep
+// only their icons. Below 820 px the heading itself gives way.
+@media (max-width: 1365px) {
+    .crumb {
+        display: none;
+    }
+}
+@media (max-width: 1199px) {
+    .topTools .fitButton,
+    .topTools .resetButton {
+        width: 44px;
+        padding: 0;
+    }
+    .fitButton span,
+    .resetButton span {
+        display: none;
+    }
+}
+@media (max-width: 999px) {
+    .backButton span {
+        display: none;
     }
 }
 
@@ -331,6 +373,27 @@
     background: #fbfcfa;
 }
 
+.stepControls {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.stepNext {
+    flex: none;
+    min-height: 38px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 4px;
+    background: var(--draw-orange-strong);
+    color: white;
+    font: 760 12px/1 var(--font-primary);
+    cursor: pointer;
+    &:disabled {
+        opacity: 0.5;
+        cursor: default;
+    }
+}
 .stepTabs {
     min-width: 0;
     display: flex;
@@ -348,7 +411,8 @@
     gap: 7px;
     border: 1px solid transparent;
     border-radius: 4px;
-    padding: 0 12px;
+    // 10 px, not 12: room for each tab's «?» on a 1280 px screen.
+    padding: 0 10px;
     color: #40545b;
     background: transparent;
     font: 760 12px/1 var(--font-primary);
@@ -381,7 +445,154 @@
     color: #a3afb3;
     cursor: not-allowed;
 }
+/* The «?» after each step. It stays enabled with a step that is not yet
+   open: the lesson is how to get there. A full 44 px for a finger. */
+.stepTabs .stepHelp {
+    width: 24px;
+    height: 30px;
+    margin-left: -3px;
+    border-radius: 4px;
+    color: #5d6f75;
+}
+// The row is a scroll box, which clips a ring drawn outside the button.
+.stepTabs .stepHelp:focus-visible {
+    outline-width: 2px;
+    outline-offset: -2px;
+}
+@media (pointer: coarse) {
+    .stepTabs .stepHelp {
+        width: 44px;
+        height: 44px;
+        margin-left: -6px;
+    }
+}
+/* Step 4: the StilFanya logo arranges the furniture, the pencil opens the catalogue. */
+.furnishStep {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: stretch;
+    border: 1px solid #f0c48f;
+    border-radius: 4px;
+    background: #fff7ec;
+}
+.furnishStep[data-active="true"] {
+    border-color: var(--draw-orange-strong);
+}
+.furnishLogo,
+.furnishManual {
+    min-height: 30px;
+    display: inline-flex;
+    align-items: center;
+    border: 0;
+    color: #8a4900;
+    background: transparent;
+    font: 800 12px/1 var(--font-primary);
+    white-space: nowrap;
+    cursor: pointer;
+}
+.furnishLogo {
+    gap: 6px;
+    border-radius: 3px 0 0 3px;
+    padding: 0 10px 0 6px;
+}
+.furnishLogoMark {
+    width: 22px;
+    height: 22px;
+    color: var(--draw-orange);
+}
+.furnishManual {
+    justify-content: center;
+    min-width: 32px;
+    border-left: 1px solid #f0c48f;
+    border-radius: 0 3px 3px 0;
+    padding: 0 6px;
+}
+.furnishManual svg {
+    width: 17px;
+    height: 17px;
+}
+.furnishLogo:hover:not(:disabled),
+.furnishManual:hover:not(:disabled) {
+    background: #ffe7c7;
+}
+.furnishLogo:focus-visible,
+.furnishManual:focus-visible {
+    position: relative;
+    outline: 3px solid var(--sf-color-focus, #1d6fb8);
+    outline-offset: 1px;
+}
+.furnishLogo[aria-busy="true"] .furnishLogoMark {
+    animation: furnishLogoBusy 1.1s ease-in-out infinite alternate;
+}
+.furnishManual[aria-current="step"] {
+    color: #fff;
+    background: var(--draw-orange-strong);
+}
+.furnishLogo:disabled,
+.furnishManual:disabled {
+    color: #a3afb3;
+    cursor: not-allowed;
+}
+.furnishLogo:disabled .furnishLogoMark {
+    color: #b9c3c6;
+}
+.furnishStep:has(:disabled) {
+    border-color: #d7dfe1;
+    background: transparent;
+}
+/* «Каталог»: the way into the furniture catalogue, in the brand orange so it
+   is noticed. Dark ink on #e76700 reaches 5.6:1; white would not pass AA. */
+.furnishStep .furnishManual:not(:disabled) {
+    gap: 5px;
+    padding: 0 9px 0 7px;
+    border-left-color: #b85200;
+    color: var(--draw-catalog-ink);
+    background: var(--draw-catalog);
+}
+.furnishStep .furnishManual:hover:not(:disabled) {
+    background: var(--draw-catalog-hover);
+}
+.furnishStep .furnishManual[aria-current="step"]:not(:disabled) {
+    color: #fff;
+    background: var(--draw-graphite-deep);
+}
+.furnishManualLabel {
+    font: 800 12px/1 var(--font-primary);
+}
 @media (max-width: 700px) {
+    .furnishManualLabel {
+        display: none;
+    }
+}
+@keyframes furnishLogoBusy {
+    to {
+        transform: translateY(-2px) rotate(-6deg);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .furnishLogo[aria-busy="true"] .furnishLogoMark {
+        animation: none;
+    }
+}
+/* A finger needs the whole 44 px: the row grows on a touch screen. */
+@media (pointer: coarse) {
+    .furnishLogo,
+    .furnishManual {
+        min-height: 44px;
+    }
+    .furnishManual {
+        min-width: 44px;
+    }
+}
+@media (max-width: 760px) {
+    .stepControls {
+        order: 1;
+        flex: 1 0 100%;
+        justify-content: space-between;
+    }
+    .stepNext {
+        min-height: 44px;
+    }
     .stepTabs {
         margin-left: 0;
     }
@@ -425,6 +636,28 @@
     margin-left: 3px;
     color: #56666d;
     font: 800 10px/1 var(--font-primary);
+}
+.finishDoorSeries,
+.partitionAction {
+    flex: none;
+    min-height: 28px;
+    border: 1px solid var(--draw-orange);
+    border-radius: 4px;
+    padding: 4px 10px;
+    background: #fff0da;
+    color: #713c00;
+    font: inherit;
+    font-weight: 750;
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+        color: #fff;
+        background: #884800;
+    }
+}
+.finishDoorSeries {
+    min-height: 44px;
 }
 .roomInspectorToggle,
 .roomInspectorReturnTools {
@@ -554,6 +787,10 @@
     display: block;
     touch-action: none;
     overscroll-behavior: none;
+    // A left drag over the plan draws a selection frame; it must not also
+    // select the dimension numbers as page text.
+    user-select: none;
+    -webkit-user-select: none;
     cursor: default;
     shape-rendering: geometricPrecision;
     text-rendering: geometricPrecision;
@@ -588,14 +825,21 @@
     vector-effect: non-scaling-stroke;
 }
 .wallHatchBase {
-    fill: #fffdfa;
+    fill: var(--draw-wall-bearing-fill);
 }
 .wallHatchLine {
     fill: none;
-    stroke: #26313a;
-    stroke-width: 1.25;
-    stroke-opacity: 0.82;
+    stroke: var(--draw-wall-bearing-hatch);
+    stroke-width: var(--draw-wall-bearing-hatch-width);
     vector-effect: non-scaling-stroke;
+}
+// Laid over the hatched union, so a non-bearing wall hides its hatch.
+.wallNonBearing {
+    fill: var(--draw-wall-partition-fill);
+    stroke: var(--draw-wall-partition-outline);
+    stroke-width: 1.15;
+    vector-effect: non-scaling-stroke;
+    stroke-linejoin: miter;
 }
 
 .roomLayer > polygon {
@@ -761,14 +1005,98 @@
 .wallLive {
     opacity: 1;
 }
+// An inner wall on a closed plan lands as a partition; it is drawn light already.
+.wallLive[data-wall-type="non-bearing"] {
+    fill: var(--draw-wall-partition-fill);
+}
 .constructionGuides,
-.constructionAnchorLayer,
-.wallBearingControl {
+.constructionAnchorLayer {
     display: flex;
     align-items: center;
     gap: 0.5rem;
     min-height: 44px;
     font-weight: 600;
+}
+
+.wallTypeControl {
+    display: grid;
+    gap: 2px;
+    margin: 4px 0 0;
+    border: 0;
+    padding: 0;
+
+    legend {
+        margin-bottom: 4px;
+        padding: 0;
+        color: #53666c;
+        font-size: 11px;
+        font-weight: 760;
+    }
+
+    label {
+        min-height: 44px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--draw-graphite);
+        font-size: 13px;
+        font-weight: 650;
+        cursor: pointer;
+    }
+
+    input {
+        width: 18px;
+        height: 18px;
+        margin: 0;
+        flex: 0 0 auto;
+        accent-color: var(--draw-orange-strong);
+    }
+
+    input:focus-visible {
+        outline: 2px solid #4f9fc0;
+        outline-offset: 2px;
+    }
+}
+// A swatch of how the plan draws each type, so the card doubles as a legend.
+.wallTypeSwatch {
+    width: 26px;
+    height: 12px;
+    flex: 0 0 auto;
+    border: 1px solid var(--draw-wall-partition-outline);
+}
+.wallTypeSwatch[data-wall-type="bearing"] {
+    background: repeating-linear-gradient(
+        -45deg,
+        var(--draw-wall-bearing-fill) 0 3px,
+        var(--draw-wall-bearing-hatch) 3px 4.5px
+    );
+}
+.wallTypeSwatch[data-wall-type="non-bearing"] {
+    background: var(--draw-wall-partition-fill);
+}
+.wallTypeSwatch[data-wall-type="unknown"] {
+    border-style: dashed;
+    border-color: #73848a;
+    background: transparent;
+}
+.tutorialLink {
+    justify-self: start;
+    min-height: 44px;
+    border: 0;
+    padding: 0 2px;
+    color: #1d6a8c;
+    background: none;
+    font: 760 12px/1 var(--font-primary);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+}
+.tutorialLink:hover {
+    color: #134c66;
+}
+.tutorialLink:focus-visible {
+    outline: 2px solid #4f9fc0;
+    outline-offset: 1px;
 }
 
 .wallLengthEntry {
@@ -876,8 +1204,9 @@
 .wallCursor {
     pointer-events: none;
 }
+// A sample of the wall it will draw: the load-bearing material.
 .wallCursorSquare {
-    fill: #fffdfa;
+    fill: var(--draw-wall-bearing-fill);
     stroke: #161c20;
     stroke-width: 3;
     vector-effect: non-scaling-stroke;
@@ -885,15 +1214,22 @@
 }
 .wallCursorHatch {
     fill: none;
-    stroke: #26313a;
+    stroke: var(--draw-wall-bearing-hatch);
     stroke-width: 1.25;
     vector-effect: non-scaling-stroke;
     stroke-linecap: square;
+}
+.wallCursor[data-wall-type="non-bearing"] .wallCursorSquare {
+    fill: var(--draw-wall-partition-fill);
+}
+.wallCursor[data-wall-type="non-bearing"] .wallCursorHatch {
+    display: none;
 }
 
 .windowOpening {
     stroke: var(--draw-blue);
 }
+// A window's only <line> is the band on the outer face of the wall.
 .windowOpening > line {
     stroke: var(--draw-blue);
     stroke-width: 8;
@@ -904,6 +1240,13 @@
     stroke-width: 11;
     stroke-dasharray: 14 6;
 }
+// Frame across the cut and the glazing line; blue, so it never reads as wall.
+.windowFrame {
+    fill: none;
+    stroke: #236ca6;
+    stroke-width: 1.2;
+    vector-effect: non-scaling-stroke;
+}
 .windowOpening,
 .doorOpening {
     cursor: grab;
@@ -913,29 +1256,11 @@
     fill: rgba(0, 0, 0, 0.001);
     pointer-events: all;
 }
-.windowOpening:focus-visible > line,
-.doorOpening:focus-visible > line:first-child,
-.openingSelected > line:first-child {
-    stroke-width: 12;
-    filter: drop-shadow(0 0 2px rgba(36, 94, 116, 0.45));
-}
-.openingPreview > line:first-child {
-    opacity: 0.65;
-}
-.doorOpening.openingInvalid,
-.windowOpening.openingInvalid {
-    opacity: 0.74;
-}
-.doorOpening.openingInvalid > line:first-child,
-.doorOpening.openingInvalid .doorLeaf,
-.doorOpening.openingInvalid path,
-.doorOpening.openingInvalid .slidingDoorSymbol,
-.windowOpening.openingInvalid > line {
-    stroke: var(--draw-rose);
-}
-.doorOpening > line:first-child {
+// The hit polygon comes first in each opening, so the threshold or band is
+// the first <line> of its type, not the first child.
+.doorOpening > line:first-of-type {
     stroke: var(--draw-brown);
-    stroke-width: 8;
+    stroke-width: 2.5;
     vector-effect: non-scaling-stroke;
 }
 .doorOpening .doorLeaf {
@@ -943,12 +1268,57 @@
     stroke-width: 4;
     vector-effect: non-scaling-stroke;
 }
+.windowOpening:focus-visible > line:first-of-type,
+.windowOpening.openingSelected > line:first-of-type {
+    stroke-width: 12;
+    filter: drop-shadow(0 0 2px rgba(36, 94, 116, 0.45));
+}
+.windowOpening:focus-visible .windowFrame,
+.windowOpening.openingSelected .windowFrame {
+    stroke-width: 2;
+}
+.doorOpening:focus-visible > line:first-of-type,
+.doorOpening.openingSelected > line:first-of-type {
+    stroke: var(--draw-orange);
+    stroke-width: 7;
+    filter: drop-shadow(0 0 2px rgba(233, 120, 0, 0.5));
+}
+.doorOpening:focus-visible .doorLeaf,
+.doorOpening.openingSelected .doorLeaf {
+    stroke-width: 5.5;
+}
+.openingPreview > line:first-of-type {
+    opacity: 0.65;
+}
+.doorOpening.openingInvalid,
+.windowOpening.openingInvalid {
+    opacity: 0.74;
+}
+.doorOpening.openingInvalid > line:first-of-type,
+.doorOpening.openingInvalid .doorLeaf,
+.doorOpening.openingInvalid path,
+.doorOpening.openingInvalid .slidingDoorSymbol,
+.windowOpening.openingInvalid > line,
+.windowOpening.openingInvalid .windowFrame {
+    stroke: var(--draw-rose);
+}
 .doorOpening path {
     fill: none;
     stroke: rgba(154, 96, 60, 0.78);
     stroke-width: 3;
     vector-effect: non-scaling-stroke;
     stroke-dasharray: 7 5;
+}
+// A double door's arcs are short: a dash pattern broke each into two or three
+// strokes that read as a «V» meeting in the middle. Drawn as thin solid
+// quarter circles, as on a drafted plan (and in the PDF), they read as arcs.
+.doorOpening .doorArcDouble {
+    stroke: var(--draw-brown);
+}
+.doorOpening .doorArcDouble,
+.doorPreviewArc.doorArcDouble {
+    stroke-width: 1.75;
+    stroke-dasharray: none;
 }
 .openingHeightTags {
     pointer-events: none;
@@ -981,10 +1351,18 @@
     stroke: #268fc1;
     stroke-width: 11;
 }
-.windowPreviewMullion {
+.windowPreviewFrame {
     fill: none;
-    stroke: #fffdfa;
-    stroke-width: 2;
+    stroke: #268fc1;
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+}
+// The radiator a window will bring, dashed until the window is placed.
+.radiatorPreview {
+    fill: none;
+    stroke: var(--draw-radiator);
+    stroke-width: 1.5;
+    stroke-dasharray: 5 3;
     vector-effect: non-scaling-stroke;
 }
 .doorPreviewLine {
@@ -1013,6 +1391,7 @@
     opacity: 0.72;
 }
 .openingGhost.openingInvalid .windowPreviewLine,
+.openingGhost.openingInvalid .windowPreviewFrame,
 .openingGhost.openingInvalid .doorPreviewLine,
 .openingGhost.openingInvalid .doorPreviewLeaf,
 .openingGhost.openingInvalid .doorPreviewArc,
@@ -1023,6 +1402,7 @@
     fill: var(--draw-rose);
 }
 .openingGhost.openingValid .windowPreviewLine,
+.openingGhost.openingValid .windowPreviewFrame,
 .openingGhost.openingValid .doorPreviewLine,
 .openingGhost.openingValid .doorPreviewLeaf,
 .openingGhost.openingValid .doorPreviewArc,
@@ -1048,12 +1428,38 @@
     background: rgba(255, 253, 250, 0.98);
     box-shadow: 0 13px 30px rgba(25, 39, 45, 0.18);
 }
+// A card the keyboard is sent into (the radiator's, from the window card).
+.openingInspector:focus {
+    outline: none;
+}
+.openingInspector:focus-visible {
+    outline: 2px solid #4f9fc0;
+    outline-offset: 2px;
+}
 .openingInspectorHeading {
     display: grid;
     grid-template-columns: 34px 1fr 32px;
     align-items: center;
     gap: 9px;
     margin-bottom: 13px;
+}
+.openingInspector[data-draw-room-opening-inspector="door"] .openingInspectorHeading {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 82px) minmax(0, 72px) auto;
+    gap: 4px;
+    .openingInspectorMark {
+        display: none;
+    }
+}
+.repeatDoorButton {
+    max-width: 100px;
+    min-height: 44px;
+    border: 1px solid #bfcccf;
+    border-radius: 4px;
+    padding: 3px 7px;
+    background: #fff;
+    color: #43565d;
+    font: 760 12px/1.15 var(--font-primary);
+    cursor: pointer;
 }
 .openingInspectorMark {
     width: 34px;
@@ -1379,6 +1785,7 @@
 }
 .roomInspectorItem select {
     grid-column: 2;
+    scroll-margin-block: 6px;
     min-width: 0;
     min-height: 32px;
     border: 1px solid #bfcccf;
@@ -1386,6 +1793,12 @@
     color: var(--draw-graphite);
     background: #fff;
     font: 650 12px/1 var(--font-primary);
+}
+.roomDesignNote {
+    grid-column: 2;
+    margin: 0;
+    color: var(--draw-graphite);
+    font: 500 12px/1.4 var(--font-primary);
 }
 .roomInspectorItem input:focus-visible,
 .roomInspectorItem select:focus-visible {
@@ -1435,6 +1848,11 @@
     stroke: #22856b;
     stroke-width: 20;
     vector-effect: non-scaling-stroke;
+}
+@media (max-width: 900px) {
+    .rightAngleFeedback path {
+        stroke-width: 2px;
+    }
 }
 .rightAngleFeedback text {
     fill: #176b56;
@@ -1633,20 +2051,39 @@
 .toolButton[aria-pressed="true"] .toolCopy small {
     color: #edf7fb;
 }
+// «Как измерить стены» in the walls rail: a tool row, so the folded rail shows its «?».
+.toolHelp {
+    margin-top: 4px;
+    border-top: 1px solid #4a5860;
+}
+.toolHelp svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+}
+.toolHelp svg circle:last-child {
+    fill: currentColor;
+    stroke: none;
+}
+.toolHelp .toolCopy b {
+    font-size: 13px;
+}
+/* Up to a tablet the walls panel floats over the plan or docks under it, and
+   one more row would hide the drawing where people start the first wall.
+   There the guide stays one tap away: the «?» beside «Стены» and the room
+   template's «Как измерить стены». */
+@media (max-width: 900px) {
+    .toolHelp {
+        display: none;
+    }
+}
 
 .railDivider {
     height: 1px;
     display: block;
     margin: 6px 12px;
     background: #4a5860;
-}
-.clearButton {
-    color: #d9e0df;
-}
-.clearButton:hover,
-.clearButton:focus-visible {
-    color: #fff;
-    background: #634139;
 }
 
 .statusBar {
@@ -1755,8 +2192,7 @@
         justify-content: center;
         padding: 0;
     }
-    .toolRail > .toolGroupButton > span,
-    .toolRail > .clearButton .toolCopy {
+    .toolRail > .toolGroupButton > span {
         display: none;
     }
     .toolRail .toolGroupPanel {
@@ -1776,20 +2212,22 @@
     .drawingArea[data-draw-room-overlay="keyboard"] .toolGroupPanel {
         display: none;
     }
-    .roomInspector {
+    .roomInspector:not([data-draw-room-result]) {
         display: none;
     }
     /* A selected opening needs the actual room, split H/S labels and
        dimension chains visible at the same time. Reserve a real right-hand
        editing pane instead of laying a full-width sheet over the CAD board. */
-    .drawingArea[data-draw-room-overlay="opening"] .canvasShell {
+    .drawingArea[data-draw-room-overlay="opening"] .canvasShell,
+    .drawingArea[data-draw-room-overlay="wall"] .canvasShell {
         right: 342px;
         /* The inspector is intentionally a child of the scene shell. Let that
            one panel occupy the reserved column without clipping it at the
            shell edge; the SVG itself keeps its own viewport. */
         overflow: visible;
     }
-    .drawingArea[data-draw-room-overlay="opening"] .openingInspector {
+    .drawingArea[data-draw-room-overlay="opening"] .openingInspector,
+    .drawingArea[data-draw-room-overlay="wall"] .openingInspector {
         top: 18px;
         /* `openingInspector` lives in `canvasShell`; its containing block is
            the narrowed drawing shell, not the whole drawing area. */
@@ -1831,6 +2269,11 @@
         min-width: 36px;
         min-height: 36px;
     }
+    // The bar is tall enough for a 44 px touch target; only the filled
+    // primary button keeps its square.
+    .topTools button:not(.primary) {
+        min-height: 44px;
+    }
     .topTools .fitButton,
     .topTools .resetButton {
         width: 36px;
@@ -1838,18 +2281,14 @@
     .separator {
         margin: 0 1px;
     }
-    .primary {
-        width: 36px;
-        min-width: 36px !important;
-        padding: 0;
-        font-size: 0;
-        white-space: nowrap;
-    }
-    .primary::before {
-        content: "→";
-        font-size: 20px;
-        font-weight: 700;
-        line-height: 1;
+    .topTools .primary {
+        max-width: 50px;
+        padding: 0 4px;
+        color: var(--draw-graphite) !important;
+        background: transparent !important;
+        box-shadow: none;
+        font-size: 12px;
+        line-height: 1.1;
     }
     .resetDialogBackdrop {
         padding: 14px;
@@ -1864,6 +2303,21 @@
         gap: 6px;
         padding: 5px 10px;
         font-size: 11px;
+    }
+    .canvasMeta:has(.partitionAction) {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+
+        .partitionAction {
+            grid-row: 2;
+            grid-column: 1 / -1;
+            justify-self: start;
+            min-height: 36px;
+        }
+        .keyboardEntryTrigger {
+            grid-row: 1;
+            grid-column: 3;
+        }
     }
     .canvasNotice {
         font-weight: 750;
@@ -1908,6 +2362,18 @@
         bottom: 310px;
         height: calc(100% - 310px);
     }
+    .drawingArea[data-draw-room-overlay="wall"] {
+        --wall-inspector-height: min(156px, 32%);
+    }
+    .drawingArea[data-draw-room-overlay="wall"] .canvas {
+        bottom: calc(82px + var(--wall-inspector-height));
+        height: calc(100% - 82px - var(--wall-inspector-height));
+    }
+    .drawingArea[data-draw-room-overlay="wall"] .openingInspector {
+        left: 10px;
+        width: auto;
+        max-height: var(--wall-inspector-height);
+    }
     .openingInspector,
     .keyboardEntry {
         top: auto;
@@ -1917,6 +2383,31 @@
         max-height: 224px;
         overflow: auto;
         padding: 10px;
+    }
+    .openingInspector[data-draw-room-opening-inspector="door"] {
+        left: 10px;
+        width: auto;
+        .openingWidthHint {
+            display: none;
+        }
+        .openingControl input {
+            width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
+        }
+        .doorDirections,
+        .slidingSettings {
+            display: grid;
+            grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+            gap: 8px;
+        }
+        .doorDirections fieldset,
+        .slidingSettings select {
+            min-width: 0;
+        }
+        .slidingSettings select {
+            width: 100%;
+        }
     }
     .openingInspector {
         box-sizing: border-box;
@@ -2038,9 +2529,6 @@
         display: block;
         padding-left: 52px;
     }
-    .clearButton {
-        width: 25% !important;
-    }
     .roomInspector {
         top: auto;
         right: 10px;
@@ -2131,6 +2619,94 @@
     }
 }
 
+.mobileToolDock {
+    display: none;
+}
+.snapToggle {
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    font: 700 14px var(--font-primary);
+    cursor: pointer;
+}
+.snapToggle[aria-pressed="true"] {
+    color: #a5ebcd;
+}
+@media (min-width: 761px) and (max-width: 900px) {
+    .toolRail:not(:has(.toolGroupPanel)) {
+        display: none;
+    }
+}
+@media (max-width: 760px) {
+    .drawingArea[data-floating-tools][data-draw-room-overlay="tools"] .canvas {
+        bottom: 0;
+        height: 100%;
+    }
+    .topTools .dockedUndo {
+        display: none;
+    }
+    .toolRail,
+    .toolRail:hover,
+    .toolRail:focus-within {
+        right: 12px;
+        left: auto;
+        bottom: 10px;
+        width: max-content;
+        height: auto;
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+        pointer-events: none;
+    }
+    .mobileToolDock {
+        display: flex;
+        gap: 6px;
+    }
+    .mobileToolDock button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-width: 44px;
+        min-height: 44px;
+        padding: 0 12px;
+        border: 1px solid #46525a;
+        border-radius: 12px;
+        background: var(--draw-graphite);
+        color: #fff;
+        font: 750 14px var(--font-primary);
+        box-shadow: 0 2px 8px rgba(20, 29, 34, 0.18);
+        pointer-events: auto;
+    }
+    .mobileToolDock svg {
+        width: 20px;
+        height: 20px;
+    }
+    .mobileToolDock button:disabled {
+        color: #abb5b9;
+    }
+    .toolRail .toolGroupPanel {
+        left: auto;
+        right: 0;
+        bottom: calc(100% + 6px);
+        width: min(218px, calc(100vw - 44px));
+        border-radius: 12px;
+        background: var(--draw-graphite);
+        pointer-events: auto;
+    }
+    .toolRail[data-collapsed="true"] .toolGroupPanel,
+    .toolGroupPanel .toolButton[data-draw-room-tool="wall"] small,
+    .toolGroupPanel .toolButton[data-draw-room-tool="select"] small {
+        display: none;
+    }
+    .snapToggle {
+        width: 100%;
+        text-align: left;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .toolRail,
     .toolButton {
@@ -2158,6 +2734,15 @@
     }
     .topTools:has(.buildingPicker) {
         gap: 4px;
+    }
+}
+
+// Undo and redo are a phone's only way back (no Ctrl+Z there), so they keep
+// a 44 px square wherever the header has room: not on the narrowest phones,
+// nor beside the building picker.
+@media (min-width: 350px) and (max-width: 760px) {
+    .topTools:not(:has(.buildingPicker)) .historyButton {
+        min-width: 44px;
     }
 }
 
@@ -2194,6 +2779,15 @@
     }
 }
 
+.editor[data-furnishing="true"] {
+    .persistentWallDimensions,
+    .architecturalDimensions,
+    .closedBranchDimensions,
+    .liveWallDimensions,
+    .openingHeightTags {
+        opacity: 0.36;
+    }
+}
 .editor[data-show-dimensions="false"] {
     .persistentWallDimensions,
     .architecturalDimensions,
@@ -2215,19 +2809,10 @@
 }
 
 .wallLengthPanel {
-    position: absolute;
-    z-index: 5;
-    top: 14px;
-    right: 16px;
-    width: 250px;
-    max-width: calc(100% - 100px);
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 14px;
-    background: #fffdfa;
-    border: 1px solid #bbc6c4;
-    border-radius: 6px;
+    gap: 6px;
+    margin-top: 10px;
     font-size: 13px;
     label {
         display: flex;
@@ -2285,6 +2870,15 @@
     [role="alert"] {
         color: var(--sf-color-error);
     }
+
+    .templateHelp {
+        justify-self: start;
+        min-height: 32px;
+
+        @media (pointer: coarse) {
+            min-height: 44px;
+        }
+    }
 }
 
 .plannerRoomOffer {
@@ -2316,30 +2910,177 @@
     }
 }
 
-.radiator {
-    cursor: pointer;
-    line {
-        stroke: #b5503c;
-        stroke-width: 1;
-        vector-effect: non-scaling-stroke;
+// A room drawn before the paywall: said once, above the offer.
+.plannerLockedNote {
+    flex-basis: 100%;
+    color: #6b4a10;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+// «Впервые здесь?»: a quiet pointer to the «?» beside the tabs until it is
+// closed or a tutorial has been opened. Never a modal: the plan stays usable.
+.tutorialHint {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 45%;
+    border-left: 2px solid var(--draw-orange);
+    padding-left: 8px;
+    color: #6b4a10;
+    font-weight: 700;
+
+    // Up to two lines, set tight enough to fit the status line's 26 px: cut
+    // to one line, a narrow desktop lost «кнопка «?»», the half that helps.
+    > span {
+        min-width: 0;
+        display: -webkit-box;
+        overflow: hidden;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-height: 1.08;
+    }
+
+    // 26 px, like «Координаты»: the status line keeps its height with the hint
+    // and without it, so closing the hint never shifts the plan.
+    button {
+        width: 26px;
+        height: 26px;
+        flex: 0 0 auto;
+        display: inline-grid;
+        place-items: center;
+        border: 1px solid transparent;
+        border-radius: 4px;
+        padding: 0;
+        color: #6b4a10;
+        background: transparent;
+        cursor: pointer;
+
+        svg {
+            width: 14px;
+            height: 14px;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 2;
+            stroke-linecap: round;
+        }
+
+        @media (hover: hover) {
+            &:hover {
+                border-color: #e7b67c;
+                background: #fff0da;
+            }
+        }
+
+        &:focus-visible {
+            outline: 3px solid var(--sf-color-focus, #1d6fb8);
+            outline-offset: 1px;
+        }
+
+        @media (pointer: coarse) {
+            width: 44px;
+            height: 44px;
+        }
     }
 }
+// A phone or a small tablet has no room beside the notice, not even for two
+// lines: the hint takes its own row below it.
+@media (max-width: 900px) {
+    .canvasMeta:has(.tutorialHint) {
+        flex-wrap: wrap;
+        row-gap: 0;
+    }
+    // Sized from zero, or its long text would wrap the notice onto a row of its own.
+    .canvasMeta:has(.tutorialHint) .canvasNoticeSlot {
+        flex-basis: 0;
+    }
+    .tutorialHint {
+        order: 10;
+        flex: 1 0 100%;
+        max-width: none;
+        justify-content: space-between;
+
+        // A row of its own: room for easier lines.
+        > span {
+            line-height: 1.25;
+        }
+    }
+}
+
+.radiator {
+    cursor: pointer;
+    outline: none;
+}
+// A plain red rectangle, as on the exported plan. The paper fill keeps the
+// whole body clickable and hides the grid inside it.
 .radiatorBody {
-    fill: #f6d6cb;
-    stroke: #b5503c;
-    stroke-width: 1.5;
+    fill: var(--draw-radiator-fill);
+    stroke: var(--draw-radiator);
+    stroke-width: 2;
     vector-effect: non-scaling-stroke;
 }
 .radiatorClearance {
-    fill: rgba(214, 96, 70, 0.07);
-    stroke: #d38a77;
+    fill: rgba(208, 52, 44, 0.04);
+    stroke: rgba(208, 52, 44, 0.45);
     stroke-width: 1;
     stroke-dasharray: 5 4;
     vector-effect: non-scaling-stroke;
 }
-.radiator[data-selected="true"] .radiatorBody {
-    stroke: var(--draw-orange);
-    stroke-width: 2.5;
+.radiator[data-selected="true"] .radiatorBody,
+.radiator:focus-visible .radiatorBody {
+    stroke-width: 3.5;
+    filter: drop-shadow(0 0 3px rgba(233, 120, 0, 0.75));
+}
+
+.windowRadiatorRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 12px;
+    border-left: 3px solid var(--draw-radiator);
+    padding: 4px 0 4px 8px;
+
+    > span {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    b {
+        font-size: 12px;
+        font-weight: 760;
+    }
+
+    small {
+        color: #63757b;
+        font-size: 11px;
+        font-weight: 680;
+    }
+
+    button {
+        min-height: 44px;
+        flex: 0 0 auto;
+        border: 1px solid #bfcccf;
+        padding: 0 10px;
+        color: #43565d;
+        background: #fff;
+        font: 760 12px/1 var(--font-primary);
+        cursor: pointer;
+    }
+
+    button:hover,
+    button:focus-visible {
+        border-color: var(--draw-radiator);
+        color: #9b241d;
+    }
+
+    button:focus-visible {
+        outline: 2px solid #4f9fc0;
+        outline-offset: 1px;
+    }
 }
 
 .resultWarning {
@@ -2392,33 +3133,101 @@
     color: #6a7b80;
     font-size: 12px;
 }
-.resultActions {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    margin-top: 12px;
-    button {
-        min-height: 36px;
-        border: 1px solid var(--draw-orange-strong);
-        color: #fff;
+.resultViewToggle {
+    min-height: 36px;
+    padding: 6px 12px;
+    border: 1px solid var(--draw-orange-strong);
+    border-radius: 4px;
+    background: var(--sf-color-surface);
+    color: var(--sf-color-brand-active);
+    font: 700 13px/1.2 var(--font-primary);
+    cursor: pointer;
+
+    &[aria-pressed="true"] {
         background: var(--draw-orange-strong);
-        font: 760 13px/1 var(--font-primary);
-        cursor: pointer;
+        color: white;
     }
-    button + button {
-        color: #8a4900;
-        background: #fff;
+}
+.resultHeading {
+    position: sticky;
+    top: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    background: #fffdfa;
+    b,
+    small {
+        display: block;
     }
-    button:disabled {
+    b {
+        font-size: 14px;
+    }
+    small {
+        color: #66787e;
+        font-size: 11px;
+    }
+}
+.resultMore,
+.resultDownload {
+    flex: none;
+    white-space: nowrap;
+}
+.resultMore {
+    min-height: 44px;
+    border: 0;
+    padding: 0 4px;
+    color: #874200;
+    background: transparent;
+    font: 700 12px/1.2 var(--font-primary);
+    cursor: pointer;
+}
+.resultDownload,
+.resultPrint {
+    min-height: 44px;
+    padding: 6px 12px;
+    border: 1px solid var(--draw-orange-strong);
+    border-radius: 4px;
+    color: #fff;
+    background: var(--draw-orange-strong);
+    font: 760 13px/1 var(--font-primary);
+    cursor: pointer;
+    &:disabled {
         opacity: 0.6;
         cursor: progress;
     }
 }
+.resultPrint {
+    margin-top: 12px;
+    color: #8a4900;
+    background: #fff;
+}
+// «Доработка плана профессионалом»: a paid offer under the free result.
+.resultDesigner {
+    min-height: 44px;
+    margin-top: 8px;
+    padding: 6px 12px;
+    border: 1px solid #d48620;
+    border-radius: 4px;
+    color: #6b4a10;
+    background: #fff8ec;
+    font: 760 13px/1.2 var(--font-primary);
+    text-align: center;
+    cursor: pointer;
+
+    &:focus-visible {
+        outline: 3px solid var(--sf-color-focus);
+        outline-offset: 2px;
+    }
+}
 .resultStatus {
-    min-height: 16px;
-    margin: 8px 0 0;
+    margin: 0;
     color: #42735c;
     font-size: 12px;
+    &:not(:empty) {
+        margin-bottom: 6px;
+    }
 }
 .printSheet {
     display: none;
@@ -2445,5 +3254,345 @@
         width: 100%;
         height: auto;
         break-after: page;
+    }
+}
+
+.kitchenRun {
+    fill: #d5e2d9;
+    stroke: #536e60;
+    stroke-width: 16;
+}
+
+.kitchenPassage {
+    fill: rgba(92, 132, 109, 0.06);
+    stroke: #81988a;
+    stroke-width: 10;
+    stroke-dasharray: 44 28;
+}
+
+// «Привязки»: the planner's magnets, on or off for this browser.
+.snapButton {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 0 10px;
+    border-radius: 4px;
+    font-size: 13px;
+    font-weight: 750;
+}
+.topTools .snapButton[aria-pressed="true"] {
+    color: #8a4900;
+    background: #fff0da;
+    box-shadow: inset 0 0 0 1px #e7b67c;
+}
+.topTools .snapButton[aria-pressed="true"]:hover,
+.topTools .snapButton[aria-pressed="true"]:focus-visible {
+    background: #ffe6c4;
+}
+// Icon only up to where the template button shows its words too.
+@media (max-width: 1599px) {
+    .topTools .snapButton {
+        width: 44px;
+        padding: 0;
+
+        span {
+            display: none;
+        }
+    }
+}
+// A phone's header has no room left: «Привязки» stays in the «Вид» menu.
+@media (max-width: 760px) {
+    .topTools .snapButton {
+        display: none;
+    }
+}
+
+// A magnet's guide: an opening caught by a wall's centre, a neighbour or an
+// end, or a wall's free end lined up with a corner across the room.
+.snapGuide {
+    line {
+        stroke: var(--draw-orange-strong);
+        stroke-width: 1.5;
+        stroke-dasharray: 6 4;
+        vector-effect: non-scaling-stroke;
+    }
+    circle {
+        fill: none;
+        stroke: var(--draw-orange-strong);
+        stroke-width: 1.5;
+        vector-effect: non-scaling-stroke;
+    }
+}
+
+// Click-to-edit dimension numbers: invisible until hovered or focused.
+.dimensionTarget {
+    fill: transparent;
+    cursor: text;
+    outline: none;
+}
+.dimensionTarget:hover,
+.dimensionTarget:focus-visible,
+.dimensionTarget[data-dimension-editing="true"] {
+    fill: rgb(233 120 0 / 12%);
+    stroke: var(--draw-orange-strong);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+}
+
+// The frame (marquee) being dragged and the group it chose.
+.marquee {
+    fill: rgb(62 137 173 / 10%);
+    stroke: var(--draw-blue);
+    stroke-width: 1.5;
+    stroke-dasharray: 5 3;
+    vector-effect: non-scaling-stroke;
+}
+.planSelectionWall {
+    stroke: rgb(233 120 0 / 45%);
+    stroke-linecap: square;
+}
+.planSelectionBox {
+    fill: rgb(233 120 0 / 14%);
+    stroke: var(--draw-orange-strong);
+    stroke-width: 2;
+    stroke-dasharray: 6 3;
+    vector-effect: non-scaling-stroke;
+}
+.pasteGhost rect {
+    fill: rgb(62 137 173 / 16%);
+    stroke: var(--draw-blue);
+    stroke-width: 1.5;
+    stroke-dasharray: 5 3;
+    vector-effect: non-scaling-stroke;
+}
+.pasteGhost[data-plan-paste-ghost="invalid"] rect {
+    fill: rgb(209 60 41 / 14%);
+    stroke: #bd3424;
+}
+
+// The floating bar over a frame selection.
+.selectionBar {
+    position: absolute;
+    z-index: 6;
+    top: 12px;
+    left: 50%;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: calc(100% - 16px);
+    padding: 4px;
+    transform: translateX(-50%);
+    background: #fffdfa;
+    border: 1px solid #bbc6c4;
+    border-radius: 8px;
+    box-shadow: 0 6px 20px rgb(38 52 50 / 18%);
+    font-size: 13px;
+    white-space: nowrap;
+
+    span {
+        padding: 0 8px;
+        font-weight: 800;
+    }
+    button {
+        min-height: 36px;
+        padding: 0 10px;
+        border: 1px solid transparent;
+        border-radius: 5px;
+        color: var(--draw-graphite);
+        background: transparent;
+        font: inherit;
+        font-weight: 700;
+        cursor: pointer;
+    }
+    button:hover:not(:disabled),
+    button:focus-visible {
+        background: #edf2f2;
+        border-color: #bbc6c4;
+    }
+    button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+    }
+    button[data-variant="danger"] {
+        color: #a63024;
+    }
+}
+.selectionBarClose {
+    min-width: 36px;
+    font-size: 18px !important;
+}
+@media (pointer: coarse) {
+    .selectionBar button {
+        min-width: 44px;
+        min-height: 44px;
+    }
+}
+
+// The one inline field a clicked dimension opens, over the number itself.
+.dimensionEditor {
+    position: absolute;
+    z-index: 7;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px 2px 2px;
+    transform: translate(-50%, -50%);
+    background: #fffdfa;
+    border: 2px solid var(--draw-orange-strong);
+    border-radius: 6px;
+    box-shadow: 0 4px 14px rgb(38 52 50 / 20%);
+    font-size: 14px;
+
+    input {
+        width: 86px;
+        min-height: 34px;
+        padding: 0 6px;
+        border: 0;
+        border-radius: 4px;
+        color: var(--draw-graphite-deep);
+        background: transparent;
+        font: inherit;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+    }
+    input:focus-visible {
+        outline: 2px solid var(--draw-blue);
+        outline-offset: 0;
+    }
+    span {
+        color: #617171;
+        font-weight: 700;
+    }
+    // The refusal: centred under the field, but slid sideways and narrowed by
+    // the planner so the canvas, which clips its overflow, never cuts it off.
+    p {
+        position: absolute;
+        top: calc(100% + 6px);
+        left: calc(50% + var(--dimension-note-shift, 0px));
+        box-sizing: border-box;
+        width: max-content;
+        max-width: var(--dimension-note-width, min(280px, 80vw));
+        margin: 0;
+        padding: 6px 9px;
+        transform: translateX(-50%);
+        color: #8f271c;
+        background: #fff3ef;
+        border: 1px solid #e3a497;
+        border-radius: 5px;
+        font-size: 12px;
+        line-height: 1.4;
+        white-space: normal;
+    }
+    // A label near the canvas's bottom edge: the note goes above the field.
+    &[data-note-above="true"] p {
+        top: auto;
+        bottom: calc(100% + 6px);
+    }
+}
+@media (pointer: coarse) {
+    .dimensionEditor input {
+        min-height: 44px;
+        font-size: 16px;
+    }
+}
+.roomInspector.resultExpanded {
+    box-sizing: border-box;
+    top: auto;
+    bottom: 10px;
+    max-height: calc(100% - 20px);
+    width: min(460px, calc(100% - 20px));
+}
+
+// Keep the drawing and its scrollable inventory alongside each other on a short phone.
+@media (orientation: landscape) and (max-height: 540px) {
+    .drawingArea[data-draw-room-overlay="regions"]:has([data-draw-room-result]) {
+        --inventory-width: min(48%, 360px);
+        .canvas {
+            inset: 0 auto 0 8px;
+            width: calc(100% - var(--inventory-width) - 20px);
+            height: 100%;
+        }
+        .roomInspector {
+            inset: 4px 6px 4px auto;
+            width: var(--inventory-width);
+            max-height: none;
+            padding: 6px 8px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            align-items: stretch;
+            > * {
+                flex-shrink: 0;
+            }
+            .resultHeading {
+                gap: 4px;
+                padding-bottom: 2px;
+            }
+            .resultRoom {
+                padding-block: 4px;
+                h3 {
+                    margin-bottom: 2px;
+                }
+            }
+            .resultViewToggle,
+            .resultPrint {
+                order: 1;
+                align-self: flex-start;
+            }
+        }
+        .roomInspector.resultExpanded {
+            width: max(var(--inventory-width), 60%);
+        }
+    }
+    .editor:has([data-draw-room-result]) {
+        .stepControls {
+            flex: 1 1 0;
+        }
+        .statusBar {
+            display: flex;
+            white-space: nowrap;
+        }
+        .appBar,
+        .statusBar {
+            min-height: 0;
+            padding-block: 2px;
+        }
+    }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+    .editor[data-furnishing="true"] {
+        --furniture-sidebar-width: min(38%, 300px);
+        .canvas {
+            inset: 0 auto 0 6px;
+            width: calc(100% - var(--furniture-sidebar-width) - 18px);
+            height: 100%;
+        }
+        .stepControls {
+            flex: 1 1 0;
+        }
+        .statusBar {
+            display: flex;
+            white-space: nowrap;
+        }
+        .appBar,
+        .statusBar {
+            min-height: 0;
+            padding-block: 2px;
+        }
+    }
+}
+
+@media (max-width: 760px) {
+    .editor[data-furnishing="true"] .tutorialHint {
+        display: none;
+    }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+    .editor:has([data-draw-room-result]) .tutorialHint,
+    .editor[data-furnishing="true"] .tutorialHint {
+        display: none;
     }
 }

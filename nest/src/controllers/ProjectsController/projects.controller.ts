@@ -4,6 +4,7 @@ import {
     Delete,
     Get,
     HttpCode,
+    Optional,
     Param,
     ParseUUIDPipe,
     Patch,
@@ -22,6 +23,7 @@ import {
 } from "../../dto/projects/project.dto";
 import { AuthEnabledGuard } from "../../guards/auth-enabled.guard";
 import { AuthGuard, AuthenticatedRequest } from "../../guards/auth.guard";
+import { ProjectGeometryLock } from "../../payments/project-lock.service";
 import { MAX_PROJECTS_PER_USER } from "../../projects/project-document";
 import {
     ProjectDetail,
@@ -35,7 +37,11 @@ const projectId = new ParseUUIDPipe({ version: "4" });
 @Controller("projects")
 @UseGuards(AuthEnabledGuard, AuthGuard)
 export class ProjectsController {
-    constructor(private readonly projects: ProjectService) {}
+    constructor(
+        private readonly projects: ProjectService,
+        /** The free plan's wall lock; absent, every drawing is accepted. */
+        @Optional() private readonly geometryLock?: ProjectGeometryLock,
+    ) {}
 
     @Get()
     async list(
@@ -55,6 +61,12 @@ export class ProjectsController {
         @Body() dto: CreateProjectDto,
         @Res({ passthrough: true }) response: Response,
     ): Promise<{ project: ProjectDetail }> {
+        await this.geometryLock?.assertCanSave(
+            request.user.id,
+            null,
+            dto.document,
+            { guestImport: Boolean(dto.clientImportId) },
+        );
         const { project, created } = await this.projects.create(
             request.user.id,
             dto,
@@ -79,6 +91,11 @@ export class ProjectsController {
         @Param("id", projectId) id: string,
         @Body() dto: SaveProjectDocumentDto,
     ): Promise<SavedRevision> {
+        await this.geometryLock?.assertCanSave(
+            request.user.id,
+            id,
+            dto.document,
+        );
         return this.projects.saveDocument(request.user.id, id, dto);
     }
 

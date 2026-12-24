@@ -133,3 +133,20 @@
         margin-left: auto;
     }
 }
+
+@media (min-width: 600px) and (orientation: landscape) and (max-height: 540px) {
+    .bar:has(.shortStatus) {
+        > nav {
+            order: 0;
+            flex: 1 1 0;
+        }
+
+        .fullStatus {
+            display: none;
+        }
+
+        .shortStatus {
+            display: inline;
+        }
+    }
+}

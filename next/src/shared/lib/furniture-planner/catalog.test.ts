@@ -617,6 +617,7 @@ const DEFINITION_METADATA_MANIFEST: Record<
 // Planning defaults for the supplied September image set and the designer's
 // October sheets. Dining dimensions include chairs.
 const suppliedFurniture: [string, string, number, number, FurnitureCategory, string][] = [
+    ["dining-rect-four", "Прямоугольный стол и 4 стула", 1600, 1800, "living", "wood"],
     ["dining-square-four", "Квадратный стол и 4 стула", 2340, 2340, "living", "wood"],
     ["dining-round-four", "Круглый стол и 4 стула", 2260, 2260, "living", "wood"],
     ["dining-oval-six", "Овальный стол и 6 стульев", 2960, 2090, "living", "wood"],
@@ -625,10 +626,18 @@ const suppliedFurniture: [string, string, number, number, FurnitureCategory, str
     ["aquarium", "Аквариум с тумбой", 1000, 500, "living", "wood"],
     ["pet-bed", "Лежанка для питомца", 1000, 750, "living", "fabric"],
     ["litter-box", "Кошачий лоток", 550, 400, "living", "wood"],
-    ["child-bed", "Детская кровать", 800, 1600, "children", "fabric"],
+    ["child-bed", "Детская кровать", 1000, 1800, "children", "fabric"],
     ["dressing-table", "Туалетный столик", 900, 400, "work", "wood"],
     ["sofa-bed", "Диван-кровать", 2000, 1000, "living", "fabric"],
+    // The family test's baby cot and straight sofa for four.
+    ["baby-cot", "Детская кроватка", 1250, 650, "children", "nursery"],
+    ["sofa-four", "Диван на четверых", 2700, 1200, "living", "fabric"],
 ];
+const SUPPLIED_REMOVAL_PRIORITY: Record<string, number> = {
+    "child-bed": 80,
+    "baby-cot": 88,
+    "sofa-four": 74,
+};
 for (const [id, label, width, depth, category, visualKind] of suppliedFurniture) {
     BODY_MANIFEST[id] = [{ x: 0, y: 0, width, depth }];
     WALL_EDGE_MANIFEST[id] = ["back", "right", "left"];
@@ -641,17 +650,40 @@ for (const [id, label, width, depth, category, visualKind] of suppliedFurniture)
           ].map((rect) => ({ ...rect, label: "Проход у стола", requirement: "hard" }))
         : id === "sofa-bed"
           ? [{ x: 0, y: depth, width, depth, label: "Зона раскладывания", requirement: "hard" }]
-          : [{ x: 0, y: depth, width, depth: 600, label: "Зона доступа", requirement: "hard" }];
+          : id === "baby-cot"
+            ? [
+                  {
+                      x: 0,
+                      y: depth,
+                      width,
+                      depth: 700,
+                      label: "Доступ к кроватке",
+                      requirement: "hard",
+                  },
+              ]
+            : id === "sofa-four"
+              ? [
+                    {
+                        x: 0,
+                        y: depth,
+                        width,
+                        depth: 700,
+                        label: "Проход перед диваном",
+                        requirement: "hard",
+                        allows: SOFA_FRONT,
+                    },
+                ]
+              : [{ x: 0, y: depth, width, depth: 600, label: "Зона доступа", requirement: "hard" }];
     DEFINITION_METADATA_MANIFEST[id] = {
         label,
         shortLabel: label,
         category,
         centerAllowed: true,
         requiredWallContact: false,
-        removalPriority: id === "child-bed" ? 80 : 25,
+        removalPriority: SUPPLIED_REMOVAL_PRIORITY[id] ?? 25,
     };
     RELATION_MANIFEST[id] = [];
-    MAX_COUNT_MANIFEST[id] = id === "child-bed" ? 2 : 1;
+    MAX_COUNT_MANIFEST[id] = ["child-bed", "baby-cot"].includes(id) ? 2 : 1;
     VISUAL_KIND_MANIFEST[id] = visualKind;
 }
 
@@ -829,16 +861,15 @@ for (const [id, label, rects, zone, zoneLabel] of designerSets) {
     VISUAL_KIND_MANIFEST[id] = isDesk ? "surface" : "wood";
 }
 
-// Standard sizes from the designer's sheets of 2026-10-25, offered as presets.
+// Standard sizes from the designer's sheets of 2026-10-25, offered as presets;
+// only those the DWG library draws (no 1200 or 1400 bed, no 2800 sofa).
 const SIZE_MANIFEST: Record<string, [number, number][]> = {
     "single-bed": [
         [900, 2000],
         [1000, 1800],
-        [1200, 2000],
         [1400, 2000],
     ],
     "double-bed": [
-        [1400, 2000],
         [1600, 2000],
         [1800, 2000],
     ],
@@ -879,6 +910,10 @@ const SIZE_MANIFEST: Record<string, [number, number][]> = {
     "sofa-bed": [
         [1400, 1000],
         [2000, 1000],
+    ],
+    "baby-cot": [
+        [1250, 650],
+        [1300, 700],
     ],
     desk: [
         [1200, 1100],

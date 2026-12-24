@@ -3,7 +3,12 @@ import { expect, test } from "@playwright/test";
 test("mobile menu traps focus, closes safely and restores the page", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "mobile-chromium", "Mobile navigation runs once");
 
-    await page.goto("/", { waitUntil: "networkidle" });
+    // The site header; the landing has its own bar (home-landing.spec.ts).
+    await page.goto("/test", { waitUntil: "networkidle" });
+    // The hare is decorative: the link's name starts with the visible product name.
+    const home = page.getByRole("link", { name: "StilFanya — перейти на главную", exact: true });
+    await expect(home).toBeVisible();
+    await expect(home).toContainText("StilFanya");
     const trigger = page.locator('button[aria-controls="mobile-navigation"]');
     await expect(trigger).toHaveAccessibleName("Открыть меню");
     await trigger.click();
@@ -17,7 +22,7 @@ test("mobile menu traps focus, closes safely and restores the page", async ({ pa
     await expect(page.locator("main")).toHaveAttribute("aria-hidden", "true");
     await expect(page.locator("main")).toHaveAttribute("inert", "");
 
-    const first = dialog.getByRole("link", { name: "StyleFinder" });
+    const first = dialog.getByRole("link", { name: "StilFanya", exact: true });
     const last = dialog.getByRole("link", { name: "Тест" });
     await expect(first).toBeFocused();
     await last.focus();
@@ -97,7 +102,10 @@ test("home exposes one product heading and mobile test keeps the visual pair tog
     await page.goto("/", { waitUntil: "networkidle" });
     const headings = page.getByRole("heading", { level: 1 });
     await expect(headings).toHaveCount(1);
-    await expect(headings).toHaveText("Подбор стиля, мебели и планировки комнаты");
+    // The logo is the heading: its name is the product plus what the site makes.
+    await expect(headings).toHaveAccessibleName(
+        "StilFanya — дизайн-проект комнаты: стиль интерьера и планировка мебели",
+    );
 
     await page.goto("/test", { waitUntil: "networkidle" });
     const choices = page.getByRole("button", { name: /Выбрать (левое|правое) изображение/ });

@@ -2,7 +2,7 @@ import { BadRequestException, UnauthorizedException } from "@nestjs/common";
 import * as bcrypt from "bcryptjs";
 import { Repository } from "typeorm";
 import { User } from "../../entities/User/user.entity";
-import { AuthService } from "./auth.service";
+import { AuthService, toPublicUser } from "./auth.service";
 import { CURRENT_CONSENT_VERSION } from "../../legal/consent";
 
 const managedEnvironmentKeys = ["NODE_ENV", "AUTH_ENABLED"] as const;
@@ -202,5 +202,33 @@ describe("AuthService", () => {
         ).resolves.toBe(false);
 
         expect(compare).toHaveBeenCalledTimes(3);
+    });
+});
+
+describe("toPublicUser", () => {
+    const user = {
+        ...makeUser("secret-hash"),
+        emailVerifiedAt: new Date("2026-10-01T10:00:00.000Z"),
+    } as User;
+
+    it("exposes the profile without the password and no subscription by default", () => {
+        const publicUser = toPublicUser(user);
+
+        expect(publicUser).toEqual({
+            id: 17,
+            name: "Мария",
+            email: "maria@example.com",
+            role: "designer",
+            emailVerified: true,
+            subscriptionActiveUntil: null,
+        });
+        expect(JSON.stringify(publicUser)).not.toContain("secret-hash");
+    });
+
+    it("reports the subscription end as an ISO date", () => {
+        expect(
+            toPublicUser(user, new Date("2027-01-10T09:00:00.000Z"))
+                .subscriptionActiveUntil,
+        ).toBe("2027-01-10T09:00:00.000Z");
     });
 });

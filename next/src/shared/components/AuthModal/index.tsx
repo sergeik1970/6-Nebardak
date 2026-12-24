@@ -31,6 +31,7 @@ const AuthModal: React.FC<AuthModalProps> = ({
 }) => {
     const [isLogin, setIsLogin] = useState(true);
     const [formData, setFormData] = useState({ name: "", email: "", password: "" });
+    const [isAdult, setIsAdult] = useState(false);
     const [hasConsent, setHasConsent] = useState(false);
     const [error, setError] = useState("");
     const [isLoading, setIsLoading] = useState(false);
@@ -142,13 +143,14 @@ const AuthModal: React.FC<AuthModalProps> = ({
             if (error) setError("");
         };
 
-    // Sign-up stays unavailable until the consent box is ticked.
-    const missingConsent = !isLogin && registrationEnabled && !hasConsent;
+    // Sign-up stays unavailable until both boxes are ticked. The consent stands
+    // apart from the age statement: 152-ФЗ, art. 9 keeps it separate.
+    const missingConsent = !isLogin && registrationEnabled && !(isAdult && hasConsent);
 
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
         if (missingConsent) {
-            setError("Чтобы создать аккаунт, отметьте согласие на обработку данных.");
+            setError("Чтобы создать аккаунт, подтвердите возраст и согласие на обработку данных.");
             return;
         }
         setError("");
@@ -230,6 +232,7 @@ const AuthModal: React.FC<AuthModalProps> = ({
         if (!registrationEnabled) return;
         setIsLogin((current) => !current);
         setFormData({ name: "", email: "", password: "" });
+        setIsAdult(false);
         setHasConsent(false);
         setError("");
     };
@@ -416,6 +419,16 @@ const AuthModal: React.FC<AuthModalProps> = ({
 
                         {!isLogin && registrationEnabled ? (
                             <Checkbox
+                                checked={isAdult}
+                                className={styles.consent}
+                                label="Мне исполнилось 18 лет"
+                                onChange={(event) => setIsAdult(event.target.checked)}
+                                required
+                            />
+                        ) : null}
+
+                        {!isLogin && registrationEnabled ? (
+                            <Checkbox
                                 checked={hasConsent}
                                 className={styles.consent}
                                 description={
@@ -429,7 +442,7 @@ const AuthModal: React.FC<AuthModalProps> = ({
                                         </Link>
                                     </>
                                 }
-                                label="Мне есть 18 лет, и я даю согласие на обработку моих персональных данных"
+                                label="Даю согласие на обработку моих персональных данных"
                                 onChange={(event) => setHasConsent(event.target.checked)}
                                 required
                             />

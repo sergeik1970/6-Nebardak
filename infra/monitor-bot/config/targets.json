@@ -1,12 +1,12 @@
 {
     "http": [
-        { "name": "Сайт", "url": "https://stylefinder.online/" },
-        { "name": "API live", "url": "https://stylefinder.online/api/health/live" },
+        { "name": "Сайт", "url": "https://stilfanya.ru/" },
+        { "name": "API live", "url": "https://stilfanya.ru/api/health/live" },
         {
             "name": "API ready (БД)",
-            "url": "https://stylefinder.online/api/health/ready",
+            "url": "https://stilfanya.ru/api/health/ready",
             "contains": "\"ok\""
         }
     ],
-    "tls": ["stylefinder.online", "www.stylefinder.online"]
+    "tls": ["stilfanya.ru", "www.stilfanya.ru"]
 }

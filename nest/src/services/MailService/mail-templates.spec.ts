@@ -29,7 +29,7 @@ describe("mail templates", () => {
         });
 
         expect(message.html).not.toMatch(/<img|src=|url\(/i);
-        expect(message.subject).toBe("Восстановление пароля StyleFinder");
+        expect(message.subject).toBe("Восстановление пароля StilFanya");
         expect(message.text).toContain("1 час");
     });
 
@@ -41,10 +41,43 @@ describe("mail templates", () => {
             ttlMinutes: 10,
         });
 
-        expect(message.subject).toBe("Код входа в StyleFinder");
+        expect(message.subject).toBe("Код входа в StilFanya");
         expect(message.text).toContain("042719");
         expect(message.html).toContain("042719");
         expect(message.html).not.toMatch(/<a |<img|src=|url\(/i);
         expect(message.text).toContain("10 минут");
+    });
+
+    it("names the product as StilFanya in every subject and signature", () => {
+        const verification = verificationEmail({
+            to: "maria@example.com",
+            name: "Мария",
+            link: "https://stylefinder.example/auth/verify?token=abc",
+        });
+        const messages = [
+            verification,
+            passwordResetEmail({
+                to: "maria@example.com",
+                name: "Мария",
+                link: "https://stylefinder.example/auth/reset?token=abc",
+            }),
+            adminLoginCodeEmail({
+                to: "admin@example.com",
+                name: "Мария",
+                code: "042719",
+                ttlMinutes: 10,
+            }),
+        ];
+
+        expect(verification.subject).toBe("Подтвердите почту для StilFanya");
+        for (const message of messages) {
+            expect(message.subject).toContain("StilFanya");
+            expect(message.text.trimEnd().endsWith("— StilFanya")).toBe(true);
+            expect(message.html).toContain("— StilFanya</p>");
+            // The old name must not survive anywhere a reader can see it.
+            expect(
+                `${message.subject}\n${message.text}\n${message.html}`,
+            ).not.toMatch(/StyleFinder/);
+        }
     });
 });

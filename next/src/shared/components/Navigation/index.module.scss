@@ -49,19 +49,38 @@
     min-width: 0;
 }
 
+// The logo's own orange. As a graphic it clears 3:1 on the light header; the
+// name beside it carries the words and takes a darker tone for 4.5:1.
+$brand-orange: #e76700;
+
 .nav-logo {
     display: flex;
     align-items: center;
-    justify-content: center;
+    gap: var(--sf-space-2);
     min-width: var(--sf-control-height);
     min-height: var(--sf-control-height);
+    border-radius: var(--sf-radius-sm);
+    color: var(--sf-color-brand-active);
     text-decoration: none;
+
+    &:hover .logo-name {
+        text-decoration: underline;
+        text-decoration-thickness: 2px;
+        text-underline-offset: 5px;
+    }
 }
 
-.logo-image {
+.logo-mark {
+    flex: none;
     width: auto;
-    height: 50px;
-    object-fit: contain;
+    height: 42px;
+    color: $brand-orange;
+}
+
+.logo-name {
+    font: 750 21px/1 var(--font-primary);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
 }
 
 .nav-menu {
@@ -253,10 +272,19 @@
 .mobile-menu-title {
     display: inline-flex;
     align-items: center;
+    gap: var(--sf-space-2);
     min-height: var(--sf-control-height);
     color: var(--sf-color-brand-active);
-    font: 700 26px/1.2 var(--font-brand);
+    font: 750 24px/1.2 var(--font-primary);
+    letter-spacing: -0.01em;
     text-decoration: none;
+}
+
+.mobile-menu-mark {
+    flex: none;
+    width: auto;
+    height: 32px;
+    color: $brand-orange;
 }
 
 .mobile-menu-close {
@@ -328,8 +356,12 @@
         padding: 0 16px;
     }
 
-    .logo-image {
-        height: 40px;
+    .logo-mark {
+        height: 36px;
+    }
+
+    .logo-name {
+        font-size: 19px;
     }
 }
 

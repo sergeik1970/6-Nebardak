@@ -21,6 +21,7 @@ export const ROOM_KINDS: readonly { kind: RoomKind; label: string }[] = [
     { kind: "children", label: "Детская" },
     { kind: "office", label: "Кабинет" },
     { kind: "hallway", label: "Прихожая" },
+    { kind: "wardrobe-room", label: "Гардероб" },
     { kind: "bathroom", label: "Санузел" },
     { kind: "other", label: "Другое" },
 ];

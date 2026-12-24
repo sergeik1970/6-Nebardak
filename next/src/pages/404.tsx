@@ -8,7 +8,7 @@ export default function NotFoundPage() {
     return (
         <div className={styles.page}>
             <Head>
-                <title>Страница не найдена · StyleFinder</title>
+                <title>Страница не найдена · StilFanya</title>
                 <meta name="robots" content="noindex, nofollow" />
             </Head>
             <Navigation />

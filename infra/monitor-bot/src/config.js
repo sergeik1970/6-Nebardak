@@ -68,6 +68,8 @@ export function loadConfig(env = process.env) {
                       "nest",
                       "db",
                       "smtp-relay",
+                      "robokassa-relay",
+                      "robokassa-receipt-relay",
                   ]),
                   diskLimit: number(env, "DISK_LIMIT_PERCENT", 80),
                   memoryFloor: number(env, "MEMORY_AVAILABLE_MIN_PERCENT", 10),

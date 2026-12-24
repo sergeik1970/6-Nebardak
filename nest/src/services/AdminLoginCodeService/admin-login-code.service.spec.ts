@@ -100,7 +100,10 @@ describe("AdminLoginCodeService", () => {
 
     it("leaves no usable code behind when the letter fails", async () => {
         const { service, repository, logger } = makeService({
-            mailError: new Error("smtp down"),
+            mailError: Object.assign(new Error("smtp down"), {
+                code: "ESOCKET",
+                command: "CONN",
+            }),
         });
 
         await expect(service.start(admin, now)).rejects.toThrow("smtp down");
@@ -109,7 +112,12 @@ describe("AdminLoginCodeService", () => {
         });
         expect(logger.event).toHaveBeenCalledWith(
             "account.admin_code_failed",
-            { userId: 3, reason: "Error" },
+            {
+                userId: 3,
+                reason: "Error",
+                code: "ESOCKET",
+                command: "CONN",
+            },
             "error",
         );
     });

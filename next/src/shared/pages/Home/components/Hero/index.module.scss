@@ -1,0 +1,227 @@
+@use "../../landing" as *;
+
+.hero {
+    position: relative;
+    // The logo hangs over the next section, which must stay underneath it.
+    z-index: 2;
+    background: $orange;
+    color: $white;
+    font-family: $font-light;
+    font-weight: 300;
+}
+
+.slide {
+    @include slide;
+}
+
+.visuallyHidden {
+    @include visually-hidden;
+}
+
+.claims {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.claim {
+    line-height: 1.25;
+}
+
+// Words the comp sets in full capitals after a tall initial.
+.caps {
+    text-transform: uppercase;
+}
+
+.cta {
+    @include pill;
+    @include focus-ring;
+}
+
+.logo {
+    margin: 0;
+    line-height: 0;
+}
+
+.logoImage {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+
+// ---------- Phone: one column ----------
+@include phone {
+    .slide {
+        display: flex;
+        flex-direction: column;
+        padding-bottom: 28px;
+    }
+
+    .nav {
+        order: 1;
+    }
+
+    // Short enough that the first two promises and the button share the first screen.
+    .stage {
+        position: relative;
+        order: 2;
+        height: min(66vw, 460px);
+        overflow: hidden;
+    }
+
+    .marble {
+        @include marble;
+        position: absolute;
+        inset: 0;
+    }
+
+    .bunny {
+        position: absolute;
+        bottom: -4%;
+        left: 50%;
+        width: auto;
+        height: 104%;
+        transform: translateX(-50%);
+    }
+
+    .claims {
+        @include column;
+        order: 3;
+        display: grid;
+        gap: 22px;
+        padding-top: 26px;
+        font-size: $large-text;
+        text-transform: uppercase;
+    }
+
+    .cta {
+        order: 4;
+        align-self: center;
+        width: min(calc(100% - 40px), 720px);
+        min-height: 64px;
+        margin-top: 26px;
+        padding: 0 16px;
+        font-size: clamp($large-text, 6.4vw, 32px);
+        border-width: 4px;
+    }
+
+    .claimsAfter {
+        order: 5;
+        padding-top: 30px;
+    }
+
+    .logo {
+        order: 6;
+        margin: 34px auto 0;
+        width: min(calc(100% - 64px), 560px);
+    }
+}
+
+@media (min-width: 640px) and (max-width: ($desktop - 0.02px)) {
+    .claims {
+        grid-template-columns: 1fr 1fr;
+        column-gap: 28px;
+    }
+}
+
+// ---------- Desktop: the comp's first slide ----------
+// Every figure below is measured off the comp (a 328 x 184 pt page): x and
+// sizes in % of the slide width, y in cqw from the slide's top. A text block's
+// `top` puts its first baseline where the comp has it.
+@include desktop {
+    .stage {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 52%;
+        overflow: hidden;
+    }
+
+    .marble {
+        @include marble;
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 44.58cqw;
+    }
+
+    .bunny {
+        position: absolute;
+        top: -0.35cqw;
+        left: 3.05cqw;
+        width: 46.15cqw;
+        height: auto;
+    }
+
+    // Anchored to the right edge and as wide as its words, so a wider fallback
+    // face grows the bar leftwards into the empty band instead of off-screen.
+    .nav {
+        position: absolute;
+        top: 1cqw;
+        right: 1.6%;
+        width: max-content;
+    }
+
+    .claim {
+        @include small-caps;
+        position: absolute;
+        font-size: 2.19cqw;
+        line-height: 1.2;
+    }
+
+    // The comp's tall initials here are small capitals drawn large.
+    .claim .initial {
+        text-transform: lowercase;
+    }
+
+    .repair {
+        top: 11.16cqw;
+        left: 52.54%;
+        font-size: max($slide-text-floor, 1.82cqw);
+        line-height: 1.203;
+    }
+
+    .fast {
+        top: 14.31cqw;
+        left: 77.31%;
+    }
+
+    .style {
+        top: 36.34cqw;
+        left: 51.6%;
+    }
+
+    .layout {
+        top: 39.7cqw;
+        left: 79.1%;
+    }
+
+    // The tall Л inside the word opens this line a little more in the comp.
+    .planning {
+        margin-top: 0.74cqw;
+    }
+
+    .lastLine {
+        margin-left: -0.31cqw;
+    }
+
+    .cta {
+        position: absolute;
+        top: 24.43cqw;
+        left: 47.86%;
+        width: 50.06cqw;
+        height: 8.02cqw;
+        padding-top: 0.45cqw;
+        border-width: 0.85cqw;
+        font-size: 4.07cqw;
+    }
+
+    // Hangs across the seam into the next slide, where the comp's wordmark
+    // sits; the hare and the lettering stay clear of the steps below.
+    .logo {
+        position: absolute;
+        top: 45.5cqw;
+        left: 27.2%;
+        z-index: 3;
+        width: 45.6cqw;
+        pointer-events: none;
+    }
+}

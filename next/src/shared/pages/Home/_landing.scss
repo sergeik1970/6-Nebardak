@@ -1,0 +1,149 @@
+// The landing comp: brand orange, the orange marble, cream and peach, set in
+// Candara. On wide screens every section is the comp's 16:9 slide and its
+// parts sit where the slide puts them, sized in `cqw` of that slide; below
+// $desktop the same content flows in one column.
+
+$orange: #e76700;
+$orange-deep: #b94f00;
+$marble: #ff8225;
+$cream: #fcf2ea;
+$peach: #ffb899;
+$white: #ffffff;
+
+// White on the brand orange is 3.3:1: enough for WCAG large text only, so no
+// white copy on it is set below 24px. The slides follow the comp's own sizes
+// (the team asked for the comp to the letter); only the smallest white copy
+// stops at 24px, see $slide-text-floor. Orange copy on cream and peach takes a
+// deeper tone of the same orange to reach 4.5:1 (body) or 3:1 (headings).
+$large-text: 24px;
+
+// The smallest white copy on the slides: the top bar, «Косметический ремонт»
+// and the studio's terms. In the comp's sizes they drop under 24px on screens
+// narrower than about 1650px, where white on orange stops being readable
+// enough (and the axe check in e2e/public-routes.spec.ts fails). From ~1650px
+// up they are exactly the comp's. 0px would follow the comp everywhere.
+$slide-text-floor: $large-text;
+$orange-on-cream: #b44a00;
+$orange-title-on-cream: #d35c00;
+$orange-on-peach: #8a3500;
+
+// Below this width the slide composition gets too small to read; narrower
+// screens get the one-column layout.
+$desktop: 1180px;
+
+// Candara ships with Windows; elsewhere a size-matched Inter stands in.
+$font-light: "Candara Light", Candara, "Candara Fallback", sans-serif;
+$font: Candara, "Candara Fallback", sans-serif;
+
+$marble-image: url("/images/Home/landing-marble.85d5449550ac.webp");
+$marble-image-small: url("/images/Home/landing-marble-sm.57f5919bef4a.webp");
+// The stone mirrored top to bottom: repeats down a tall column without a seam.
+$marble-tile: url("/images/Home/landing-marble-tile.29299eb69684.webp");
+
+@mixin desktop {
+    @media (min-width: $desktop) {
+        @content;
+    }
+}
+
+@mixin phone {
+    @media (max-width: ($desktop - 0.02px)) {
+        @content;
+    }
+}
+
+/** The one-column layout's measure: 20px gutters, at most 720px of content. */
+@mixin column {
+    padding-inline: max(20px, calc((100% - 720px) / 2));
+}
+
+/** One slide of the comp: its children are placed in % and sized in cqw. */
+@mixin slide {
+    @include desktop {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        container-type: inline-size;
+    }
+}
+
+@mixin marble {
+    background-color: $marble;
+    background-image: $marble-image-small;
+    background-position: center top;
+    background-size: cover;
+
+    @include desktop {
+        background-image: $marble-image;
+    }
+}
+
+/**
+ * White copy on the bright marble: a thin burnt-orange edge, close to the
+ * letters and barely visible as a shadow, that keeps them apart from the
+ * lighter veins of the stone.
+ */
+@mixin on-marble {
+    text-shadow:
+        0 1px 1.5px rgb(110 38 0 / 40%),
+        0 0 4px rgb(110 38 0 / 22%);
+}
+
+/**
+ * The comp's small capitals: Candara's own small-cap letters for lower case,
+ * capitals where the copy has them. Only on the slides; the one-column layout
+ * keeps plain capitals, which read better at phone sizes.
+ */
+@mixin small-caps {
+    font-variant-caps: small-caps;
+    text-transform: none;
+}
+
+@mixin visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/** The comp's buttons: a thick white ring around light capitals. */
+@mixin pill($ring: 0.5cqw) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    border: max(3px, $ring) solid $white;
+    border-radius: 999px;
+    color: $white;
+    font-family: $font-light;
+    font-weight: 300;
+    line-height: 1;
+    text-decoration: none;
+    text-transform: uppercase;
+    white-space: nowrap;
+    transition:
+        background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+        color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+        transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+
+    &:hover {
+        background-color: $white;
+        color: $orange;
+        text-shadow: none;
+    }
+
+    &:active {
+        transform: scale(0.98);
+    }
+}
+
+/** Keyboard focus on orange and marble: a white ring with a dark edge. */
+@mixin focus-ring {
+    &:focus-visible {
+        outline: 3px solid $white;
+        outline-offset: 4px;
+        box-shadow: 0 0 0 7px rgb(110 40 0 / 55%);
+    }
+}

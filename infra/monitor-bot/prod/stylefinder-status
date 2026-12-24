@@ -19,11 +19,24 @@ docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" |
     xargs -r docker inspect --format \
         'container {{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.StartedAt}}'
 
-# Only counts and ids leave the server: the bot announces sign-ups without personal data.
+# Only counts, ids and order numbers leave the server: the bot announces sign-ups and
+# paid designer orders without personal data (no names, contacts, addresses, comments).
 db=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=db" | head -n 1)
 if [ -n "$db" ]; then
     docker exec -i "$db" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -XAtq -F " "' <<'SQL' || true
 SELECT 'users', count(*), coalesce(max(id), 0) FROM "user";
+SELECT 'traffic', day, coalesce(visitors::text, '-'), registrations FROM site_traffic_report ORDER BY day DESC;
+SELECT 'actions', day, starts, finishes, briefs, layouts, exports,
+       CASE WHEN day = actions_since::date THEN to_char(actions_since, 'HH24:MI') ELSE '-' END
+FROM site_action_report ORDER BY day DESC;
+SELECT 'signups', coalesce(sum(registrations), 0) FROM site_traffic_day;
+SELECT 'orders', count(*) FROM payment_order WHERE product = 'designer_service' AND status = 'paid';
+SELECT 'order', o.inv_id, o.amount_kopecks, CASE WHEN o.is_test THEN 'test' ELSE 'live' END AS mode,
+       CASE WHEN r.id IS NULL THEN 'waiting' ELSE 'filled' END AS brief
+FROM payment_order o LEFT JOIN designer_request r ON r.order_id = o.id
+WHERE o.product = 'designer_service' AND o.status = 'paid'
+  AND (r.id IS NULL OR o.paid_at > now() - interval '7 days' OR r.created_at > now() - interval '7 days')
+ORDER BY o.inv_id;
 SQL
 fi
 

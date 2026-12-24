@@ -7,9 +7,11 @@ import {
     detectRestarts,
     evaluateProd,
     fetchProdStatus,
+    formatOrders,
     formatRegistrations,
     formatRestarts,
     parseProdStatus,
+    rememberOrders,
 } from "./prod.js";
 import { DailySchedule, formatReport, Stats } from "./report.js";
 import { everyAligned } from "./schedule.js";
@@ -28,6 +30,7 @@ const metrika = config.metrika
     : null;
 let lastContainers = new Map();
 let lastUserId = null;
+let knownOrders = null;
 let warnedNoStartTimes = false;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -92,6 +95,8 @@ async function runProd() {
     outbox.push(formatRestarts(restarts));
     outbox.push(formatRegistrations(lastUserId, status.users));
     if (status.users) lastUserId = status.users.lastId;
+    outbox.push(formatOrders(knownOrders, status.orders));
+    knownOrders = rememberOrders(knownOrders, status.orders);
     for (const { key, label, ...result } of evaluateProd(status, config.prod)) {
         outbox.push(alerts.record(key, label, result, config.failureThreshold));
     }

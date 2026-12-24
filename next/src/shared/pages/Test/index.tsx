@@ -189,6 +189,7 @@ const Test: React.FC = () => {
     const projectId = useProjectId();
     const [session, setSession] = useState<VisualTestSession | null>(null);
     const preloadedUrls = useRef(new Set<string>());
+    const started = useRef(false);
     const previousSession = useRef<VisualTestSession | null>(null);
 
     useEffect(() => {
@@ -199,6 +200,7 @@ const Test: React.FC = () => {
             saveProjectSession: updateProjectDraftVisualTest,
         });
 
+        started.current = Boolean(restored?.answers.length);
         setSession(restored ?? createVisualTestSession(createClientSeed()));
     }, []);
 
@@ -208,7 +210,8 @@ const Test: React.FC = () => {
         // Compared with the previous state so a restored session never counts again.
         const previous = previousSession.current;
         previousSession.current = session;
-        if (previous && previous.answers.length === 0 && session.answers.length > 0) {
+        if (previous && !started.current && session.answers.length > 0) {
+            started.current = true;
             trackGoal("test_start");
         }
         if (previous && previous.phase !== "results" && session.phase === "results") {
@@ -240,6 +243,7 @@ const Test: React.FC = () => {
         clearProjectDraftVisualTest();
         clearVisualTestSession(window.sessionStorage);
         preloadedUrls.current.clear();
+        started.current = false;
         setSession(createVisualTestSession(createClientSeed()));
     }, []);
 

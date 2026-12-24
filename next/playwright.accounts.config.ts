@@ -66,7 +66,7 @@ export default defineConfig({
                 PUBLIC_ORIGIN: ORIGIN,
                 SMTP_HOST: "127.0.0.1",
                 SMTP_PORT: required("E2E_SMTP_PORT"),
-                SMTP_FROM: "StyleFinder <no-reply@stylefinder.test>",
+                SMTP_FROM: "StilFanya <no-reply@stylefinder.test>",
                 AUTH_ENABLED: "true",
                 AUTH_REGISTRATION_ENABLED: "true",
                 // The dev server adds one forwarding hop; each test brings its

@@ -36,6 +36,11 @@
         margin: 0 0 var(--sf-space-4);
         font: 700 20px / 1.3 var(--font-primary);
     }
+
+    // Inside a form the gap already keeps them apart.
+    > .feedback + .actions {
+        margin-top: var(--sf-space-4);
+    }
 }
 
 .danger {

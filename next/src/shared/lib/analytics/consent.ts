@@ -1,6 +1,7 @@
 export type AnalyticsConsent = "granted" | "denied";
 
-export const ANALYTICS_CONSENT_KEY = "stylefinder:analytics-consent:v1";
+/** v2: choices made under v1 predate the text that names the operator, so the banner asks again. */
+export const ANALYTICS_CONSENT_KEY = "stylefinder:analytics-consent:v2";
 
 const CHANGE_EVENT = "stylefinder:analytics-consent-change";
 

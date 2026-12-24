@@ -1,11 +1,24 @@
-import { PASSWORD, expect, linkFromMail, loginByApi, registerByApi, test } from "./support";
+import {
+    PASSWORD,
+    expect,
+    linkFromMail,
+    loginByApi,
+    newestMailHeader,
+    registerByApi,
+    test,
+} from "./support";
 
 test("the verification letter confirms the address", async ({ page }) => {
     const account = await registerByApi(page);
     await page.goto("/account", { waitUntil: "networkidle" });
     await expect(page.getByText(/Подтвердите почту: мы отправили ссылку/)).toBeVisible();
 
-    await page.goto(await linkFromMail(account.email, "/auth/verify"));
+    const verify = await linkFromMail(account.email, "/auth/verify");
+    // The inbox names the sender the way the letter signs itself.
+    const letter = await newestMailHeader(account.email);
+    expect(letter.senderName).toBe("StilFanya");
+    expect(letter.subject).toContain(letter.senderName);
+    await page.goto(verify);
     await expect(page.getByText(/Почта подтверждена/)).toBeVisible();
     // The token is taken out of the address bar once read.
     await expect(page).toHaveURL(/\/auth\/verify$/);

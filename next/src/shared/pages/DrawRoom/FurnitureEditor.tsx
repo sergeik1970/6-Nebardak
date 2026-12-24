@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
 import {
     getRotatedGeometry,
     type DrawWallSegment,
@@ -9,10 +9,12 @@ import {
 } from "@/shared/lib/furniture-planner";
 import {
     furnitureBelongsToRoom,
+    furnitureEditableInRoom,
     furnitureDefinition,
     furnitureError,
     furnitureConflicts,
     furnitureWallDistances,
+    furnitureWallGaps,
     turnsToWall,
     furnitureGeometry,
     furniturePassages,
@@ -21,23 +23,40 @@ import {
     placeFurniture,
     type DrawFurniture,
     type FurnitureRoom,
+    type FurnitureWallGap,
 } from "./furniture";
 import {
     OFFERED_FURNITURE_MENU,
     furnitureMenuOrder,
+    featuredFurnitureGroups,
     menuGroupDefinitions,
     searchFurnitureMenu,
 } from "./catalog-menu";
 import styles from "./furniture.module.scss";
-import { byPointer } from "./pointer-wording";
+import { isBehindModal, releaseFreeTextFocus, revertDraftOnUndo } from "./plan-keys";
+import { byPointer, isTouchFirst } from "./pointer-wording";
+import PassageMeasurements from "./PassageMeasurements";
 import FurnitureSymbol, { FurnitureThumbnail } from "./FurnitureSymbol";
 import { isSchematicFurnitureSource } from "@/shared/lib/furniture-planner/catalog";
+import { magnetsFor } from "./snapping";
+import {
+    dimensionEditLabel,
+    dimensionMeasureNames,
+    furnitureMovedToWallGap,
+    furnitureSizeField,
+    type DimensionEditRequest,
+} from "./dimension-edit";
 
 const snap = (n: number) => Math.round(n / 10) * 10;
+/** Screen pixels a press may wander and still be a click on a size label. */
+const CLICK_SLOP_PX = 4;
+const SIDE_NAMES = { left: "слева", right: "справа", top: "сверху", bottom: "снизу" };
 /** The rail's last row: arranging what already stands in the room. */
 const AUTO_LAYOUT = "auto-layout";
 /** The rail's footer: the list of keyboard shortcuts. */
 const SHORTCUTS = "shortcuts";
+/** After «Авторасстановка»: mirroring one half of the room onto the other. */
+const SYMMETRY = "symmetry";
 const AUTO_TURN_KEY = "stylefinder:furniture-auto-turn";
 const SHORTCUT_LIST: [string, string][] = [
     ["R", "Повернуть на 90°"],
@@ -45,30 +64,110 @@ const SHORTCUT_LIST: [string, string][] = [
     ["← ↑ → ↓", "Сдвинуть на 10 мм"],
     ["Shift + стрелка", "Сдвинуть на 100 мм"],
     ["⌘C / Ctrl+C", "Копировать предмет"],
+    ["⌘X / Ctrl+X", "Вырезать выделенное рамкой"],
     ["⌘V / Ctrl+V", "Поставить копию"],
     ["Delete", "Удалить предмет"],
+    ["Рамка мышью", "Выделить несколько предметов"],
     ["Shift + щелчок", "Поставить несколько одинаковых"],
-    ["⌥ / Alt при переносе", "Без магнитов и автоповорота"],
+    ["⌥ / Alt при переносе", "Привязки наоборот: выключить или включить"],
+    ["Щелчок по размеру", "Ввести размер или отступ от стены"],
     ["⌘Z / Ctrl+Z", "Отменить"],
     ["Esc", "Снять выбор, отменить перенос"],
 ];
+
+/** What the planner's undo needs to know about the editor's own gestures. */
+export interface FurnitureEditorHandle {
+    /** A piece is being dragged: undo waits for the release. */
+    dragging: () => boolean;
+    /** Puts back a piece held for placing; true if there was one. */
+    dropHeldPiece: () => boolean;
+    /** Undo or redo moved the plan: forget an unsaved turn, a preview, a note. */
+    forgetTransient: () => void;
+    /** Takes a copy of a piece in hand, to be placed with a click (Ctrl+V). */
+    takeCopy: (piece: DrawFurniture) => void;
+    /** The planner's own selection took over: let go of the chosen and held piece. */
+    letGo: () => void;
+    /** The piece chosen now, so that a Shift frame adds to it. */
+    selectedId: () => string | null;
+}
+
+function sizeCaptionBounds(item: DrawFurniture, unit: number, bounds?: DOMRect): Rect {
+    const geometry = furnitureGeometry(item);
+    const label = `${Math.round(geometry.width)} × ${Math.round(geometry.depth)} мм`;
+    const width = (label.length * 8 + 12) * unit;
+    const left = item.x + (geometry.width - width) / 2;
+    return {
+        x: bounds ? Math.min(bounds.x + bounds.width - width, Math.max(bounds.x, left)) : left,
+        y:
+            bounds && item.y < bounds.y + 25 * unit
+                ? item.y + geometry.depth + 3 * unit
+                : item.y - 24 * unit,
+        width,
+        depth: 20 * unit,
+    };
+}
 export default function FurnitureEditor({
     boardRef,
+    handRef,
     active,
+    selectedId,
+    setSelectedId,
     onActivate,
+    onRoomTap,
+    catalogHint,
+    roomSignature,
+    roomChoices,
+    onChooseRoom,
+    onHintChange,
     items,
     walls,
     thickness,
     doorObstacles,
     radiatorObstacles,
     room,
+    rooms,
     presented = false,
     autoLayout,
+    symmetry,
+    symmetryAxis = null,
     onChange,
+    snapEnabled = true,
+    yieldKeys = false,
+    groupIds,
+    showAllDistances = false,
+    onCopy,
+    onPieceSelect,
+    onEditDimension,
+    catalogRequest = 0,
 }: {
+    /** Bumped to open the catalogue at the room's first section, e.g. by «Редактировать». */
+    catalogRequest?: number;
+    /** «Привязки»: wall and neighbour magnets and «Автоповорот»; Alt flips them. */
+    snapEnabled?: boolean;
+    /** A frame selection or a group paste owns Delete, Ctrl+C/X/V and Esc now. */
+    yieldKeys?: boolean;
+    /** Pieces in the planner's frame selection, marked on the plan. */
+    groupIds?: ReadonlySet<string>;
+    /** «Размеры до стен» for every piece, not only the chosen one. */
+    showAllDistances?: boolean;
+    /** Ctrl+C on the chosen piece: the planner keeps the clipboard. */
+    onCopy?: (pieces: DrawFurniture[]) => void;
+    /** A piece was picked by pointer or Tab: a frame selection lets go. */
+    onPieceSelect?: () => void;
+    /** A size or wall gap label was clicked: the planner opens its one field. */
+    onEditDimension?: (request: DimensionEditRequest) => void;
     boardRef: React.RefObject<SVGSVGElement>;
+    handRef?: React.Ref<FurnitureEditorHandle>;
     active: boolean;
+    selectedId: string | null;
+    setSelectedId: (id: string | null) => void;
     onActivate: () => void;
+    onRoomTap: () => void;
+    catalogHint: string;
+    roomSignature?: string;
+    roomChoices: readonly { signature: string; name: string }[];
+    onChooseRoom: (signature: string) => void;
+    onHintChange: (hint: string) => void;
     items: DrawFurniture[];
     walls: DrawWallSegment[];
     thickness: number;
@@ -79,23 +178,40 @@ export default function FurnitureEditor({
     presented?: boolean;
     /** «Авторасстановка» for the room, the catalogue rail's last row. */
     autoLayout?: React.ReactNode;
+    /** «Симметрия» for the room, after «Авторасстановка» in the rail. */
+    symmetry?: React.ReactNode;
+    /** The symmetry axis, drawn on the plan while «Симметрия» is open. */
+    symmetryAxis?: { x1: number; y1: number; x2: number; y2: number } | null;
     /** Pieces are placed in this room only; others' furniture stays a quiet layer. */
     room: FurnitureRoom | null;
-    onChange: (items: DrawFurniture[]) => void;
+    rooms: readonly FurnitureRoom[];
+    /**
+     * `source` names a run of edits that is one undo step, such as
+     * "nudge:<id>" for a piece moved with the arrow keys.
+     */
+    onChange: (items: DrawFurniture[], source?: string) => void;
 }) {
     const [board, setBoard] = useState<SVGSVGElement | null>(null);
-    const [selectedId, setSelectedId] = useState<string | null>(null);
     const [pending, setPending] = useState<DrawFurniture | null>(null);
     const [reposition, setReposition] = useState<DrawFurniture | null>(null);
     const [preview, setPreview] = useState<DrawFurniture | null>(null);
+    const searchInput = useRef<HTMLInputElement>(null);
+    const [searchFocused, setSearchFocused] = useState(false);
     const [query, setQuery] = useState("");
     const [section, setSection] = useState<string | null>(null);
     const [message, setMessage] = useState("");
     /** A piece is being dragged: the phone's bottom sheet steps aside meanwhile. */
     const [moving, setMoving] = useState(false);
-    const drag = useRef<{ initial: DrawFurniture; start: DOMPoint; last: DrawFurniture } | null>(
-        null,
-    );
+    const drag = useRef<{
+        initial: DrawFurniture;
+        start: DOMPoint;
+        last: DrawFurniture;
+        /** Where the press began on screen: a short wander is still a click. */
+        client: { x: number; y: number };
+        moved: boolean;
+        /** A press on a size label that never became a drag edits the size. */
+        onClick?: () => void;
+    } | null>(null);
     // «Автоповорот»: a carried piece turns its back to the nearest wall, as in Remplanner.
     const [autoTurn, setAutoTurn] = useState(() => {
         try {
@@ -113,7 +229,22 @@ export default function FurnitureEditor({
     useEffect(() => {
         setReposition(null);
     }, [selectedId, active]);
+    useEffect(() => {
+        setSection(null);
+        setQuery("");
+        setSearchFocused(false);
+    }, [roomSignature, active]);
     const editing = pending ?? selected;
+    const hint = !active
+        ? ""
+        : pending
+          ? message || byPointer("Укажите место на плане.", "Коснитесь места на плане.")
+          : selected || searchFocused || query.trim()
+            ? ""
+            : catalogHint;
+    useEffect(() => {
+        onHintChange(hint);
+    }, [hint, onHintChange]);
     useEffect(() => {
         setBoard(boardRef.current);
     }, [boardRef]);
@@ -128,13 +259,103 @@ export default function FurnitureEditor({
             setMoving(false);
             drag.current = null;
         }
-    }, [active]);
+    }, [active, setSelectedId]);
+    // Undo, auto-layout or a deletion elsewhere took the chosen piece away:
+    // nothing may stay chosen that the plan no longer has.
+    useEffect(() => {
+        if (selectedId && !items.some((item) => item.id === selectedId)) setSelectedId(null);
+    }, [items, selectedId, setSelectedId]);
+    // «Редактировать» on a furnishing variant: the catalogue opens at the room's
+    // first section, with focus on it, once per request.
+    const handledCatalogRequest = useRef(catalogRequest);
+    const focusSectionOnOpen = useRef<string | null>(null);
+    // Bumped with each request, so focus moves even when that section is already open.
+    const [sectionFocus, setSectionFocus] = useState(0);
+    useEffect(() => {
+        if (!active || catalogRequest === handledCatalogRequest.current) return;
+        handledCatalogRequest.current = catalogRequest;
+        const first = furnitureMenuOrder(room?.kind)[0];
+        if (!first) return;
+        focusSectionOnOpen.current = first.id;
+        setQuery("");
+        setSection(first.id);
+        setSectionFocus((count) => count + 1);
+    }, [active, catalogRequest, room?.kind]);
+    // Once the section is on screen: the rail's button where the rail shows;
+    // on a phone the open section covers the rail, so its first piece instead.
+    useEffect(() => {
+        const id = focusSectionOnOpen.current;
+        if (!id || section !== id) return;
+        focusSectionOnOpen.current = null;
+        const rail = document.querySelector<HTMLElement>(`[data-furniture-section='${id}']`);
+        const target = rail?.getClientRects().length
+            ? rail
+            : document.querySelector<HTMLElement>(
+                  `[data-furniture-flyout='${id}'] [data-add-furniture]`,
+              );
+        target?.focus();
+    }, [section, sectionFocus]);
+    useImperativeHandle(
+        handRef,
+        () => ({
+            dragging: () => drag.current !== null,
+            dropHeldPiece: () => {
+                if (!pending) return false;
+                setPending(null);
+                setPreview(null);
+                // Reached by the keys and by the «Отменить» button alike.
+                setMessage(
+                    byPointer(
+                        "Предмет убран из руки. Ещё раз «Отменить» (⌘Z или Ctrl+Z) — отменить последнее действие.",
+                        "Предмет убран из руки. Ещё раз «Отменить» — отменить последнее действие.",
+                    ),
+                );
+                return true;
+            },
+            forgetTransient: () => {
+                setReposition(null);
+                setPreview(null);
+                setMessage("");
+            },
+            takeCopy: (piece) => {
+                // As takeInHand below: a copy starts with the automatic turn.
+                turnedByHand.current = false;
+                setPending({ ...piece, id: "pending-copy", locked: false });
+                setSelectedId(null);
+                setReposition(null);
+                setPreview(null);
+                setMessage(
+                    byPointer(
+                        "Копия в руке. Укажите место на плане. Esc — отмена.",
+                        "Копия в руке. Коснитесь свободного места на плане.",
+                    ),
+                );
+            },
+            letGo: () => {
+                drag.current = null;
+                setMoving(false);
+                setPending(null);
+                setPreview(null);
+                setSelectedId(null);
+                setReposition(null);
+                setMessage("");
+            },
+            selectedId: () =>
+                selectedId && items.some((item) => item.id === selectedId) ? selectedId : null,
+        }),
+        [items, pending, selectedId, setSelectedId],
+    );
     useEffect(() => {
         if (!board || !active || pending) return;
         const clearSelection = (event: PointerEvent) => {
-            if (event.button !== 0 || drag.current) return;
+            // Shift starts a frame that adds to the chosen piece: it stays chosen.
+            if (event.button !== 0 || event.shiftKey || drag.current) return;
             const target = event.target;
-            if (target instanceof Element && target.closest("[data-draw-furniture]")) return;
+            if (
+                target instanceof Element &&
+                target.closest("[data-draw-furniture], [data-furniture-keep-selection]")
+            )
+                return;
             setSelectedId(null);
             setReposition(null);
             setPreview(null);
@@ -142,7 +363,7 @@ export default function FurnitureEditor({
         };
         board.addEventListener("pointerdown", clearSelection, true);
         return () => board.removeEventListener("pointerdown", clearSelection, true);
-    }, [board, active, pending]);
+    }, [board, active, pending, setSelectedId]);
     const point = (clientX: number, clientY: number) => {
         const matrix = board?.getScreenCTM();
         return matrix ? new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse()) : null;
@@ -150,9 +371,11 @@ export default function FurnitureEditor({
     const error = (item: DrawFurniture) =>
         furnitureError(item, items, walls, thickness, doorObstacles, room, radiatorObstacles);
     const inRoom = (item: DrawFurniture) => !room || furnitureBelongsToRoom(item, room);
-    const settle = (item: DrawFurniture, free = false) =>
+    // «Привязки» on: wall and neighbour magnets and «Автоповорот»; Alt flips them
+    // for the gesture. Off, the piece follows the 10 mm grid alone.
+    const settle = (item: DrawFurniture, alt = false) =>
         placeFurniture(item, items, walls, thickness, {
-            magnets: !free,
+            magnets: magnetsFor(snapEnabled, alt),
             turn: autoTurn && !turnedByHand.current,
         });
     // Pick up a piece for placing; a new piece starts with the automatic turn.
@@ -168,20 +391,37 @@ export default function FurnitureEditor({
             setPreview(null);
         } else update(next);
     };
-    const update = (item: DrawFurniture) => {
-        if (items.find((old) => old.id === item.id)?.locked) {
+    /** Saves a change to a piece; false, with a note, when it cannot stand there. */
+    const update = (item: DrawFurniture, source?: string): boolean => {
+        const stored = items.find((old) => old.id === item.id);
+        if (stored?.locked) {
             setMessage("Предмет закреплён. Разблокируйте его для редактирования.");
-            return;
+            return false;
         }
         const reason = error(item);
         if (reason) {
-            setMessage(`Это положение не сохранено. ${reason}`);
-            if (reposition) setReposition(item);
-            return;
+            // A stray stands in no room yet: its steps are kept, as for a turned
+            // piece, and saved once it stands free inside the chosen room.
+            const stray = Boolean(stored && !inRoom(stored));
+            const elsewhere =
+                stray && room && !furnitureBelongsToRoom(item, room)
+                    ? rooms.find((other) => furnitureBelongsToRoom(item, other))
+                    : undefined;
+            setMessage(
+                elsewhere
+                    ? `Это положение не сохранено: предмет попал в «${elsewhere.name}». Чтобы поставить его туда, щёлкните по этой комнате на плане.`
+                    : `Это положение не сохранено. ${reason}`,
+            );
+            if (reposition || stray) setReposition(item);
+            return false;
         }
         setReposition(null);
-        onChange(items.map((old) => (old.id === item.id ? item : old)));
+        onChange(
+            items.map((old) => (old.id === item.id ? item : old)),
+            source,
+        );
         setMessage("");
+        return true;
     };
     const rotate = () => {
         if (!editing || editing.locked) return;
@@ -229,6 +469,7 @@ export default function FurnitureEditor({
             if (event.button !== 0) return;
             event.preventDefault();
             event.stopPropagation();
+            releaseFreeTextFocus();
             const item = candidate(event);
             if (!item) return;
             const reason = error(item);
@@ -259,14 +500,22 @@ export default function FurnitureEditor({
         if (!active) return;
         const key = (event: KeyboardEvent) => {
             const target = event.target as HTMLElement;
+            // This runs before any dialog sees the key: Delete, R or Ctrl+V
+            // pressed in a dialog must not touch the chosen piece behind it.
+            if (isBehindModal(target)) return;
             if (target.closest('input,textarea,select,[contenteditable="true"]')) return;
-            // Cmd+C / Cmd+V (Ctrl on Windows): copy the chosen piece, take a copy in hand.
+            // A frame selection or a group being pasted: the planner answers the keys.
+            if (yieldKeys) return;
+            // Cmd+C (Ctrl on Windows) copies the chosen piece into the planner's
+            // clipboard; Cmd+V, handled by the planner, takes a copy in hand.
             if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
                 if (event.code === "KeyC" && selected && !pending) {
                     event.preventDefault();
-                    clipboard.current = selected;
+                    event.stopImmediatePropagation();
+                    if (onCopy) onCopy([selected]);
+                    else clipboard.current = selected;
                     setMessage("Скопировано. ⌘V или Ctrl+V — поставить копию.");
-                } else if (event.code === "KeyV" && clipboard.current) {
+                } else if (event.code === "KeyV" && !onCopy && clipboard.current) {
                     event.preventDefault();
                     event.stopImmediatePropagation();
                     takeInHand({ ...clipboard.current, id: "pending-copy", locked: false });
@@ -325,36 +574,197 @@ export default function FurnitureEditor({
                     setPreview(null);
                 } else if (selected && !pending) {
                     const step = event.shiftKey ? 100 : 10;
-                    update({
-                        ...selected,
-                        x:
-                            selected.x +
-                            (event.key === "ArrowRight"
-                                ? step
-                                : event.key === "ArrowLeft"
-                                  ? -step
-                                  : 0),
-                        y:
-                            selected.y +
-                            (event.key === "ArrowDown"
-                                ? step
-                                : event.key === "ArrowUp"
-                                  ? -step
-                                  : 0),
-                    });
+                    // Held or tapped arrows in a row are one undo step.
+                    update(
+                        {
+                            ...selected,
+                            x:
+                                selected.x +
+                                (event.key === "ArrowRight"
+                                    ? step
+                                    : event.key === "ArrowLeft"
+                                      ? -step
+                                      : 0),
+                            y:
+                                selected.y +
+                                (event.key === "ArrowDown"
+                                    ? step
+                                    : event.key === "ArrowUp"
+                                      ? -step
+                                      : 0),
+                        },
+                        `nudge:${selected.id}`,
+                    );
                 }
             }
         };
         window.addEventListener("keydown", key, true);
         return () => window.removeEventListener("keydown", key, true);
     });
+    /**
+     * A press on a piece, or on its size label, picks the piece and may grow
+     * into a drag. `onClick` runs when the press never wandered further than
+     * a click: a size label then opens its field instead of moving the piece.
+     */
+    const beginPieceDrag = (
+        event: React.PointerEvent<SVGElement>,
+        item: DrawFurniture,
+        onClick?: () => void,
+    ) => {
+        if (event.button !== 0 || pending) return;
+        onActivate();
+        const p = point(event.clientX, event.clientY);
+        if (!p) return;
+        event.preventDefault();
+        event.stopPropagation();
+        // Delete, R, the arrows and Ctrl+Z now belong to this piece.
+        releaseFreeTextFocus();
+        setSelectedId(item.id);
+        onPieceSelect?.();
+        setMessage(item.locked ? "Предмет закреплён. Разблокируйте его для редактирования." : "");
+        if (item.locked) return;
+        drag.current = {
+            initial: item,
+            start: p,
+            last: item,
+            client: { x: event.clientX, y: event.clientY },
+            moved: false,
+            onClick,
+        };
+        turnedByHand.current = false;
+        event.currentTarget.setPointerCapture(event.pointerId);
+    };
+    const movePieceDrag = (event: React.PointerEvent<SVGElement>, item: DrawFurniture) => {
+        const session = drag.current;
+        if (!session || session.initial.id !== item.id) return;
+        event.stopPropagation();
+        if (
+            !session.moved &&
+            Math.hypot(event.clientX - session.client.x, event.clientY - session.client.y) <
+                CLICK_SLOP_PX
+        )
+            return;
+        session.moved = true;
+        const p = point(event.clientX, event.clientY);
+        if (!p) return;
+        const next = settle(
+            {
+                ...session.initial,
+                x: snap(session.initial.x + p.x - session.start.x),
+                y: snap(session.initial.y + p.y - session.start.y),
+            },
+            event.altKey,
+        );
+        const reason = error(next);
+        // Follow the pointer across obstacles; validate the destination on release.
+        session.last = next;
+        setMessage(reason ?? "");
+        setPreview(next);
+        setMoving(true);
+    };
+    const endPieceDrag = (event: React.PointerEvent<SVGElement>, item: DrawFurniture) => {
+        const session = drag.current;
+        if (!session || session.initial.id !== item.id) return;
+        event.stopPropagation();
+        drag.current = null;
+        setPreview(null);
+        setMoving(false);
+        if (event.currentTarget.hasPointerCapture(event.pointerId))
+            event.currentTarget.releasePointerCapture(event.pointerId);
+        if (!session.moved) {
+            if (session.onClick) session.onClick();
+            else if (event.pointerType === "touch") onRoomTap();
+            return;
+        }
+        const { last: next, initial } = session;
+        if (next.x !== initial.x || next.y !== initial.y || next.rotation !== initial.rotation)
+            update(next);
+    };
+    const cancelPieceDrag = () => {
+        drag.current = null;
+        setPreview(null);
+        setMoving(false);
+    };
+    /** The planner's one field, opened over a piece's size label. */
+    const editSize = (piece: DrawFurniture, label: "width" | "depth") => {
+        if (!onEditDimension) return;
+        const geometry = furnitureGeometry(piece);
+        const value = Math.round(label === "width" ? geometry.width : geometry.depth);
+        onEditDimension({
+            key: `furniture-size:${piece.id}:${label}`,
+            value,
+            label: dimensionMeasureNames({
+                type: "furniture-size",
+                field: furnitureSizeField(piece.rotation, label),
+            }).field,
+            at:
+                label === "width"
+                    ? {
+                          x: piece.x + geometry.width / 2,
+                          y: piece.y + geometry.depth - 11 * screenUnit,
+                      }
+                    : {
+                          x: piece.x + geometry.width - 11 * screenUnit,
+                          y: piece.y + geometry.depth / 2,
+                      },
+            apply: (next) => {
+                const current = items.find((candidate) => candidate.id === piece.id);
+                if (!current) return "Этого предмета уже нет на плане.";
+                if (current.locked)
+                    return "Предмет закреплён. Разблокируйте его для редактирования.";
+                if (next < 10 || next > 10000) return "Размер предмета — от 10 до 10 000 мм.";
+                const changed = { ...current, [furnitureSizeField(current.rotation, label)]: next };
+                const reason = error(changed);
+                if (reason) return `С таким размером не помещается. ${reason}`;
+                return update(changed) ? null : "Размер не изменён.";
+            },
+        });
+    };
+    /** The planner's one field, opened over the gap between a piece and a wall. */
+    const editWallGap = (piece: DrawFurniture, gap: FurnitureWallGap) => {
+        if (!onEditDimension) return;
+        onEditDimension({
+            key: `furniture-gap:${piece.id}:${gap.side}`,
+            value: Math.round(gap.distance),
+            label: `До стены ${SIDE_NAMES[gap.side]}, мм`,
+            at:
+                gap.axis === "x"
+                    ? { x: (gap.from + gap.to) / 2, y: gap.at }
+                    : { x: gap.at, y: (gap.from + gap.to) / 2 },
+            minimum: 0,
+            apply: (next) => {
+                const current = items.find((candidate) => candidate.id === piece.id);
+                if (!current) return "Этого предмета уже нет на плане.";
+                if (current.locked)
+                    return "Предмет закреплён. Разблокируйте его для редактирования.";
+                const now = furnitureWallGaps(current, walls, thickness).find(
+                    (candidate) => candidate.side === gap.side,
+                );
+                if (!now) return "С этой стороны у предмета больше нет стены.";
+                const moved = { ...current, ...furnitureMovedToWallGap(current, now, next) };
+                const reason = error(moved);
+                if (reason) return `Так предмет не встанет. ${reason}`;
+                return update(moved) ? null : "Предмет не сдвинут.";
+            },
+        });
+    };
+    const screenUnit = 1 / (board?.getScreenCTM()?.a || 0.1);
+    const inspected = active ? preview ?? reposition ?? selected : null;
+    const sizedItem =
+        active && selected ? (preview?.id === selected.id ? preview : selected) : null;
+    const caption = sizedItem
+        ? sizeCaptionBounds(sizedItem, screenUnit, board?.viewBox.baseVal)
+        : null;
     const symbol = (item: DrawFurniture, ghost = false) => {
         const geometry = furnitureGeometry(item);
         const definition = furnitureDefinition(item.definitionId)!;
-        const own = ghost || inRoom(item);
-        // Another room's furniture is judged on its own ground, not this room's.
+        const own = ghost || furnitureEditableInRoom(item, room, rooms);
+        // Another room's furniture is judged on its own ground, not this room's;
+        // so is a stray off the furniture step, as in the result summary. While
+        // furniture is placed, the chosen room judges a stray: it has to come in.
+        const judgedHere = ghost || inRoom(item) || (active && own);
         const invalid = Boolean(
-            own
+            judgedHere
                 ? error(item)
                 : furnitureError(
                       item,
@@ -377,6 +787,7 @@ export default function FurnitureEditor({
                   : item.rotation === 270
                     ? `translate(0 ${item.width}) rotate(270)`
                     : undefined;
+        const emphasizeSize = editable && selectedId === item.id;
         return (
             <g
                 key={ghost ? "preview" : item.id}
@@ -394,84 +805,30 @@ export default function FurnitureEditor({
                     opacity: ghost ? 0.65 : editable || presented ? 1 : 0.45,
                     cursor: item.locked ? "pointer" : undefined,
                 }}
+                data-grouped={groupIds?.has(item.id) ? "true" : undefined}
                 role={ghost ? undefined : "button"}
                 tabIndex={editable ? 0 : undefined}
                 aria-label={ghost ? undefined : definition.label}
                 onFocus={() => {
                     onActivate();
                     setSelectedId(item.id);
+                    onPieceSelect?.();
                 }}
+                // Pointer-event handlers: the drag session ref is touched only once an
+                // event fires, never while this piece is rendered.
                 onPointerDown={(event) => {
-                    if (!editable || event.button !== 0 || pending) return;
-                    onActivate();
-                    const p = point(event.clientX, event.clientY);
-                    if (!p) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setSelectedId(item.id);
-                    setMessage(
-                        item.locked
-                            ? "Предмет закреплён. Разблокируйте его для редактирования."
-                            : "",
-                    );
-                    if (item.locked) return;
-                    // Pointer-event session; this assignment never runs during rendering.
                     // eslint-disable-next-line react-hooks/refs
-                    drag.current = { initial: item, start: p, last: item };
-                    turnedByHand.current = false;
-                    event.currentTarget.setPointerCapture(event.pointerId);
+                    if (editable) beginPieceDrag(event, item);
                 }}
-                onPointerMove={(event) => {
-                    const session = drag.current;
-                    if (!session || session.initial.id !== item.id) return;
-                    event.stopPropagation();
-                    const p = point(event.clientX, event.clientY);
-                    if (!p) return;
-                    // Pointer-event handler; settle reads the hand-turn ref, never during rendering.
-                    // eslint-disable-next-line react-hooks/refs
-                    const next = settle(
-                        {
-                            ...session.initial,
-                            x: snap(session.initial.x + p.x - session.start.x),
-                            y: snap(session.initial.y + p.y - session.start.y),
-                        },
-                        event.altKey,
-                    );
-                    const reason = error(next);
-                    // Follow the pointer across obstacles; validate the destination on release.
-                    session.last = next;
-                    setMessage(reason ?? "");
-                    setPreview(next);
-                    setMoving(true);
-                }}
-                onPointerUp={(event) => {
-                    if (!drag.current || drag.current.initial.id !== item.id) return;
-                    event.stopPropagation();
-                    const next = drag.current.last;
-                    const initial = drag.current.initial;
-                    drag.current = null;
-                    setPreview(null);
-                    setMoving(false);
-                    if (event.currentTarget.hasPointerCapture(event.pointerId))
-                        event.currentTarget.releasePointerCapture(event.pointerId);
-                    if (
-                        next.x !== initial.x ||
-                        next.y !== initial.y ||
-                        next.rotation !== initial.rotation
-                    )
-                        update(next);
-                }}
+                // eslint-disable-next-line react-hooks/refs
+                onPointerMove={(event) => movePieceDrag(event, item)}
+                // eslint-disable-next-line react-hooks/refs
+                onPointerUp={(event) => endPieceDrag(event, item)}
                 onPointerCancel={(event) => {
                     event.stopPropagation();
-                    drag.current = null;
-                    setPreview(null);
-                    setMoving(false);
+                    cancelPieceDrag();
                 }}
-                onLostPointerCapture={() => {
-                    drag.current = null;
-                    setPreview(null);
-                    setMoving(false);
-                }}
+                onLostPointerCapture={cancelPieceDrag}
             >
                 <title>
                     {definition.label} · {item.width} × {item.depth} мм
@@ -492,12 +849,40 @@ export default function FurnitureEditor({
                         />
                     </g>
                 </g>
-                {active &&
+                {emphasizeSize && caption ? (
+                    <g
+                        className={styles.selectedSize}
+                        aria-hidden="true"
+                        pointerEvents="none"
+                        transform={`translate(${caption.x + caption.width / 2 - item.x} ${caption.y + caption.depth / 2 - item.y})`}
+                    >
+                        <rect
+                            x={-caption.width / 2}
+                            y={-10 * screenUnit}
+                            width={caption.width}
+                            height={20 * screenUnit}
+                            rx={4 * screenUnit}
+                        />
+                        <text textAnchor="middle" y={4 * screenUnit} fontSize={13 * screenUnit}>
+                            <tspan data-furniture-size="width">{Math.round(geometry.width)}</tspan>
+                            {" × "}
+                            <tspan data-furniture-size="depth">{Math.round(geometry.depth)}</tspan>
+                            {" мм"}
+                        </text>
+                    </g>
+                ) : (
+                    active &&
                     own &&
                     // Upper units overlie base units: their sizes show when selected.
                     (definition.mounting !== "upper" || selectedId === item.id || ghost) && (
-                        // Plan sizes in centimetres along the front and the side, as on a drawing.
-                        <g className={styles.sizeLabels} style={{ fontSize: 12 * screenUnit }}>
+                        // Plan dimensions follow the oriented footprint in millimetres.
+                        <g
+                            className={styles.sizeLabels}
+                            data-compact={
+                                Math.min(geometry.width, geometry.depth) < 32 * screenUnit
+                            }
+                            style={{ fontSize: 12 * screenUnit }}
+                        >
                             <text
                                 data-furniture-size="width"
                                 x={geometry.width / 2}
@@ -514,11 +899,11 @@ export default function FurnitureEditor({
                                 {Math.round(geometry.depth)}
                             </text>
                         </g>
-                    )}
+                    )
+                )}
             </g>
         );
     };
-    const inspected = active ? preview ?? reposition ?? selected : null;
     const conflicts = inspected
         ? furnitureConflicts(
               inspected,
@@ -543,38 +928,62 @@ export default function FurnitureEditor({
     ];
     // Passages are a warning, not a ban: shown for the room's every piece.
     const passages = active ? furniturePassages(shown.filter(inRoom), walls, thickness) : [];
+    const blockedPassages = passages.filter(passageBlocked);
     const passageWarnings = inspected
-        ? passages
-              .filter(passageBlocked)
-              .filter(
-                  (passage) =>
-                      passage.itemId === inspected.id ||
-                      furnitureGeometry(inspected).bodyRects.some(
-                          (body) =>
-                              body.x + inspected.x < passage.rect.x + passage.rect.width &&
-                              body.x + inspected.x + body.width > passage.rect.x &&
-                              body.y + inspected.y < passage.rect.y + passage.rect.depth &&
-                              body.y + inspected.y + body.depth > passage.rect.y,
-                      ),
-              )
-              .map((passage) => {
-                  const owner = shown.find((item) => item.id === passage.itemId);
-                  const name = owner ? furnitureDefinition(owner.definitionId)?.label : "";
-                  return `${passage.label}${passage.itemId === inspected.id ? "" : ` у «${name}»`}: свободно ${Math.round(passage.free)} мм из ${Math.round(passage.need)}.`;
-              })
+        ? blockedPassages.map((passage, index) => {
+              const owner = shown.find((item) => item.id === passage.itemId);
+              const name = owner ? furnitureDefinition(owner.definitionId)?.label : "";
+              return {
+                  number: index + 1,
+                  text: `${passage.label}${passage.itemId === inspected.id ? "" : ` у «${name}»`}: свободно ${passage.free} мм из ${passage.need}.`,
+              };
+          })
         : [];
     const distances =
         selected && !pending && !preview && !reposition
             ? furnitureWallDistances(selected, walls, thickness)
             : [];
     const sideLabels = { left: "Слева", right: "Справа", top: "Сверху", bottom: "Снизу" };
-    const screenUnit = 1 / (board?.getScreenCTM()?.a || 0.1);
+    // A finger needs a 44 px target; a mouse makes do with the label itself.
+    const targetPx = isTouchFirst() ? 44 : 22;
+    // Dimension lines from a piece to the walls around it, «like doors have»:
+    // the chosen piece, live while it is carried, or every piece with
+    // «Размеры до стен» switched on.
+    const gapPieces = showAllDistances ? shown : inspected ? [inspected] : [];
+    const gapEditable = (piece: DrawFurniture) =>
+        Boolean(onEditDimension) &&
+        active &&
+        !pending &&
+        !moving &&
+        !piece.locked &&
+        preview?.id !== piece.id &&
+        reposition?.id !== piece.id &&
+        items.some((item) => item.id === piece.id) &&
+        furnitureEditableInRoom(piece, room, rooms);
+    // The chosen piece's size labels open the planner's field on a click. Not
+    // while a refused turn waits to be carried to a free spot: those labels
+    // describe the turned piece, the plan still holds the unturned one.
+    const sizeTargetPiece =
+        onEditDimension &&
+        active &&
+        selected &&
+        !pending &&
+        !moving &&
+        !selected.locked &&
+        reposition?.id !== selected.id
+            ? selected
+            : null;
+    const labelWidth = (value: number) => (String(value).length * 7 + 14) * screenUnit;
     const layerHost =
         board?.querySelector<SVGGElement>("[data-draw-furniture-host='true']") ?? board;
+    const featuredGroup = featuredFurnitureGroups.find((group) => group.featuredIn === room?.kind);
     const openSection = OFFERED_FURNITURE_MENU.find((menuSection) => menuSection.id === section);
     const autoLayoutOpen = section === AUTO_LAYOUT && Boolean(autoLayout);
     const shortcutsOpen = section === SHORTCUTS;
-    const flyoutOpen = Boolean(query.trim() || openSection || autoLayoutOpen || shortcutsOpen);
+    const symmetryOpen = section === SYMMETRY && Boolean(symmetry);
+    const flyoutOpen = Boolean(
+        query.trim() || openSection || autoLayoutOpen || shortcutsOpen || symmetryOpen,
+    );
     const furnitureButton = (definition: FurnitureDefinition) => {
         const geometry = getRotatedGeometry(definition, 0);
         return (
@@ -613,11 +1022,47 @@ export default function FurnitureEditor({
             </button>
         );
     };
+    const roomTitle = <span data-furniture-room>{room?.name ?? "Каталог мебели"}</span>;
+    const roomPicker =
+        roomChoices.length > 1 ? (
+            <label className={styles.roomPicker}>
+                {roomTitle}
+                <span aria-hidden="true">▾</span>
+                <select
+                    aria-label="Выбрать помещение"
+                    value={roomSignature}
+                    onChange={(event) => {
+                        setPending(null);
+                        setPreview(null);
+                        setReposition(null);
+                        setMessage("");
+                        onChooseRoom(event.currentTarget.value);
+                    }}
+                >
+                    {roomChoices.map((choice) => (
+                        <option key={choice.signature} value={choice.signature}>
+                            {choice.name}
+                        </option>
+                    ))}
+                </select>
+            </label>
+        ) : (
+            roomTitle
+        );
     return (
         <>
             {layerHost &&
                 createPortal(
                     <g data-draw-furniture-layer="true">
+                        {active && symmetryOpen && symmetryAxis && (
+                            <line
+                                className={styles.symmetryAxisLine}
+                                data-furniture-symmetry-axis="true"
+                                pointerEvents="none"
+                                aria-hidden="true"
+                                {...symmetryAxis}
+                            />
+                        )}
                         <g pointerEvents="none" aria-hidden="true" data-furniture-passages="true">
                             {passages.map((passage, index) => {
                                 const blocked = passageBlocked(passage);
@@ -660,6 +1105,240 @@ export default function FurnitureEditor({
                                 ),
                             )}
                         {pending && preview && symbol(preview, true)}
+                        {gapPieces.length > 0 && (
+                            <g data-furniture-wall-distances="true">
+                                {gapPieces.flatMap((piece) => {
+                                    const editableGap = gapEditable(piece);
+                                    return furnitureWallGaps(piece, walls, thickness)
+                                        .filter((gap) => gap.distance >= 1)
+                                        .map((gap) => {
+                                            const value = Math.round(gap.distance);
+                                            const middle = (gap.from + gap.to) / 2;
+                                            const horizontal = gap.axis === "x";
+                                            const tick = 5 * screenUnit;
+                                            const label = horizontal
+                                                ? { x: middle, y: gap.at }
+                                                : { x: gap.at, y: middle };
+                                            const width = labelWidth(value);
+                                            const height = 16 * screenUnit;
+                                            const hitWidth = Math.max(width, targetPx * screenUnit);
+                                            const hitHeight = Math.max(
+                                                height,
+                                                targetPx * screenUnit,
+                                            );
+                                            const end = (along: number) =>
+                                                horizontal
+                                                    ? {
+                                                          x1: along,
+                                                          y1: gap.at - tick,
+                                                          x2: along,
+                                                          y2: gap.at + tick,
+                                                      }
+                                                    : {
+                                                          x1: gap.at - tick,
+                                                          y1: along,
+                                                          x2: gap.at + tick,
+                                                          y2: along,
+                                                      };
+                                            return (
+                                                <g
+                                                    key={`${piece.id}-${gap.side}`}
+                                                    className={styles.wallGap}
+                                                    data-furniture-wall-distance={gap.side}
+                                                    data-furniture-wall-distance-of={piece.id}
+                                                    data-furniture-wall-distance-mm={value}
+                                                >
+                                                    <g aria-hidden="true" pointerEvents="none">
+                                                        <line
+                                                            {...(horizontal
+                                                                ? {
+                                                                      x1: gap.from,
+                                                                      y1: gap.at,
+                                                                      x2: gap.to,
+                                                                      y2: gap.at,
+                                                                  }
+                                                                : {
+                                                                      x1: gap.at,
+                                                                      y1: gap.from,
+                                                                      x2: gap.at,
+                                                                      y2: gap.to,
+                                                                  })}
+                                                        />
+                                                        <line {...end(gap.from)} />
+                                                        <line {...end(gap.to)} />
+                                                    </g>
+                                                    <g
+                                                        className={styles.wallGapLabel}
+                                                        data-furniture-keep-selection
+                                                        data-furniture-wall-distance-label={
+                                                            gap.side
+                                                        }
+                                                        // The planner's field gives the focus back by this key.
+                                                        data-dimension-edit-key={
+                                                            editableGap
+                                                                ? `furniture-gap:${piece.id}:${gap.side}`
+                                                                : undefined
+                                                        }
+                                                        role={editableGap ? "button" : undefined}
+                                                        tabIndex={editableGap ? 0 : undefined}
+                                                        aria-label={
+                                                            editableGap
+                                                                ? dimensionEditLabel(
+                                                                      value,
+                                                                      `расстояние до стены ${SIDE_NAMES[gap.side]}`,
+                                                                  )
+                                                                : undefined
+                                                        }
+                                                        aria-hidden={editableGap ? undefined : true}
+                                                        style={{
+                                                            pointerEvents: editableGap
+                                                                ? "auto"
+                                                                : "none",
+                                                        }}
+                                                        onPointerDown={(event) => {
+                                                            // The middle button still pans from here.
+                                                            if (!editableGap || event.button !== 0)
+                                                                return;
+                                                            // A click on the number, not a pan or a frame.
+                                                            event.preventDefault();
+                                                            event.stopPropagation();
+                                                        }}
+                                                        onClick={() => {
+                                                            if (editableGap)
+                                                                editWallGap(piece, gap);
+                                                        }}
+                                                        onKeyDown={(event) => {
+                                                            if (
+                                                                editableGap &&
+                                                                (event.key === "Enter" ||
+                                                                    event.key === " ")
+                                                            ) {
+                                                                event.preventDefault();
+                                                                editWallGap(piece, gap);
+                                                            }
+                                                        }}
+                                                    >
+                                                        <rect
+                                                            className={styles.wallGapHit}
+                                                            x={label.x - hitWidth / 2}
+                                                            y={label.y - hitHeight / 2}
+                                                            width={hitWidth}
+                                                            height={hitHeight}
+                                                        />
+                                                        <rect
+                                                            className={styles.wallGapKnockout}
+                                                            x={label.x - width / 2}
+                                                            y={label.y - height / 2}
+                                                            width={width}
+                                                            height={height}
+                                                            rx={3 * screenUnit}
+                                                        />
+                                                        <text
+                                                            x={label.x}
+                                                            y={label.y}
+                                                            fontSize={11 * screenUnit}
+                                                            textAnchor="middle"
+                                                            dominantBaseline="central"
+                                                        >
+                                                            {value}
+                                                        </text>
+                                                    </g>
+                                                </g>
+                                            );
+                                        });
+                                })}
+                            </g>
+                        )}
+                        {sizeTargetPiece &&
+                            (() => {
+                                const piece = sizeTargetPiece;
+                                const geometry = furnitureGeometry(piece);
+                                const definition = furnitureDefinition(piece.definitionId);
+                                if (!definition) return null;
+                                const across = targetPx * screenUnit;
+                                return (
+                                    <g data-furniture-size-targets={piece.id}>
+                                        {(["width", "depth"] as const).map((label) => {
+                                            const value = Math.round(
+                                                label === "width" ? geometry.width : geometry.depth,
+                                            );
+                                            const along = Math.max(labelWidth(value), across);
+                                            const box =
+                                                label === "width"
+                                                    ? {
+                                                          x:
+                                                              piece.x +
+                                                              geometry.width / 2 -
+                                                              along / 2,
+                                                          y:
+                                                              piece.y +
+                                                              geometry.depth -
+                                                              11 * screenUnit -
+                                                              across / 2,
+                                                          width: along,
+                                                          height: across,
+                                                      }
+                                                    : {
+                                                          x:
+                                                              piece.x +
+                                                              geometry.width -
+                                                              11 * screenUnit -
+                                                              across / 2,
+                                                          y:
+                                                              piece.y +
+                                                              geometry.depth / 2 -
+                                                              along / 2,
+                                                          width: across,
+                                                          height: along,
+                                                      };
+                                            return (
+                                                <rect
+                                                    key={label}
+                                                    className={styles.sizeTarget}
+                                                    data-furniture-keep-selection
+                                                    data-furniture-size-edit={label}
+                                                    data-dimension-edit-key={`furniture-size:${piece.id}:${label}`}
+                                                    role="button"
+                                                    tabIndex={0}
+                                                    aria-label={dimensionEditLabel(
+                                                        value,
+                                                        dimensionMeasureNames({
+                                                            type: "furniture-size",
+                                                            field: furnitureSizeField(
+                                                                piece.rotation,
+                                                                label,
+                                                            ),
+                                                        }).action,
+                                                    )}
+                                                    {...box}
+                                                    onPointerDown={(event) =>
+                                                        beginPieceDrag(event, piece, () =>
+                                                            editSize(piece, label),
+                                                        )
+                                                    }
+                                                    onPointerMove={(event) =>
+                                                        movePieceDrag(event, piece)
+                                                    }
+                                                    onPointerUp={(event) =>
+                                                        endPieceDrag(event, piece)
+                                                    }
+                                                    onPointerCancel={cancelPieceDrag}
+                                                    onLostPointerCapture={cancelPieceDrag}
+                                                    onKeyDown={(event) => {
+                                                        if (
+                                                            event.key === "Enter" ||
+                                                            event.key === " "
+                                                        ) {
+                                                            event.preventDefault();
+                                                            editSize(piece, label);
+                                                        }
+                                                    }}
+                                                />
+                                            );
+                                        })}
+                                    </g>
+                                );
+                            })()}
                         {/* What is left of a blocked passage reads over the pieces in it. */}
                         <g pointerEvents="none" aria-hidden="true" className={styles.passage}>
                             {passages.filter(passageBlocked).map((passage, index) => (
@@ -726,6 +1405,17 @@ export default function FurnitureEditor({
                     </g>,
                     layerHost,
                 )}
+            {board &&
+                blockedPassages.length > 0 &&
+                createPortal(
+                    <PassageMeasurements
+                        passages={blockedPassages}
+                        unit={screenUnit}
+                        bounds={board.viewBox.baseVal}
+                        caption={caption}
+                    />,
+                    board.querySelector("[data-passage-measurements-host]") ?? board,
+                )}
             {active && (
                 <aside
                     className={styles.furniture}
@@ -735,21 +1425,27 @@ export default function FurnitureEditor({
                     data-moving={moving}
                     data-draw-room-bottom-sheet
                     data-section-open={Boolean(
-                        (openSection || autoLayoutOpen || shortcutsOpen) && !query.trim(),
+                        (openSection || autoLayoutOpen || shortcutsOpen || symmetryOpen) &&
+                            !query.trim(),
                     )}
                     data-searching={Boolean(query.trim())}
                     onPointerDown={(event) => event.stopPropagation()}
                 >
                     {/* Sections in a dark rail, like the doors and windows step. */}
                     <nav
+                        key={roomSignature}
                         className={styles.rail}
                         aria-label="Разделы каталога"
                         data-open={Boolean(
-                            openSection || autoLayoutOpen || shortcutsOpen || query.trim(),
+                            openSection ||
+                                autoLayoutOpen ||
+                                shortcutsOpen ||
+                                symmetryOpen ||
+                                query.trim(),
                         )}
                     >
                         <div className={styles.railIntro}>
-                            <span data-furniture-room>{room ? room.name : "Каталог мебели"}</span>
+                            {!editing && roomPicker}
                             <button
                                 type="button"
                                 className={styles.railKeys}
@@ -780,15 +1476,29 @@ export default function FurnitureEditor({
                                 <path d="m16 16 6 6" />
                             </svg>
                             <input
+                                ref={searchInput}
                                 aria-label="Поиск мебели"
                                 placeholder="Найти мебель"
                                 value={query}
+                                onFocus={() => setSearchFocused(true)}
+                                onBlur={() => setSearchFocused(false)}
                                 onChange={(event) => {
                                     setQuery(event.target.value);
                                     setSection(null);
                                 }}
                             />
                         </label>
+                        {featuredGroup && !editing && !flyoutOpen && (
+                            <section
+                                className={styles.featuredGroup}
+                                aria-label={featuredGroup.label}
+                            >
+                                <h3>{featuredGroup.label}</h3>
+                                <div>
+                                    {menuGroupDefinitions(featuredGroup).map(furnitureButton)}
+                                </div>
+                            </section>
+                        )}
                         {furnitureMenuOrder(room?.kind).map((menuSection) => (
                             <button
                                 key={menuSection.id}
@@ -842,6 +1552,32 @@ export default function FurnitureEditor({
                                 </span>
                             </button>
                         )}
+                        {symmetry && (
+                            <button
+                                type="button"
+                                className={styles.railButton}
+                                data-furniture-symmetry
+                                aria-expanded={symmetryOpen}
+                                onClick={() => {
+                                    setQuery("");
+                                    setSection(symmetryOpen ? null : SYMMETRY);
+                                }}
+                            >
+                                <svg
+                                    className={styles.thumbnail}
+                                    viewBox="0 0 26 26"
+                                    aria-hidden="true"
+                                >
+                                    <path d="M13 2v22" strokeDasharray="3 2" />
+                                    <path d="M10 6 3 19h7Z" />
+                                    <path d="m16 6 7 13h-7Z" />
+                                </svg>
+                                <span className={styles.railCopy}>
+                                    <b>Симметрия</b>
+                                    <small>Отразить половину комнаты</small>
+                                </span>
+                            </button>
+                        )}
                     </nav>
                     {query.trim() ? (
                         <div
@@ -890,6 +1626,25 @@ export default function FurnitureEditor({
                                     </div>
                                 ))}
                             </dl>
+                        </div>
+                    ) : symmetryOpen ? (
+                        <div
+                            className={styles.flyout}
+                            role="region"
+                            aria-label="Симметрия"
+                            data-furniture-flyout={SYMMETRY}
+                        >
+                            <header>
+                                <b>Симметрия</b>
+                                <button
+                                    type="button"
+                                    aria-label="Закрыть раздел"
+                                    onClick={() => setSection(null)}
+                                >
+                                    ×
+                                </button>
+                            </header>
+                            {symmetry}
                         </div>
                     ) : autoLayoutOpen ? (
                         <div
@@ -940,26 +1695,68 @@ export default function FurnitureEditor({
                     )}
                     {/* The piece's parameters, as Remplanner shows them: only while one is chosen. */}
                     {editing ? (
-                        <div className={styles.panel}>
+                        <div className={styles.panel} data-plan-fields="true">
                             <header>
                                 <b>{furnitureDefinition(editing.definitionId)?.label}</b>
-                                {/* Done with this piece: the card closes, the catalogue stays. */}
+                                <button onClick={rotate} disabled={Boolean(editing.locked)}>
+                                    Повернуть ↻
+                                </button>
+                                {!pending && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            takeInHand({
+                                                ...editing,
+                                                id: "pending-copy",
+                                                locked: false,
+                                            });
+                                            setSelectedId(null);
+                                            setReposition(null);
+                                            setPreview(null);
+                                            setMessage(
+                                                byPointer(
+                                                    "Копия готова. Укажите свободное место на плане. Esc — отмена.",
+                                                    "Копия готова. Коснитесь свободного места на плане.",
+                                                ),
+                                            );
+                                        }}
+                                    >
+                                        Копировать
+                                    </button>
+                                )}
                                 <button
                                     type="button"
-                                    className={styles.panelClose}
-                                    aria-label="Закрыть"
-                                    title="Готово — снять выбор"
+                                    className={styles.backToCatalogue}
                                     onClick={() => {
-                                        setPending(null);
-                                        setSelectedId(null);
-                                        setReposition(null);
-                                        setPreview(null);
-                                        setMessage("");
+                                        flushSync(() => {
+                                            setPending(null);
+                                            setSelectedId(null);
+                                            setReposition(null);
+                                            setPreview(null);
+                                            setMessage("");
+                                            setQuery("");
+                                            setSection(null);
+                                        });
+                                        searchInput.current?.focus({ preventScroll: true });
                                     }}
                                 >
-                                    ×
+                                    К каталогу
                                 </button>
                             </header>
+                            {roomChoices.length > 1 && roomPicker}
+                            {passageWarnings.length > 0 && (
+                                <ul
+                                    className={styles.passageWarnings}
+                                    data-furniture-passage-warning
+                                >
+                                    {passageWarnings.map((warning) => (
+                                        <li key={warning.number}>
+                                            <span>{warning.number}</span>
+                                            {warning.text}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
                             {editing && (
                                 <section className={styles.properties}>
                                     {isSchematicFurnitureSource(
@@ -1049,6 +1846,12 @@ export default function FurnitureEditor({
                                                     onKeyDown={(event) => {
                                                         if (event.key === "Enter")
                                                             event.currentTarget.blur();
+                                                        // Typed but not applied: Ctrl+Z drops the typing first.
+                                                        else
+                                                            revertDraftOnUndo(
+                                                                event,
+                                                                event.currentTarget.defaultValue,
+                                                            );
                                                     }}
                                                 />
                                             </label>
@@ -1102,6 +1905,12 @@ export default function FurnitureEditor({
                                                             onKeyDown={(event) => {
                                                                 if (event.key === "Enter")
                                                                     event.currentTarget.blur();
+                                                                else
+                                                                    revertDraftOnUndo(
+                                                                        event,
+                                                                        event.currentTarget
+                                                                            .defaultValue,
+                                                                    );
                                                             }}
                                                         />
                                                     </label>
@@ -1110,9 +1919,6 @@ export default function FurnitureEditor({
                                         </fieldset>
                                     )}
                                     <div className={styles.actions}>
-                                        <button onClick={rotate} disabled={Boolean(editing.locked)}>
-                                            Повернуть ↻
-                                        </button>
                                         <button
                                             onClick={mirror}
                                             disabled={Boolean(editing.locked)}
@@ -1140,26 +1946,6 @@ export default function FurnitureEditor({
                                     </div>
                                     {!pending && (
                                         <div className={styles.actions}>
-                                            <button
-                                                onClick={() => {
-                                                    takeInHand({
-                                                        ...editing,
-                                                        id: "pending-copy",
-                                                        locked: false,
-                                                    });
-                                                    setSelectedId(null);
-                                                    setReposition(null);
-                                                    setPreview(null);
-                                                    setMessage(
-                                                        byPointer(
-                                                            "Копия готова. Укажите свободное место на плане. Esc — отмена.",
-                                                            "Копия готова. Коснитесь свободного места на плане.",
-                                                        ),
-                                                    );
-                                                }}
-                                            >
-                                                Копировать
-                                            </button>
                                             <button
                                                 aria-pressed={Boolean(editing.locked)}
                                                 disabled={Boolean(reposition)}
@@ -1205,16 +1991,6 @@ export default function FurnitureEditor({
                                     Автоповорот к стене
                                 </label>
                             )}
-                            {passageWarnings.length > 0 && (
-                                <ul
-                                    className={styles.passageWarnings}
-                                    data-furniture-passage-warning
-                                >
-                                    {passageWarnings.map((warning) => (
-                                        <li key={warning}>{warning}</li>
-                                    ))}
-                                </ul>
-                            )}
                             <p role="status">
                                 {message ||
                                     (pending
@@ -1236,6 +2012,11 @@ export default function FurnitureEditor({
                             </p>
                         )
                     )}
+                </aside>
+            )}
+            {!active && roomChoices.length > 1 && (
+                <aside className={styles.furniture} aria-label="Выбор помещения">
+                    <div className={styles.unavailablePicker}>{roomPicker}</div>
                 </aside>
             )}
         </>

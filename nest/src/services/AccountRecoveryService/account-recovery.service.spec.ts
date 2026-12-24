@@ -82,14 +82,25 @@ describe("AccountRecoveryService", () => {
     it("reports a relay failure without logging the address", async () => {
         const { service, mailService, logger } = makeService();
         mailService.send.mockRejectedValue(
-            new Error("maria@example.com refused"),
+            Object.assign(new Error("maria@example.com refused"), {
+                code: "EENVELOPE",
+                response: "550 maria@example.com refused",
+                responseCode: 550,
+                command: "RCPT TO",
+            }),
         );
 
         await expect(service.sendVerification(user)).resolves.toBe(false);
 
         expect(logger.event).toHaveBeenCalledWith(
             "account.verification_failed",
-            { userId: 3, reason: "Error" },
+            {
+                userId: 3,
+                reason: "Error",
+                code: "EENVELOPE",
+                responseCode: 550,
+                command: "RCPT TO",
+            },
             "error",
         );
         expect(JSON.stringify(logger.event.mock.calls)).not.toContain(

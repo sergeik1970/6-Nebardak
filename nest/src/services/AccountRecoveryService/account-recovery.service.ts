@@ -3,6 +3,7 @@ import { getRuntimeConfig } from "../../config/runtime.config";
 import { User } from "../../entities/User/user.entity";
 import { AuthService } from "../AuthService/auth.service";
 import { EmailTokenService } from "../EmailTokenService/email-token.service";
+import { mailErrorDetails } from "../MailService/mail-error";
 import { MailService } from "../MailService/mail.service";
 import {
     passwordResetEmail,
@@ -107,10 +108,7 @@ export class AccountRecoveryService {
     private logFailure(event: string, userId: number | null, error: unknown) {
         this.logger.event(
             event,
-            {
-                userId,
-                reason: error instanceof Error ? error.name : "unknown",
-            },
+            { userId, ...mailErrorDetails(error) },
             "error",
         );
     }

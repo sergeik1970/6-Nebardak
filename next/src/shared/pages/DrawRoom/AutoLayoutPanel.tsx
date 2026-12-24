@@ -160,7 +160,7 @@ export default function AutoLayoutPanel({
                                     </button>
                                     {/* Sending is the consent: the policy names this purpose. */}
                                     <p className={styles.autoLayoutReviewNote}>
-                                        Отправляя вариант, вы соглашаетесь, что команда StyleFinder
+                                        Отправляя вариант, вы соглашаетесь, что команда StilFanya
                                         увидит этот план, оценку и комментарий, чтобы улучшить
                                         авторасстановку.{" "}
                                         <Link href="/privacy#layout-review" target="_blank">

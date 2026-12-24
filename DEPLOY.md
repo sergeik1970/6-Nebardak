@@ -37,7 +37,7 @@ Production preflight также отклоняет старые placeholder-зн
 пароли ролей и пароль, совпадающий с именем роли:
 
 ```env
-SITE_ADDRESS=stylefinder.design
+SITE_ADDRESS="stilfanya.ru, www.stilfanya.ru, stylefinder.online, www.stylefinder.online"
 POSTGRES_DB=stylefinder
 POSTGRES_ADMIN_USER=stylefinder_admin
 POSTGRES_ADMIN_PASSWORD=REPLACE_WITH_LONG_RANDOM_ADMIN_PASSWORD
@@ -45,7 +45,7 @@ APP_DB_USER=stylefinder_app
 APP_DB_PASSWORD=REPLACE_WITH_DIFFERENT_APP_PASSWORD
 MIGRATOR_DB_USER=stylefinder_migrator
 MIGRATOR_DB_PASSWORD=REPLACE_WITH_DIFFERENT_MIGRATOR_PASSWORD
-PUBLIC_ORIGIN=https://stylefinder.design
+PUBLIC_ORIGIN=https://stilfanya.ru
 AUTH_ENABLED=false
 AUTH_REGISTRATION_ENABLED=false
 ```
@@ -59,7 +59,7 @@ cookie `__Host-sf_session` (`HttpOnly; Secure; SameSite=Lax`), а в табли�
 
 Письма подтверждения почты и сброса пароля уходят через SMTP-релей. При
 `AUTH_ENABLED=true` обязательны `SMTP_HOST` и `SMTP_FROM` (например,
-`StyleFinder <contact@stylefinder.online>`); `SMTP_USER`/`SMTP_PASSWORD`
+`StilFanya <contact@stylefinder.online>`); `SMTP_USER`/`SMTP_PASSWORD`
 задаются парой. На порту 465 используется TLS сразу (`SMTP_SECURE=true`), на
 587 production требует STARTTLS. До включения аккаунтов у домена отправителя
 должны быть SPF, DKIM и DMARC, выданные провайдером (Yandex Cloud Postbox,
@@ -125,9 +125,11 @@ docker compose --env-file .env.server -f docker-compose.yml --profile tools run 
 PostgreSQL получает только admin-переменные. One-off сервис
 `db-roles` создаёт отдельного владельца миграций и runtime-роль без права менять
 схему. Сервис `nest` получает только runtime-реквизиты, `migrate` — только
-миграционные. Runtime-роль получает DML для таблиц `user`, `user_session`, `email_token`, `login_challenge`, `trusted_device` и `project`, `SELECT`, `INSERT`
-и `UPDATE` для `planner_observations` и `USAGE` только для `user_id_seq` и
-`planner_observations_id_seq`; доступ к migration history, созданию временных объектов
+миграционные. Runtime-роль получает DML для таблиц `user`, `user_session`, `email_token`, `login_challenge`, `trusted_device`, `project` и `subscription`, `SELECT`, `INSERT`
+и `UPDATE` (без `DELETE`: это учётные записи об оплатах) для `planner_observations`,
+`payment_order` и `designer_request`, `USAGE` для `user_id_seq` и
+`planner_observations_id_seq` и `USAGE`/`SELECT` для `payment_order_inv_id_seq`
+(номера счетов Робокассы); доступ к migration history, созданию временных объектов
 и остальным sequence отсутствует. Все роли должны иметь разные имена и пароли.
 
 Если база уже существует, `POSTGRES_ADMIN_USER` и
@@ -165,22 +167,364 @@ NEXT_PUBLIC_YM_COUNTER_ID=113737739
 Не помещайте в переменные с префиксом `NEXT_PUBLIC_` секреты: браузер всё равно
 сможет их прочитать.
 
+### Оплата через Робокассу
+
+Платный планировщик (подписка «Своя комната» 500 ₽ в месяц и разовая
+«Доработка плана профессионалом» 3000 ₽) по умолчанию выключен: в шаблоне
+`PAYMENTS_ENABLED=false` и `NEXT_PUBLIC_PAYMENTS_ENABLED=false`, все маршруты
+`/api/payments/*` отвечают 404, планировщик работает как раньше. Оплата требует
+аккаунтов: при `PAYMENTS_ENABLED=true` без `AUTH_ENABLED=true` API в production
+не запустится. Серверный и публичный флаги включаются и выключаются вместе;
+публичный читается при сборке, поэтому после его смены сайт пересобирается
+(`infra/update-server.sh`).
+
+```env
+NEXT_PUBLIC_PAYMENTS_ENABLED=true
+PAYMENTS_ENABLED=true
+PAYMENTS_NOTIFY_EMAIL=orders@example.ru
+ROBOKASSA_MERCHANT_LOGIN=REPLACE_WITH_SHOP_ID
+ROBOKASSA_TEST_MODE=true
+ROBOKASSA_TEST_PASSWORD1='REPLACE_WITH_TEST_PASSWORD_1'
+ROBOKASSA_TEST_PASSWORD2='REPLACE_WITH_TEST_PASSWORD_2'
+ROBOKASSA_PASSWORD1=''
+ROBOKASSA_PASSWORD2=''
+ROBOKASSA_HASH=md5
+ROBOKASSA_SNO=usn_income
+ROBOKASSA_TAX=none
+ROBOKASSA_RECURRING_ENABLED=false
+ROBOKASSA_RELAY_HOST=
+ROBOKASSA_RELAY_PORT=
+```
+
+- `ROBOKASSA_MERCHANT_LOGIN` — идентификатор магазина из кабинета Робокассы.
+- **Тестовые и боевые пароли.** В кабинете у магазина две пары паролей:
+  боевые (Пароль №1 и №2) и тестовые (раздел тестовых параметров).
+  `ROBOKASSA_TEST_MODE=true` отправляет платежи с `IsTest=1` и подписывает их
+  тестовыми паролями (`ROBOKASSA_TEST_PASSWORD1/2`), `false` — боевыми
+  (`ROBOKASSA_PASSWORD1/2`). При включённой оплате в production режим нужно
+  указать явно, а пароли активной пары обязательны. Пароль №1 подписывает
+  переход на страницу оплаты, Пароль №2 проверяет уведомление об оплате. Пароли
+  хранятся только в `.env.server`, никогда в `NEXT_PUBLIC_*`, в Git или в
+  переписке; API не пишет в журналы ни пароли, ни подписи. В боевом режиме
+  боевой пароль не может совпадать с тестовым: API не запустится и назовёт
+  переменные, но не сами пароли.
+- **Пароли — в одинарных кавычках**, как в примере выше. Без кавычек Docker
+  Compose заменит `$` с буквами после него и может отбросить всё после `#`, и
+  подпись не сойдётся. Если в самом пароле есть одинарная кавычка, задайте в
+  кабинете другой пароль.
+- `ROBOKASSA_HASH` — алгоритм подписи: `md5` (по умолчанию), `sha1`, `sha256`,
+  `sha384` или `sha512`. **Он должен совпадать с алгоритмом, выбранным в
+  технических настройках магазина**, иначе Робокасса отклонит переход на оплату,
+  а API — уведомления о ней.
+- Чеки (Робочеки): `ROBOKASSA_SNO` — система налогообложения ООО (`osn`,
+  `usn_income`, `usn_income_outcome`, `esn`, `patent`), `ROBOKASSA_TAX` — ставка
+  НДС (`none`, `vat0`, `vat5`, `vat7`, `vat10`, `vat20`, `vat22`). Значения
+  уточните у бухгалтера. В боевом режиме `ROBOKASSA_TAX` обязателен, без него
+  API не запустится: с пустым значением данные чека не передаются, и из
+  кабинета Робокасса ставку не подставит. Если у компании своя касса и чеки
+  выдаёт она, укажите `ROBOKASSA_TAX=off`, а `ROBOKASSA_SNO` оставьте пустым.
+  Пустой `ROBOKASSA_SNO` при указанной ставке допустим: систему
+  налогообложения Робокасса возьмёт из кабинета.
+- `PAYMENTS_NOTIFY_EMAIL` — куда приходят письма о заказах доработки плана. О
+  каждом заказе их два: сразу после оплаты — номер заказа, а когда клиент
+  заполнит анкету — отдельное письмо с сегментом цены и его контактами. План
+  комнаты клиент присылает не сюда, а на `contact@stylefinder.online` и
+  указывает номер заказа: этот ящик нужно регулярно читать. Письма идут через
+  тот же SMTP, что и письма аккаунтов. Если письмо не ушло, API пробует снова каждые
+  10 минут в течение 14 дней. После обновления, в котором это появилось, письма
+  об уже оплаченных доработках и анкетах за последние 14 дней придут ещё раз:
+  раньше отправка не отмечалась.
+
+Если после смены настроек API не запускается, причина — в последних строках
+журнала, там названа переменная:
+
+```bash
+docker compose --env-file .env.server -f docker-compose.yml logs --tail=50 nest
+```
+
+В технических настройках магазина в кабинете Робокассы укажите адреса только
+на основном домене (с `www` идёт редирект, а повторный POST после редиректа
+Робокасса может не выполнить):
+
+| Поле | Адрес | Метод |
+| --- | --- | --- |
+| Result URL | `https://stilfanya.ru/api/payments/robokassa/result` | POST |
+| Success URL | `https://stilfanya.ru/payment/success` | GET |
+| Fail URL | `https://stilfanya.ru/payment/fail` | GET |
+
+Доступ выдаётся только по Result URL — уведомлению Робокассы, подписанному
+Паролем №2; страницы Success и Fail лишь показывают статус заказа. Повторное
+уведомление по тому же счёту ничего не меняет. Страница оплаты открывается
+переходом на `https://auth.robokassa.ru`, этот адрес разрешён в CSP
+(`form-action` в `infra/Caddyfile`).
+
+**Потерянное уведомление.** Если клиент заплатил, а уведомление не дошло, API
+сам спрашивает Робокассу (OpStateExt) о боевых заказах старше 10 минут и моложе
+3 дней: сначала каждые 10 минут, потом реже. У одного аккаунта проверяются
+только три последних неоплаченных заказа. Заказ засчитывается, только если
+Робокасса отвечает «оплачен», сумма совпадает и оплата не старше самого заказа.
+От автопродления это не зависит, но `robokassa-relay` (ниже) должен работать. В журнале такой случай виден как
+`payment.missed_notice_recovered`. Если он повторяется, проверьте Result URL в
+кабинете. `payment.missed_notice_failed` значит, что Робокасса считает заказ
+оплаченным, а засчитать его не удалось: действуйте по шагам «Клиент заплатил, а
+доступа нет» в разделе «Заказы и возвраты» ниже. Исключение — причина
+`date-mismatch`: в Робокассе под этим номером старая оплата другого заказа. Не
+возвращайте её, а сдвиньте номера заказов (§5.4).
+
+`payment.state_check_failed` значит, что спросить Робокассу не получилось и
+клиенты с потерянным уведомлением пока ждут. Запись одна на всю проверку:
+`orders` — о скольких заказах не удалось узнать, `reason` — почему:
+
+- `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`, `ENETUNREACH`,
+  `ECONNRESET`, `ETIMEDOUT` — нет связи: проверьте, что `robokassa-relay`
+  работает;
+- `HTTP 500` и другие номера HTTP — сбой на стороне Робокассы: если он не
+  проходит, напишите в её поддержку;
+- `Result.Code 1` — Робокасса не приняла подпись: проверьте боевой Пароль №2 и
+  `ROBOKASSA_HASH`;
+- `Result.Code 4` — под этим номером две оплаты: сверьте номера заказов (§5.4);
+- `unreadable answer` и остальные номера — если повторяются, назовите их
+  поддержке Робокассы.
+
+Одна такая запись не страшна: сайт спросит ещё раз. Если они повторяются,
+причину нужно устранить. Найти все эти события в журнале (он начинается с
+последнего обновления сайта; пустой ответ — их не было):
+
+```bash
+docker compose --env-file .env.server -f docker-compose.yml logs --since=72h nest | grep -E 'payment\.(missed_notice|state_check)'
+```
+
+**Чеки.** Чек с оплатой Робокасса пробивает сама по данным сайта
+(`ROBOKASSA_SNO`, `ROBOKASSA_TAX`). У подписки он один, на полный расчёт: доступ
+открывается сразу. У доработки чеков два: с оплатой уходит чек на предоплату (НДС
+в нём по расчётной ставке, для 22% это 22/122), а когда результат передан клиенту
+— чек на полный расчёт. Второй чек сайт отправляет сам после команды
+`infra/orders.sh done` (раздел «Заказы и возвраты» ниже), через сервис
+`robokassa-receipt-relay`: он пробрасывает TCP только на `ws.roboxchange.com:443`.
+По тестовым заказам чеков нет. С `ROBOKASSA_TAX=off` сайт не отправляет ни первый,
+ни второй чек: оба пробивает компания.
+
+В журнале второй чек виден так (`invId` — номер заказа):
+
+- `payment.final_receipt_sent` — Робокасса приняла чек, `payment.final_receipt_done` —
+  зарегистрировала;
+- `payment.final_receipt_not_sent` — нет связи, чек не ушёл. Сайт повторяет сам
+  каждые 10 минут; если не проходит, проверьте, что `robokassa-receipt-relay`
+  работает;
+- `payment.final_receipt_unknown` — чек ушёл, но ответа нет. Сайт сам его не
+  повторяет, чтобы клиент не получил два чека, а каждые полчаса спрашивает о нём
+  Робокассу;
+- `payment.final_receipt_unconfirmed` — Робокасса не сказала, что с чеком. Если
+  запись повторяется несколько часов, найдите заказ в кабинете;
+- `payment.final_receipt_refused` — Робокасса отказала. `Attach 1000` и
+  `Attach 1001` — не приняла запрос или подпись, `Attach 3` и `Fail` — не
+  зарегистрировала чек, `NotProvided` — чек не предусмотрен: проверьте, что в
+  кабинете включена фискализация. Если причина не ясна, назовите её поддержке
+  Робокассы.
+
+```bash
+docker compose --env-file .env.server -f docker-compose.yml logs --since=72h nest | grep payment.final_receipt
+```
+
+**Автопродление.** Рекуррентные платежи Робокасса включает только по отдельной
+заявке после проверки магазина. Пока одобрения нет, оставьте
+`ROBOKASSA_RECURRING_ENABLED=false`: подписка продаётся как доступ на месяц, за
+3 дня до окончания приходит письмо-напоминание. С `true` при оформлении
+появляется обязательная галочка согласия на ежемесячное автосписание, а API раз
+в час сам списывает следующий месяц через
+`https://auth.robokassa.ru/Merchant/Recurring` (оплату и здесь подтверждает
+Result URL). У Nest нет выхода в интернет, поэтому эти запросы идут через
+сервис `robokassa-relay`: он пробрасывает TCP только на `auth.robokassa.ru:443`,
+TLS устанавливается между Nest и Робокассой напрямую. Пустые
+`ROBOKASSA_RELAY_HOST`/`ROBOKASSA_RELAY_PORT` означают `robokassa-relay:8443`.
+Если списание не проходит 3 дня, автопродление выключается и клиент получает
+письмо. «Отменить автопродление» и «Отменить подписку» в личном кабинете
+оставляют доступ до конца оплаченного срока и денег не возвращают. Отметка об
+отмене снимается, когда клиент сам оплатит подписку снова; запоздавшее
+автосписание её не снимает. В тестовом режиме Робокасса повторные списания не
+проводит, их можно проверить только боевыми платежами. Если ответ Робокассы на
+списание потерялся (обрыв связи, нет уведомления на Result URL), API не списывает
+повторно, пока Робокасса через OpStateExt не подтвердит, что первое списание
+не прошло; такие случаи видны в журнале как `payment.recurring_state_unknown`.
+Подписки, закончившиеся больше 3 дней назад, автоматически не списываются.
+
+Порядок запуска:
+
+1. **Аккаунты.** Включить `AUTH_ENABLED` и `NEXT_PUBLIC_AUTH_ENABLED`, настроить
+   SMTP и выполнить требования 152-ФЗ (выше и в
+   [`docs/launch-checklist.md`](docs/launch-checklist.md)). На сайте должны быть
+   публичная оферта (`/offer`), условия возврата (`/refund`), цены (`/pricing`)
+   и реквизиты ООО — без них магазин не пройдёт модерацию Робокассы. До подачи
+   на модерацию заполнить в `next/src/shared/legal/payment-terms.ts` реквизиты
+   продавца `LEGAL_SELLER` (полное наименование ООО, ИНН из 10 цифр, КПП, ОГРН,
+   юридический и почтовый адрес) и сроки доработки `DESIGNER_SERVICE_TERMS`
+   (п. 4.3 оферты) и согласовать оферту и условия возврата с директором
+   продавца (сделано в декабре 2026 года; юрист тексты не проверял). Пока
+   хоть одно значение в квадратных скобках, страницы показывают плашку
+   «Черновик». На время модерации убрать значок «Бета»:
+   `NEXT_PUBLIC_BETA_BADGE_ENABLED=false` в `.env.server` и обновить сайт —
+   сайты «в разработке» Робокасса не подключает.
+2. **Оплата в тестовом режиме.** Вписать идентификатор магазина и тестовые
+   пароли, `ROBOKASSA_TEST_MODE=true`, `PAYMENTS_ENABLED=true`,
+   `NEXT_PUBLIC_PAYMENTS_ENABLED=true`, обновить сайт. Проверить:
+   `https://stilfanya.ru/api/payments/products` отдаёт список цен; тестовая
+   покупка подписки открывает свою комнату в планировщике; тестовая покупка
+   доработки показывает форму, а письмо приходит на `PAYMENTS_NOTIFY_EMAIL`.
+   В этот период тестовой оплатой (без денег) может воспользоваться любой
+   посетитель сайта. Такие подписки помечаются как тестовые (`is_test`) и
+   действуют только пока `ROBOKASSA_TEST_MODE=true`: после перехода в боевой
+   режим они перестают давать доступ, не продлеваются автоматически, а
+   настоящая оплата начинает новый месяц с сегодняшнего дня. Анкету по
+   тестовому заказу доработки сайт в боевом режиме тоже не примет. Тестовые
+   заказы и подписки остаются в базе для истории; удалять их не нужно.
+3. **Боевой режим.** После модерации магазина, при работающей тестовой оплате
+   (шаг 2), запустить на сервере:
+
+   ```bash
+   cd /root/6-Nebardak && sudo bash infra/payments-live.sh
+   ```
+
+   Скрипт спросит систему налогообложения, ставку НДС и два боевых пароля,
+   проверит их у Робокассы, не трогая работающий сайт и не списывая денег, и
+   только после ответа «да» запишет настройки и перезапустит API. Прежний
+   `.env.server` остаётся рядом с окончанием `.bak-before-live-…`; если API с
+   новыми настройками не поднимется, скрипт сам вернёт прежние и назовёт файл с
+   причиной в `/var/log`. Обрыв связи после «да» ему не мешает. Затем провести
+   одну настоящую оплату. Вернуть её можно в кабинете Робокассы, а доступ после
+   этого закрыть командой из раздела «Заказы и возвраты» ниже. После первых
+   настоящих оплат не возвращать `ROBOKASSA_TEST_MODE=true`: уведомления о них
+   подписаны боевым паролем, и сайт их не примет.
+   `ROBOKASSA_RECURRING_ENABLED=true` — только после одобрения рекуррентных
+   платежей.
+
+Выключить оплату: `PAYMENTS_ENABLED=false` и
+`NEXT_PUBLIC_PAYMENTS_ENABLED=false`, затем обновить сайт. Заказы и подписки
+остаются в базе, планировщик снова работает без ограничений. Пока оплата
+выключена, вторые чеки не уходят. Поэтому сначала закончите оплаченные доработки
+и дождитесь по каждой «Готов» в строке «Второй чек» (раздел «Заказы и возвраты»).
+
+### Заказы и возвраты
+
+Все команды выполняются на сервере, в папке проекта:
+
+```bash
+cd /root/6-Nebardak
+```
+
+**Посмотреть заказы доработки.** Команда только показывает и ничего не меняет:
+
+```bash
+sudo bash infra/orders.sh
+```
+
+Она выводит все оплаченные заказы доработки, новые сверху: номер, дату оплаты,
+почту аккаунта и ответы из анкеты — имя, телефон или Telegram, удобное время,
+ценовой сегмент, комментарий. Пометка «ТЕСТОВЫЙ, денег не было» значит, что
+работать по заказу не нужно. «Ещё не заполнена» — клиент заплатил, но анкету не
+отправил: напишите ему на почту аккаунта. Так заказ не потеряется, даже если
+письмо о нём не дошло. В списке личные данные клиентов: не пересылайте его и не
+показывайте посторонним.
+
+Анкета приходит ещё и отдельным письмом на `PAYMENTS_NOTIFY_EMAIL`. Плана комнаты
+нет ни в списке, ни в этих письмах: клиент сам присылает его на
+`contact@stylefinder.online` и указывает номер заказа. Регулярно читайте этот
+ящик, иначе оплаченная работа не начнётся.
+
+**Доработка готова: отправить второй чек.** Сделайте это в день, когда передали
+результат клиенту. Первый чек был на предоплату, и по закону нужен ещё чек на
+полный расчёт.
+
+1. На сервере выполните команду, подставив свой номер вместо `1005`:
+
+   ```bash
+   sudo bash infra/orders.sh done 1005
+   ```
+
+2. Команда покажет заказ: дату оплаты, сумму и почту, на которую придёт чек.
+   Проверьте их и введите номер заказа ещё раз. Если нажать Enter или ввести
+   что-то другое, ничего не изменится.
+3. Примерно через час посмотрите список заказов (`sudo bash infra/orders.sh`),
+   строку «Второй чек». «Готов» — всё в порядке.
+
+Другие значения этой строки:
+
+- «Ждёт отправки» дольше 20 минут — нет связи с Робокассой, сайт повторяет сам.
+  Если причины в скобках нет, проверьте, что оплату на сайте не выключили.
+- «Робокасса его регистрирует» дольше суток — найдите заказ в кабинете Робокассы.
+  Если второй чек там есть, ничего не делайте. Если нет, напишите в её поддержку:
+  чек принят, но не зарегистрирован. Назовите номер заказа и причину в скобках.
+  Командой такой чек повторно не отправить: Робокасса его уже приняла.
+- «Робокасса отказала» — причина в скобках, расшифровка в разделе «Оплата через
+  Робокассу», абзац «Чеки». Устраните её и повторите команду.
+- «Подтверждения нет» — найдите заказ в кабинете Робокассы. Если второй чек там
+  есть, ничего не делайте. Если его точно нет, повторите команду.
+- «Сайт его не отправляет» — тестовый заказ или первый чек сайт не отправлял.
+
+Если вы вернули деньги за доработку, команду не выполняйте: второй чек тогда не
+нужен. Проверьте в кабинете Робокассы, что к возврату есть чек возврата.
+
+**Клиент заплатил, а доступа нет.** Те же шаги, если оплаченной доработки нет в
+списке заказов.
+
+1. Найдите оплату в кабинете Робокассы и посмотрите номер заказа (номер счёта,
+   `InvId`).
+2. Если заказ там оплачен и ему меньше 3 дней, подождите до часа: сайт сам
+   спросит Робокассу и откроет доступ. Заказ старше двух часов он проверяет
+   реже, иногда раз в 6 часов. Пока ждёте, проверьте, что Result URL в кабинете
+   такой, как в таблице раздела «Оплата через Робокассу», и что
+   `robokassa-relay` работает:
+
+   ```bash
+   docker compose --env-file .env.server -f docker-compose.yml ps robokassa-relay
+   ```
+
+   В ответе должно быть `Up`. Если строки с `robokassa-relay` нет, запустите его:
+
+   ```bash
+   docker compose --env-file .env.server -f docker-compose.yml up -d --no-build robokassa-relay
+   ```
+
+3. Если доступ так и не открылся или заказу больше 3 дней, верните деньги в
+   кабинете Робокассы и попросите клиента оплатить ещё раз.
+
+**Закрыть подписку после возврата денег.** Возврат в Робокассе сам доступ на
+сайте не закрывает.
+
+1. Верните деньги в кабинете Робокассы. Там же посмотрите номер заказа (номер
+   счёта, `InvId`).
+2. На сервере выполните команду, подставив свой номер вместо `1005`:
+
+   ```bash
+   sudo bash infra/orders.sh close 1005
+   ```
+
+3. Команда покажет заказ: почту, сумму, до какого числа доступ сейчас и каким
+   станет. Проверьте, что это нужный человек, и введите номер заказа ещё раз.
+   Если нажать Enter или ввести что-то другое, ничего не изменится.
+
+Команда не переводит и не возвращает деньги. Она забирает месяц, купленный этим
+заказом, и выключает автопродление всей подписки. Если у клиента оплачен только
+этот месяц, доступ закончится сразу; если оплачены и другие месяцы, они
+останутся. Сам заказ остаётся в базе как оплаченный: это учётная запись. Второй
+раз закрыть тот же заказ нельзя. Для заказа доработки команда не нужна: доступа
+он не даёт.
+
 ## 2. DNS и HTTPS
 
 Для production создайте у регистратора:
 
 - `A`-запись корня домена на IPv4 сервера;
 - `AAAA` только если сервер действительно принимает IPv6;
-- при необходимости `CNAME www -> stylefinder.design` и отдельный адрес в
+- при необходимости `CNAME www -> stilfanya.ru` и отдельный адрес в
   Caddyfile.
 
 Проверьте DNS до запуска:
 
 ```bash
-dig +short A stylefinder.design
+dig +short A stilfanya.ru
 ```
 
-При `SITE_ADDRESS=stylefinder.design` Caddy самостоятельно получает сертификат,
+При `SITE_ADDRESS=stilfanya.ru` Caddy самостоятельно получает сертификат,
 слушает `80/443` и перенаправляет HTTP на HTTPS. Данные ACME сохраняются в
 именованном volume `caddy_data`; volume нельзя удалять при обычном обновлении.
 
@@ -200,7 +544,7 @@ SITE_ADDRESS=:80
 
 ```bash
 docker compose --env-file .env.server -f docker-compose.yml config --quiet
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build db caddy next nest smtp-relay robokassa-relay migrate
 docker compose --env-file .env.server -f docker-compose.yml up -d db
 ```
 
@@ -229,9 +573,9 @@ volume. Только затем запускайте `db-roles` и `migrate`. Н
 ```bash
 docker compose --env-file .env.server -f docker-compose.yml ps
 docker compose --env-file .env.server -f docker-compose.yml logs --tail=100 caddy next nest db
-curl -fsS https://stylefinder.design/
-curl -fsS https://stylefinder.design/api/health/live
-curl -fsS https://stylefinder.design/api/health/ready
+curl -fsS https://stilfanya.ru/
+curl -fsS https://stilfanya.ru/api/health/live
+curl -fsS https://stilfanya.ru/api/health/ready
 ```
 
 Временная IP-only проверка:
@@ -269,7 +613,7 @@ git pull --ff-only
 FAILED_RELEASE_SHA="$(git rev-parse HEAD)"
 printf 'Candidate release: %s\n' "$FAILED_RELEASE_SHA"
 docker compose --env-file .env.server -f docker-compose.yml config --quiet
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build db caddy next nest smtp-relay robokassa-relay migrate
 docker compose --env-file .env.server -f docker-compose.yml up -d db
 docker compose --env-file .env.server -f docker-compose.yml --profile tools run --rm db-roles
 docker compose --env-file .env.server -f docker-compose.yml --profile tools run --rm migrate
@@ -294,14 +638,13 @@ docker compose --env-file .env.server -f docker-compose.yml exec -T db sh -c \
 sudo chmod 600 "$BACKUP_FILE"
 ```
 
-Проверьте, что dump читается (команда использует тот же PostgreSQL image):
+Проверьте, что dump читается (команда использует работающий контейнер `db`,
+поэтому версия PostgreSQL совпадает с той, что сделала dump):
 
 ```bash
 sudo test -s "$BACKUP_FILE"
-sudo docker run --rm \
-  -v /var/backups/stylefinder:/backup:ro \
-  postgres:16.15-alpine3.24@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea \
-  pg_restore --list "/backup/$(basename "$BACKUP_FILE")" | head
+sudo cat "$BACKUP_FILE" | docker compose --env-file .env.server -f docker-compose.yml \
+  exec -T db pg_restore --list | head
 ```
 
 Сам файл на том же VPS не является backup. Ежедневную внешнюю копию делает
@@ -388,6 +731,32 @@ bash infra/backup/restore-drill.sh
 `restore drill OK <дата> source=… migrations=N` — это запись о проверке:
 добавьте её в журнал релизов. Непроверенный backup нельзя считать рабочим.
 
+### 5.4. Номера заказов после восстановления рабочей базы
+
+Заказы, сделанные после копии, в восстановленной базе пропадают, и сайт выдал бы
+их номера ещё раз. Робокасса эти номера уже знает: на вопрос о новом заказе она
+ответит про старую оплату. Поэтому сразу после восстановления, до запуска `nest`
+и до того, как снова открыть оплату:
+
+1. Найдите в кабинете Робокассы самый большой номер заказа (номер счёта,
+   `InvId`).
+2. Выполните команду, подставив его вместо `1005`. Она прибавит к нему 1000: из
+   той же нумерации берут номера вторые чеки, а среди заказов их не видно.
+   Пропущенные номера ничему не мешают.
+
+   ```bash
+   echo "SELECT setval('payment_order_inv_id_seq', GREATEST(1005, (SELECT last_value FROM payment_order_inv_id_seq)) + 1000);" |
+     docker compose --env-file .env.server -f docker-compose.yml exec -T db sh -c \
+     'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+   ```
+
+3. Команда покажет число больше вашего хотя бы на 1000: следующий заказ получит
+   номер на единицу больше. Назад нумерацию она не сдвигает.
+4. Отметки о вторых чеках, сделанные после копии, тоже пропали. Прежде чем
+   выполнить `infra/orders.sh done` для доработки, оплаченной до восстановления,
+   найдите её заказ в кабинете Робокассы. Если второй чек там уже есть, команду не
+   выполняйте.
+
 ## 6. Rollback
 
 Не начинайте rollback, пока не определены `PREVIOUS_RELEASE_SHA` и SHA
@@ -396,11 +765,13 @@ bash infra/backup/restore-drill.sh
 
 Если старое приложение совместимо с уже применённой схемой, миграцию не
 откатывайте. Верните код и обязательно пересоберите также migrator, чтобы
-следующий запуск не использовал образ от другого коммита:
+следующий запуск не использовал образ от другого коммита. Список сервисов в
+`build` не указывается: собираются все сервисы из compose-файла того релиза,
+на который возвращаетесь (в релизах до оплаты нет `robokassa-relay`):
 
 ```bash
 git checkout "$PREVIOUS_RELEASE_SHA"
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build
 docker compose --env-file .env.server -f docker-compose.yml up -d --no-build --remove-orphans
 ```
 
@@ -413,15 +784,16 @@ checkout`. В этот момент локальный `migrate` image ещё о
 test "$(git rev-parse HEAD)" = "$FAILED_RELEASE_SHA"
 docker compose --env-file .env.server -f docker-compose.yml --profile tools run --rm --no-deps migrate npm run typeorm:revert-migration:prod
 git checkout "$PREVIOUS_RELEASE_SHA"
-docker compose --env-file .env.server -f docker-compose.yml --profile tools build caddy next nest smtp-relay migrate
+docker compose --env-file .env.server -f docker-compose.yml --profile tools build
 docker compose --env-file .env.server -f docker-compose.yml up -d --no-build --remove-orphans
 ```
 
 После возврата повторите readiness, HTTP-smoke и проверку закрытых портов. Если
 миграция необратима или image неудачного релиза уже потерян, не пытайтесь
 запускать `migration:revert` из старого checkout: восстановите проверенный
-pre-deploy dump по отдельному runbook релиза. Не удаляйте volumes командами
-`down -v` или `volume rm` во время rollback.
+pre-deploy dump по отдельному runbook релиза и, пока оплата закрыта, сдвиньте
+номера заказов (§5.4). Не удаляйте volumes командами `down -v` или `volume rm` во
+время rollback.
 
 ## 7. SSH и firewall
 
@@ -505,7 +877,7 @@ npm run assets:rights:release
 Минимальные проверки production:
 
 - UptimeRobot, HTTP(S)-мониторы с интервалом 5 минут на
-  `https://stylefinder.design/`, `/api/health/live` и `/api/health/ready`
+  `https://stilfanya.ru/`, `/api/health/live` и `/api/health/ready`
   (для ready — keyword `"ok"`); у монитора `/` включить SSL-оповещение об
   истечении сертификата;
 - диск (`/`, `/var/lib/docker` от 80 %) и доступная память (меньше 10 %):

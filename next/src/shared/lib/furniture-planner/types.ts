@@ -335,6 +335,8 @@ export type RoomKind =
     | "children"
     | "office"
     | "hallway"
+    /** Гардеробная: walls lined with wardrobes and a dresser, no bed or sofa. */
+    | "wardrobe-room"
     | "bathroom"
     | "other";
 
@@ -384,6 +386,20 @@ export interface Room {
 
 export interface LayoutPreferences {
     tvTargetCategory?: "sleep" | "living";
+    /**
+     * The designer's passage is 700 mm; 600 only when space is short. When
+     * true the solver first searches with 700 mm and, only if that finds no
+     * plan, once more accepting a 600 mm connected passage from the door.
+     * Validation with this flag accepts the 600 mm passage too.
+     */
+    allowNarrowPassage?: boolean;
+    /**
+     * «Встряхнуть»: a deterministic seed that changes the order positions are
+     * tried in, which of several good plans wins and (in furnishRoom) which
+     * pieces and sizes of the catalogue are used, so each new seed gives a
+     * genuinely different valid plan. The same seed always gives the same plan.
+     */
+    shakeSeed?: number;
 }
 
 export type ValidationCode =

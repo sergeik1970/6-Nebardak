@@ -7,6 +7,9 @@
 
 	# Sessions and CSRF checks are bound to the apex origin (PUBLIC_ORIGIN), so
 	# a page served from www could not sign in. Send www to the apex instead.
+	@legacy host stylefinder.online www.stylefinder.online
+	redir @legacy https://stilfanya.ru{uri} 308
+
 	@www header_regexp www Host ^www\.([^:]+)
 	redir @www https://{re.www.1}{uri} permanent
 
@@ -32,7 +35,8 @@
 		-X-Powered-By
 		# Yandex Metrika: tag.js and its beacons (mc.*), and framing by metrika.yandex.* so its
 		# click and link maps can overlay the site. Session replay (webvisor) is not enabled.
-		Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors https://metrika.yandex.ru https://metrika.yandex.com; form-action 'self'; frame-src https://mc.yandex.ru https://mc.yandex.com; img-src 'self' data: blob: https://mc.yandex.ru https://mc.yandex.com; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://yastatic.net; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com; worker-src 'self' blob:"
+		# form-action: checkout navigates to the Robokassa payment page (auth.robokassa.ru).
+		Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors https://metrika.yandex.ru https://metrika.yandex.com; form-action 'self' https://auth.robokassa.ru; frame-src https://mc.yandex.ru https://mc.yandex.com; img-src 'self' data: blob: https://mc.yandex.ru https://mc.yandex.com; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://mc.yandex.ru https://yastatic.net; connect-src 'self' https://mc.yandex.ru https://mc.yandex.com; worker-src 'self' blob:"
 		Cross-Origin-Opener-Policy "same-origin"
 		Cross-Origin-Resource-Policy "same-origin"
 		X-Content-Type-Options "nosniff"

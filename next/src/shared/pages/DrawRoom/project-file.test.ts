@@ -43,6 +43,15 @@ const scene: DrawingProjectScene = {
             rotation: 90,
             locked: true,
         },
+        {
+            id: "table-and-four-chairs",
+            definitionId: "dining-rect-four",
+            x: 13050,
+            y: 1600,
+            width: 1600,
+            depth: 1800,
+            rotation: 0,
+        },
     ],
     regions: { version: 1, items: [{ signature: "room", name: "Спальня", kind: "bedroom" }] },
 };
@@ -57,6 +66,30 @@ describe("drawing project files", () => {
             ).segments,
         ).toEqual([]);
     });
+    it.each([50, 75, 150, 380, 600])(
+        "opens any outer wall thickness the wall card can save: %i mm",
+        (wallThickness) => {
+            expect(
+                parseDrawingProject(serializeDrawingProject({ ...scene, wallThickness }))
+                    .wallThickness,
+            ).toBe(wallThickness);
+        },
+    );
+    it("keeps each wall's type and a partition's own thickness", () => {
+        const segments = [
+            { ...scene.segments[0], loadBearing: false },
+            {
+                id: "partition",
+                start: { x: 2000, y: 0 },
+                end: { x: 2000, y: 3000 },
+                loadBearing: true,
+                thickness: 250,
+            },
+        ];
+        expect(
+            parseDrawingProject(serializeDrawingProject({ ...scene, segments })).segments,
+        ).toEqual(segments);
+    });
     it.each([
         { doors: [null] },
         { windows: [{ id: "bad", wall: "top", offset: 0, width: -1 }] },
@@ -65,7 +98,11 @@ describe("drawing project files", () => {
         { furniture: [{ id: "unknown", definitionId: "no-such-item" }] },
         { regions: { version: 1, items: [null] } },
         { regions: { version: 1, items: [{ signature: "room", name: "Гараж", kind: "garage" }] } },
-        { wallThickness: 75 },
+        { wallThickness: 40 },
+        { wallThickness: 601 },
+        { wallThickness: "100" },
+        { segments: [{ ...scene.segments[0], thickness: 20 }] },
+        { segments: [{ ...scene.segments[0], loadBearing: "yes" }] },
         {
             radiators: [
                 { id: "r", wall: "top", offset: 0, width: 800, depth: -1, clearanceDepth: 300 },
@@ -83,6 +120,22 @@ describe("drawing project files", () => {
                 }),
             ),
         ).toThrow();
+    });
+    it("renames a repeated door or window id instead of losing the drawing", () => {
+        const window = { id: "window-2", wall: "top", offset: 100, width: 900 };
+        const parsed = parseDrawingProject(
+            JSON.stringify({
+                format: "stylefinder-drawing",
+                version: 1,
+                scene: {
+                    ...scene,
+                    windows: [window, { ...window, offset: 1500 }],
+                },
+            }),
+        );
+        expect(parsed.windows.map((item) => item.id)).toEqual(["window-2", "window-3"]);
+        expect(parsed.windows.map((item) => item.offset)).toEqual([100, 1500]);
+        expect(parsed.segments).toEqual(scene.segments);
     });
     it("rejects foreign files and future schema versions", () => {
         for (const text of [

@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
     createDefaultRoom,
+    furnishRoom,
+    validateLayout,
     getDrawRoomRegions,
     getFurniture,
     getRotatedGeometry,
     getWorldHardClearanceRects,
     getRoomSegment,
+    getWorldBodyRects,
+    rectsIntersect,
     solveRoomVariants,
     solveWithPreferredPlacementFallback,
     type Room,
@@ -22,6 +26,8 @@ import {
     solverFixedFurniture,
 } from "./auto-layout";
 import type { DrawFurniture } from "./furniture";
+import { createRectTemplateRoom } from "./room-template";
+import { ROOM_LAB_GENERATED_CASES } from "@/shared/lib/furniture-planner/room-lab";
 
 const BEDROOM = { "double-bed": 1, "bedside-table": 2, "wardrobe-medium": 1 };
 
@@ -51,6 +57,58 @@ const building: Room = {
 
 describe("auto layout in one room of the drawing", () => {
     const [left, right] = getDrawRoomRegions(building);
+
+    it("keeps the Ryazansky entrance and fits a 1350 mm wardrobe past the small wall steps", () => {
+        const hall: Room = {
+            width: 3000,
+            depth: 5350,
+            geometry: {
+                version: 1,
+                kind: "orthogonal",
+                vertices: [
+                    [0, 0],
+                    [2850, 0],
+                    [2850, 4250],
+                    [2900, 4250],
+                    [2900, 4300],
+                    [3000, 4300],
+                    [3000, 5350],
+                    [0, 5350],
+                    [0, 3700],
+                    [1700, 3700],
+                    [1700, 3650],
+                    [1750, 3650],
+                    [1750, 1000],
+                    [1700, 1000],
+                    [1700, 950],
+                    [0, 950],
+                ].map(([x, y], index) => ({ id: `v${index + 1}`, x, y })),
+            },
+            doors: [
+                {
+                    id: "entrance",
+                    segmentId: "segment-v7",
+                    wall: "bottom",
+                    offset: 1570,
+                    width: 1010,
+                    clearanceDepth: 900,
+                    hinge: "start",
+                    swingDirection: "inward",
+                },
+            ],
+            windows: [],
+        };
+        const [region] = getDrawRoomRegions(hall);
+        const cut = buildRegionSolverRoom(hall, region);
+        expect(cut.status).toBe("ready");
+        if (cut.status !== "ready") return;
+        expect(cut.room.doors).toHaveLength(1);
+        expect(cut.room.doors[0].width).toBe(1010);
+        const result = furnishRoom(cut.room, "hallway");
+        expect(result.placements).toHaveLength(1);
+        expect(result.placements[0]).toMatchObject({ width: 1350, depth: 600 });
+        expect(validateLayout(cut.room, result.placements).valid).toBe(true);
+    });
 
     it("cuts the room out on the 50 mm lattice with its own window and radiator", () => {
         const result = buildRegionSolverRoom(building, left);
@@ -161,6 +219,56 @@ describe("auto layout in one room of the drawing", () => {
         expect(roomFurnitureSet([])).toEqual({});
     });
 
+    it("builds one room's plan around the bed or sofa, whichever piece is the largest", () => {
+        // The set marks its largest piece required: here the corner desk, not the bed.
+        const room = ROOM_LAB_GENERATED_CASES.find(
+            ({ id }) => id === "GEN-children-3000x4000-facing",
+        )!.room;
+        const result = solveRoomVariants(
+            room,
+            buildRoomInstances({ "desk-corner-1600": 1, "single-bed": 1, "wardrobe-small": 1 }),
+            {},
+            3,
+        );
+
+        expect(result.variants).toHaveLength(3);
+        for (const variant of result.variants)
+            expect(variant.profile.label).toMatch(/^Кровать 1-местная /);
+        // The bed stands with its head, not its foot, to the wall.
+        const bed = result.variants[0].placements.find(
+            (item) => item.definitionId === "single-bed",
+        )!;
+        const { width, depth } = getRotatedGeometry(getFurniture("single-bed"), bed.rotation, bed);
+        const gap = {
+            0: bed.y,
+            90: room.width - bed.x - width,
+            180: room.depth - bed.y - depth,
+            270: bed.x,
+        }[bed.rotation as 0 | 90 | 180 | 270];
+        expect(gap).toBe(0);
+    });
+
+    it("places the desk beside a bed, a wardrobe and a dressing table in 3,4 × 4,4 m", () => {
+        const building = createRectTemplateRoom(3400, 4400, 100, 10);
+        const [region] = getDrawRoomRegions(building);
+        const cut = buildRegionSolverRoom(building, region);
+        if (cut.status !== "ready") throw new Error(cut.message);
+        const result = solveRoomVariants(
+            cut.room,
+            buildRoomInstances({
+                "double-bed": 1,
+                "wardrobe-large": 1,
+                desk: 1,
+                "dressing-table": 1,
+            }),
+            {},
+            3,
+        );
+
+        expect(result.status).toBe("success");
+        expect(result.variants[0].placements).toHaveLength(4);
+    });
+
     it("names the rules a piece needs, for a note when it finds no spot", () => {
         expect(placementRules("kitchen-fridge-wide")).toEqual([
             "спиной к стене",
@@ -193,7 +301,8 @@ describe("auto layout in one room of the drawing", () => {
             depth: 700,
             rotation: 0 as const,
         };
-        const instances = buildRoomInstances({ "kitchen-fridge-wide": 1, pouf: 1 });
+        // A coffee table: one of the pieces the designer lets stand in the middle.
+        const instances = buildRoomInstances({ "kitchen-fridge-wide": 1, "coffee-table": 1 });
         const arranged = await arrangeAroundLeftovers(
             room,
             instances,
@@ -205,16 +314,11 @@ describe("auto layout in one room of the drawing", () => {
             "kitchen-fridge-wide",
         ]);
         expect(arranged?.around).toBe(true);
-        // The pouf stays clear of the fridge and of the space to open its doors.
-        const [pouf] = arranged!.core.placements;
-        expect(pouf.definitionId).toBe("pouf");
+        // The table stays clear of the fridge and of the space to open its doors.
+        const [table] = arranged!.core.placements;
+        expect(table.definitionId).toBe("coffee-table");
         const clear = { x: 1050, y: 1000, width: 900, depth: 1600 };
-        expect(
-            pouf.x < clear.x + clear.width &&
-                pouf.x + 500 > clear.x &&
-                pouf.y < clear.y + clear.depth &&
-                pouf.y + 500 > clear.y,
-        ).toBe(false);
+        expect(getWorldBodyRects(table).some((body) => rectsIntersect(body, clear))).toBe(false);
     });
 
     it("furnishes an L-shaped room measured to the millimetre", () => {

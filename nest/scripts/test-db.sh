@@ -4,7 +4,7 @@
 set -eu
 
 name="stylefinder-test-db-$$"
-image="postgres:16.15-alpine3.24@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+image="postgres:16.16-alpine3.24@sha256:39c81b2e7ff2cfdfbe6397eb75bffe03963fe596e17cfe73c0836fc6a8a79ca3"
 password="test-only-db-password"
 
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
@@ -24,5 +24,7 @@ done
 # pg_isready can succeed during the init restart; wait for a real query.
 until docker exec "$name" psql -U postgres -d stylefinder_test -c 'SELECT 1' >/dev/null 2>&1; do sleep 1; done
 
+# The container name is for the spec that runs infra/orders.sh with real psql.
 TEST_DB_HOST=127.0.0.1 TEST_DB_PORT="$port" TEST_DB_PASSWORD="$password" \
+    TEST_DB_CONTAINER="$name" \
     npx jest --config ./test/jest-db.json --runInBand "$@"
