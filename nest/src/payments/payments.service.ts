@@ -81,6 +81,8 @@ export interface SubscriptionView {
     active: boolean;
     activeUntil: string | null;
     autoRenew: boolean;
+    /** The client has cancelled it; access still lasts until `activeUntil`. */
+    cancelled: boolean;
     recurringAvailable: boolean;
 }
 
@@ -400,31 +402,41 @@ export class PaymentsService {
     ): Promise<SubscriptionView> {
         const config = this.config();
         // A month bought in test mode does not count once the shop is live.
-        const rows: Array<{ active_until: Date; auto_renew: boolean }> =
-            await this.dataSource.query(
-                `SELECT "active_until", "auto_renew" FROM "subscription"
-                 WHERE "user_id" = $1 AND (NOT "is_test" OR $2::boolean)`,
-                [userId, config.testMode],
-            );
+        const rows: Array<{
+            active_until: Date;
+            auto_renew: boolean;
+            cancelled_at: Date | null;
+        }> = await this.dataSource.query(
+            `SELECT "active_until", "auto_renew", "cancelled_at" FROM "subscription"
+             WHERE "user_id" = $1 AND (NOT "is_test" OR $2::boolean)`,
+            [userId, config.testMode],
+        );
         const until = rows[0] ? new Date(rows[0].active_until) : null;
         const active = until !== null && until.getTime() > now.getTime();
         return {
             active,
             activeUntil: until ? until.toISOString() : null,
             autoRenew: active && Boolean(rows[0]?.auto_renew),
+            cancelled: active && Boolean(rows[0]?.cancelled_at),
             recurringAvailable: config.recurringEnabled,
         };
     }
 
-    /** Access stays until `active_until`; only future charges stop. */
-    async cancelAutoRenew(userId: number): Promise<void> {
+    /**
+     * Access stays until `active_until` and no money goes back; only future
+     * charges stop. The mark lasts until the client's next payment.
+     */
+    async cancelSubscription(userId: number): Promise<void> {
         this.config();
         await this.dataSource.query(
-            `UPDATE "subscription" SET "auto_renew" = false, "updated_at" = now()
+            `UPDATE "subscription"
+             SET "auto_renew" = false,
+                 "cancelled_at" = COALESCE("cancelled_at", now()),
+                 "updated_at" = now()
              WHERE "user_id" = $1`,
             [userId],
         );
-        this.logger.event("payment.auto_renew_cancelled", { userId });
+        this.logger.event("payment.subscription_cancelled", { userId });
     }
 
     /** The brief for a paid refinement: the order's owner, once. */
@@ -667,6 +679,9 @@ export class PaymentsService {
                     "auto_renew" = CASE
                         WHEN ${kept} OR $4::boolean THEN s."auto_renew"
                         ELSE EXCLUDED."auto_renew" END,
+                    "cancelled_at" = CASE
+                        WHEN ${kept} OR $4::boolean THEN s."cancelled_at"
+                        ELSE NULL END,
                     "recurring_parent_inv_id" = CASE
                         WHEN ${kept} THEN s."recurring_parent_inv_id"
                         WHEN ${fresh} THEN EXCLUDED."recurring_parent_inv_id"

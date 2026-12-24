@@ -110,7 +110,12 @@ describe("waiting for Robokassa's confirmation", () => {
 });
 
 describe("early extension", () => {
-    const status = { active: true, activeUntil: "2027-01-10T09:00:00.000Z", autoRenew: false };
+    const status = {
+        active: true,
+        activeUntil: "2027-01-10T09:00:00.000Z",
+        autoRenew: false,
+        cancelled: false,
+    };
 
     it("is offered only while the subscription runs and nothing renews it", () => {
         expect(canExtendSubscription({ ...status, recurringAvailable: false })).toBe(true);

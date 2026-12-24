@@ -305,6 +305,7 @@ describe("pricing page", () => {
             active: false,
             activeUntil: null,
             autoRenew: false,
+            cancelled: false,
             recurringAvailable,
         });
 
@@ -330,6 +331,7 @@ describe("pricing page", () => {
                 active: true,
                 activeUntil: "2027-01-10T09:00:00.000Z",
                 autoRenew: true,
+                cancelled: false,
                 recurringAvailable: true,
             }),
         );
@@ -347,6 +349,7 @@ describe("pricing page", () => {
                     active: true,
                     activeUntil: "2027-01-10T09:00:00.000Z",
                     autoRenew,
+                    cancelled: false,
                     recurringAvailable,
                 }),
             );
@@ -376,6 +379,7 @@ describe("pricing page", () => {
                 active: true,
                 activeUntil: "2027-01-10T09:00:00.000Z",
                 autoRenew: false,
+                cancelled: false,
                 recurringAvailable: false,
             },
         });

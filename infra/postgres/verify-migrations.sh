@@ -90,8 +90,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 20 THEN
-        RAISE EXCEPTION 'expected 20 applied migrations, got %', applied_migrations;
+    IF applied_migrations <> 21 THEN
+        RAISE EXCEPTION 'expected 21 applied migrations, got %', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table still exists';
@@ -341,7 +341,7 @@ SELECT "id", now() + interval '1 month', false
 FROM "user" WHERE "email" = 'runtime-ci@example.test'
 ON CONFLICT ("user_id") DO UPDATE SET
     "active_until" = GREATEST(s."active_until", now()) + interval '1 month';
-UPDATE "subscription" SET "auto_renew" = false
+UPDATE "subscription" SET "auto_renew" = false, "cancelled_at" = now()
 WHERE "user_id" = (SELECT "id" FROM "user" WHERE "email" = 'runtime-ci@example.test');
 DO $$
 BEGIN
@@ -387,8 +387,9 @@ if dc --profile tools run --rm -T --entrypoint /bin/sh db-roles -c '
     exit 1
 fi
 
-# Four times: AddFinalReceipts, AddPaymentFollowUps, AddSiteActions, then
-# CreatePayments.
+# Five times: AddSubscriptionCancelledAt, AddFinalReceipts, AddPaymentFollowUps,
+# AddSiteActions, then CreatePayments.
+dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
 dc --profile tools run --rm migrate npm run typeorm:revert-migration:prod
@@ -403,8 +404,8 @@ DECLARE
     applied_migrations integer;
 BEGIN
     SELECT COUNT(*) INTO applied_migrations FROM migrations;
-    IF applied_migrations <> 20 THEN
-        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 20', applied_migrations;
+    IF applied_migrations <> 21 THEN
+        RAISE EXCEPTION 'rollback/reapply left % migrations instead of 21', applied_migrations;
     END IF;
     IF to_regclass('public.deals') IS NOT NULL THEN
         RAISE EXCEPTION 'legacy deals table returned after rollback/reapply';
@@ -427,9 +428,10 @@ BEGIN
               ('payment_order', 'final_receipt_id'),
               ('payment_order', 'final_receipt_status'),
               ('payment_order', 'final_receipt_note'),
-              ('payment_order', 'final_receipt_checked_at')
-          )) <> 10 THEN
-        RAISE EXCEPTION 'payment follow-up or receipt columns are missing after rollback/reapply';
+              ('payment_order', 'final_receipt_checked_at'),
+              ('subscription', 'cancelled_at')
+          )) <> 11 THEN
+        RAISE EXCEPTION 'payment follow-up, receipt or cancellation columns are missing after rollback/reapply';
     END IF;
     IF to_regclass('public.site_action_report') IS NULL OR
        to_regprocedure('public.record_site_action(uuid,text)') IS NULL THEN

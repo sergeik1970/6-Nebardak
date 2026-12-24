@@ -11,8 +11,9 @@ import { User } from "../User/user.entity";
 
 /**
  * «Своя комната»: one row per account. Access lasts until `active_until`;
- * cancelling auto-renewal keeps it until then. The row goes with the account.
- * Mirrors migrations/1797000000000-CreatePayments.ts.
+ * cancelling keeps it until then. The row goes with the account.
+ * Mirrors migrations/1797000000000-CreatePayments.ts and
+ * migrations/1800000000000-AddSubscriptionCancelledAt.ts.
  */
 @Entity({ name: "subscription" })
 export class Subscription {
@@ -28,6 +29,10 @@ export class Subscription {
 
     @Column({ name: "auto_renew", type: "boolean", default: false })
     autoRenew: boolean;
+
+    /** Cancelled by the client; cleared when they pay again themselves. */
+    @Column({ name: "cancelled_at", type: "timestamptz", nullable: true })
+    cancelledAt: Date | null;
 
     /** The paid Recurring=true order every child charge refers to. */
     @Column({ name: "recurring_parent_inv_id", type: "bigint", nullable: true })

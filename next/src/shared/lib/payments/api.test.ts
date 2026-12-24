@@ -125,6 +125,7 @@ describe("payments API client", () => {
             active: true,
             activeUntil: "2027-01-10T10:00:00.000Z",
             autoRenew: false,
+            cancelled: false,
             recurringAvailable: false,
         };
         vi.mocked(fetch)
@@ -138,7 +139,7 @@ describe("payments API client", () => {
     });
 
     it("cancels auto-renewal and sends the designer form as writes", async () => {
-        const { cancelAutoRenew, sendDesignerRequest } = await loadApi();
+        const { cancelSubscription, sendDesignerRequest } = await loadApi();
         vi.mocked(fetch)
             .mockResolvedValueOnce(new Response(null, { status: 204 }))
             .mockResolvedValueOnce(json(201, { ok: true }));
@@ -150,7 +151,7 @@ describe("payments API client", () => {
             contactTime: "после 18:00",
         };
 
-        await expect(cancelAutoRenew()).resolves.toBeUndefined();
+        await expect(cancelSubscription()).resolves.toBeUndefined();
         await expect(sendDesignerRequest(request)).resolves.toBeUndefined();
         expect(call(0)).toMatchObject({
             url: "/api/payments/subscription/cancel",

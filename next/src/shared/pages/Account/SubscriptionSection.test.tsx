@@ -11,6 +11,7 @@ const status = (patch: Partial<SubscriptionStatus> = {}): SubscriptionStatus => 
     active: true,
     activeUntil: UNTIL,
     autoRenew: true,
+    cancelled: false,
     recurringAvailable: true,
     ...patch,
 });
@@ -40,14 +41,14 @@ describe("account subscription summary", () => {
         expect(describeSubscription(status())).toEqual({
             title: "Подписка «Своя комната» активна до 10 января 2027 г.",
             details: "Автопродление включено: 500 ₽ спишутся в конце оплаченного месяца.",
-            canCancel: true,
+            cancel: "auto-renew",
         });
     });
 
-    it("keeps access until the end once auto-renewal is off", () => {
+    it("offers to cancel a month paid without auto-renewal", () => {
         const summary = describeSubscription(status({ autoRenew: false }));
 
-        expect(summary.canCancel).toBe(false);
+        expect(summary.cancel).toBe("subscription");
         expect(summary.details).toBe(
             "Автопродление выключено. Доступ сохранится до 10 января 2027 г. Продлить подписку можно новой оплатой.",
         );
@@ -58,7 +59,16 @@ describe("account subscription summary", () => {
             title: "Подписка «Своя комната» активна до 10 января 2027 г.",
             details:
                 "Автосписания сейчас отключены, деньги сами не спишутся. Доступ сохранится до 10 января 2027 г. Продлить подписку можно новой оплатой.",
-            canCancel: true,
+            cancel: "auto-renew",
+        });
+    });
+
+    it("keeps a cancelled subscription until its end and offers nothing more to cancel", () => {
+        expect(describeSubscription(status({ autoRenew: false, cancelled: true }))).toEqual({
+            title: "Подписка «Своя комната» отменена и действует до 10 января 2027 г.",
+            details:
+                "Новых списаний не будет, проекты сохранятся. Если передумаете, продлите подписку новой оплатой.",
+            cancel: null,
         });
     });
 
@@ -68,7 +78,7 @@ describe("account subscription summary", () => {
         );
         expect(
             describeSubscription(status({ active: false, activeUntil: null, autoRenew: false })),
-        ).toMatchObject({ title: "Подписки нет", canCancel: false });
+        ).toMatchObject({ title: "Подписки нет", cancel: null });
     });
 });
 
@@ -87,7 +97,32 @@ describe("account subscription block", () => {
 
         expect(textOf(markup)).toContain("Продлить подписку можно новой оплатой.");
         expect(markup).toMatch(/<a [^>]*href="\/pricing"[^>]*>Тарифы<\/a>/);
-        expect(markup.match(/Отменить автопродление/g)).toHaveLength(2); // only the closed dialog
+        expect(markup).not.toContain("Отменить автопродление");
+    });
+
+    it("cancels a paid month: access stays, no refund, and where to ask for one", () => {
+        const load = { kind: "ready" as const, status: status({ autoRenew: false }) };
+        const markup = render({ load, confirmOpen: true });
+
+        expect(markup.match(/>Отменить подписку</g)).toHaveLength(2); // the block and the dialog
+        expect(textOf(markup)).toContain("Отменить подписку?");
+        expect(textOf(markup)).toContain(
+            "Подписка будет действовать до 10 января 2027 г. Проекты сохранятся и после этой даты. Новых списаний не будет.",
+        );
+        expect(textOf(markup)).toContain(
+            "Сама по себе отмена не возвращает уже оплаченные деньги.",
+        );
+        expect(markup).toMatch(/<a [^>]*href="\/refund"[^>]*>условиях возврата<\/a>/);
+    });
+
+    it("shows a cancelled subscription without a cancel button", () => {
+        const markup = render({
+            load: { kind: "ready", status: status({ autoRenew: false, cancelled: true }) },
+        });
+
+        expect(textOf(markup)).toContain("Подписка «Своя комната» отменена и действует до");
+        expect(markup).not.toMatch(/<button[^>]*>Отменить/);
+        expect(markup).toMatch(/<a [^>]*href="\/pricing"[^>]*>Тарифы<\/a>/);
     });
 
     it("offers both the extension and the cancellation while auto-debit is switched off", () => {
@@ -105,7 +140,7 @@ describe("account subscription block", () => {
 
         expect(textOf(markup)).toContain("Отменить автопродление?");
         expect(textOf(markup)).toContain(
-            "Подписка останется активной до 10 января 2027 г. Новых списаний не будет.",
+            "Подписка будет действовать до 10 января 2027 г. Проекты сохранятся и после этой даты. Новых списаний не будет.",
         );
         expect(textOf(markup)).toContain("Оставить");
     });
@@ -119,7 +154,7 @@ describe("account subscription block", () => {
         });
 
         expect(markup).toContain('href="/pricing"');
-        expect(markup.match(/Отменить автопродление/g)).toHaveLength(2); // only the closed dialog
+        expect(markup).not.toContain("Отменить");
     });
 
     it("reports loading and errors", () => {

@@ -90,8 +90,10 @@ export class PaymentsController {
     @UseGuards(AuthEnabledGuard, AuthGuard)
     @HttpCode(204)
     @Post("subscription/cancel")
-    async cancelAutoRenew(@Req() request: AuthenticatedRequest): Promise<void> {
-        await this.payments.cancelAutoRenew(request.user.id);
+    async cancelSubscription(
+        @Req() request: AuthenticatedRequest,
+    ): Promise<void> {
+        await this.payments.cancelSubscription(request.user.id);
     }
 
     @Throttle(CHECKOUT_THROTTLE)

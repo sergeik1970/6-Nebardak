@@ -401,6 +401,10 @@ describe("PaymentsService", () => {
                 sql.includes(`INSERT INTO "subscription"`),
             )!;
             expect(upsert[0]).toMatch(/OR \$4::boolean THEN s\."auto_renew"/);
+            // A late charge is not a wish to come back; a payment is.
+            expect(upsert[0]).toMatch(
+                /"cancelled_at" = CASE\s+WHEN .* OR \$4::boolean THEN s\."cancelled_at"\s+ELSE NULL END/,
+            );
             expect(upsert[1]).toEqual([7, true, "1000", true, true]);
         });
 
@@ -820,6 +824,7 @@ describe("PaymentsService", () => {
                 {
                     active_until: new Date("2027-01-10T10:00:00.000Z"),
                     auto_renew: true,
+                    cancelled_at: null,
                 },
             ]);
 
@@ -827,6 +832,7 @@ describe("PaymentsService", () => {
                 active: true,
                 activeUntil: "2027-01-10T10:00:00.000Z",
                 autoRenew: true,
+                cancelled: false,
                 recurringAvailable: false,
             });
             // A test month counts only while the shop is in test mode.
@@ -834,6 +840,29 @@ describe("PaymentsService", () => {
                 `(NOT "is_test" OR $2::boolean)`,
             );
             expect(query.mock.calls[0][1]).toEqual([7, true]);
+        });
+
+        it("reports a cancelled subscription as active until its end", async () => {
+            const row = {
+                active_until: new Date("2027-01-10T10:00:00.000Z"),
+                auto_renew: false,
+                cancelled_at: new Date("2026-12-24T10:00:00.000Z"),
+            };
+            const { service } = makeService(() => [row]);
+
+            await expect(
+                service.getSubscription(
+                    7,
+                    new Date("2026-12-25T10:00:00.000Z"),
+                ),
+            ).resolves.toMatchObject({ active: true, cancelled: true });
+            // Over is over: the page then speaks of the end, not of cancelling.
+            await expect(
+                service.getSubscription(
+                    7,
+                    new Date("2027-01-11T10:00:00.000Z"),
+                ),
+            ).resolves.toMatchObject({ active: false, cancelled: false });
         });
 
         it("reports an expired or missing subscription as inactive", async () => {
@@ -855,17 +884,22 @@ describe("PaymentsService", () => {
                 active: false,
                 activeUntil: null,
                 autoRenew: false,
+                cancelled: false,
                 recurringAvailable: false,
             });
         });
 
-        it("switches auto-renewal off and keeps the paid period", async () => {
+        it("cancels the subscription and keeps the paid period", async () => {
             const { service, query } = makeService();
 
-            await service.cancelAutoRenew(7);
+            await service.cancelSubscription(7);
 
             const [sql, parameters] = query.mock.calls[0];
             expect(sql).toMatch(/SET "auto_renew" = false/);
+            // A second click keeps the first date.
+            expect(sql).toContain(
+                `"cancelled_at" = COALESCE("cancelled_at", now())`,
+            );
             expect(sql).not.toMatch(/active_until/);
             expect(parameters).toEqual([7]);
         });

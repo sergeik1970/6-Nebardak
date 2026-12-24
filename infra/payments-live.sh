@@ -297,12 +297,12 @@ case "$RIGHT" in
     0 | 3)
         # An answer that is the same for a wrong password proves nothing.
         if [ "$WRONG" = 1 ]; then
-            CONFIRM=да
+            YES='да, включить'
             printf 'Пароль №2 подходит.\n'
         elif [ "$ACCEPTED" = unknown ]; then
             unchanged "Не удалось проверить ни один пароль. Повторите через несколько минут."
         else
-            CONFIRM=проверю
+            YES='да, и я сразу проверю оплату своей покупкой'
             printf '\nПароль №2 проверить не удалось. Если в нём ошибка, клиент заплатит, а доступ не откроется.\n'
             printf 'Сразу после включения купите подписку сами и убедитесь, что доступ появился.\n'
         fi
@@ -314,12 +314,10 @@ esac
 
 printf '\nМагазин: %s. Чеки: %s. Автопродление: выключено.\n' "$SHOP" "$TAX_LABEL"
 printf 'После этого с клиентов будут списываться настоящие деньги.\n'
-read -rp "Включить? Напишите «$CONFIRM»: " ANSWER || unchanged "Ответа нет."
-case "$ANSWER" in
-    "$CONFIRM") ;;
-    Да | ДА) [ "$CONFIRM" = да ] || unchanged "Отменено." ;;
-    *) unchanged "Отменено." ;;
-esac
+# A number, not a word: over ssh from Windows, Backspace takes one byte of a
+# Russian letter, and the word stays wrong while it looks right on the screen.
+ANSWER=$(menu 'Включить?' "yes=$YES" 'no=нет, ничего не менять') || unchanged "Ответа нет."
+[ "$ANSWER" = yes ] || unchanged "Отменено."
 
 # From here the script ends in one of two states, live or as before, whatever
 # happens to the terminal: signals are ignored, Compose runs in a session of its

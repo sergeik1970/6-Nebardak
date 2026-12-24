@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// What people see after Robokassa sends them back, and the early extension on
-// the prices page: the views have unit tests, this covers their wiring.
+// What people see after Robokassa sends them back, the early extension on the
+// prices page and cancelling in the account page: the views have unit tests,
+// this covers their wiring.
 //
 // Payments are a build-time flag, off in the regular e2e build, so this spec
 // runs like planner-paywall.spec.ts, against a build made with it on:
@@ -43,7 +44,13 @@ const stubApi = async (page: Page, { autoRenew = false } = {}) => {
     await page.route("**/api/auth/session", (route) => route.fulfill({ json: { user } }));
     await page.route("**/api/payments/subscription", (route) =>
         route.fulfill({
-            json: { active: true, activeUntil: UNTIL, autoRenew, recurringAvailable: false },
+            json: {
+                active: true,
+                activeUntil: UNTIL,
+                autoRenew,
+                cancelled: false,
+                recurringAvailable: false,
+            },
         }),
     );
 };
@@ -206,3 +213,79 @@ for (const autoRenew of [false, true]) {
         await expect(dialog.getByRole("button", { name: /Оплатить 500/ })).toBeDisabled();
     });
 }
+
+test("the account page cancels a paid month and keeps it until its end", async ({ page }) => {
+    await stubApi(page);
+    let cancelled = false;
+    let answer = 500;
+    let hold: Promise<void> = Promise.resolve();
+    await page.route("**/api/payments/subscription", (route) =>
+        route.fulfill({
+            json: {
+                active: true,
+                activeUntil: UNTIL,
+                autoRenew: false,
+                cancelled,
+                recurringAvailable: false,
+            },
+        }),
+    );
+    await page.route("**/api/payments/subscription/cancel", async (route) => {
+        await hold;
+        cancelled = answer === 204;
+        await (cancelled
+            ? route.fulfill({ status: 204 })
+            : route.fulfill({
+                  status: answer,
+                  json: { statusCode: 500, message: "Internal server error" },
+              }));
+    });
+    await page.goto("/account");
+
+    const block = main(page).getByRole("region", { name: "Подписка" });
+    const cancel = block.getByRole("button", { name: "Отменить подписку" });
+    const dialog = page.getByRole("dialog", { name: "Отменить подписку?" });
+    await cancel.click();
+    await expect(dialog).toContainText("Подписка будет действовать до");
+    await expect(dialog.getByRole("link", { name: "условиях возврата" })).toHaveAttribute(
+        "href",
+        "/refund",
+    );
+    await dialog.getByRole("button", { name: "Оставить" }).click();
+    await expect(dialog).toBeHidden();
+    expect(cancelled).toBe(false);
+
+    // The server is down: nothing changes on the page, and the button stays.
+    await cancel.click();
+    await dialog.getByRole("button", { name: "Отменить подписку" }).click();
+    await expect(block.getByRole("alert")).toHaveText("Отменить не удалось. Попробуйте ещё раз.");
+    await expect(dialog).toBeHidden();
+
+    answer = 204;
+    await cancel.click();
+    await dialog.getByRole("button", { name: "Отменить подписку" }).click();
+    await expect(block.getByRole("status")).toHaveText("Подписка отменена.");
+    await expect(block).toContainText("Подписка «Своя комната» отменена");
+    await expect(cancel).toHaveCount(0);
+    // The button that opened the dialog is gone, so the keyboard stays here.
+    await expect(block.getByRole("heading", { name: "Подписка" })).toBeFocused();
+
+    await page.reload();
+    await expect(block).toContainText("Подписка «Своя комната» отменена и действует до");
+    await expect(block.getByRole("link", { name: "Тарифы" })).toBeVisible();
+    await expect(cancel).toHaveCount(0);
+
+    // A slow answer does not take the focus from the field a person went on to.
+    cancelled = false;
+    let release = () => {};
+    hold = new Promise((resolve) => (release = resolve));
+    await page.reload();
+    await cancel.click();
+    await dialog.getByRole("button", { name: "Отменить подписку" }).click();
+    await page.evaluate(() => document.querySelector<HTMLDialogElement>("dialog[open]")?.close());
+    const name = main(page).getByLabel("Имя");
+    await name.focus();
+    release();
+    await expect(block.getByRole("status")).toHaveText("Подписка отменена.");
+    await expect(name).toBeFocused();
+});

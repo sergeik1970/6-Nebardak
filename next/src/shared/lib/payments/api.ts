@@ -43,6 +43,8 @@ export interface SubscriptionStatus {
     active: boolean;
     activeUntil: string | null;
     autoRenew: boolean;
+    /** Cancelled by the client; access still lasts until `activeUntil`. */
+    cancelled: boolean;
     /** Robokassa has approved recurring charges for this shop. */
     recurringAvailable: boolean;
 }
@@ -110,10 +112,11 @@ export const getSubscription = (signal?: AbortSignal): Promise<SubscriptionStatu
         signal,
     });
 
-export const cancelAutoRenew = async (): Promise<void> => {
+/** Stops future charges and keeps the paid month; no money goes back. */
+export const cancelSubscription = async (): Promise<void> => {
     await apiRequest<unknown>("/payments/subscription/cancel", {
         method: "POST",
-        fallbackMessage: "Не удалось отменить автопродление. Попробуйте ещё раз.",
+        fallbackMessage: "Отменить не удалось. Попробуйте ещё раз.",
     });
 };
 

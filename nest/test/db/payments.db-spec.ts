@@ -195,10 +195,56 @@ describe("payments on PostgreSQL", () => {
         await expect(
             new SubscriptionLookup(dataSource).isActive(user.id),
         ).resolves.toBe(true);
-        await service.cancelAutoRenew(user.id);
+        await service.cancelSubscription(user.id);
         await expect(service.getSubscription(user.id)).resolves.toMatchObject({
             active: true,
             autoRenew: false,
+            cancelled: true,
+        });
+    });
+
+    it("cancels a subscription until the next payment, not until a late charge", async () => {
+        const pay = async () => {
+            const { invId } = await service.checkout(user, {
+                product: "subscription_month",
+                offerConsent: true,
+                recurringConsent: true,
+            });
+            await service.handleResult(
+                notification(String(invId), "subscription_month", "500.00"),
+            );
+            return String(invId);
+        };
+        const parent = await pay();
+        const until = (await subscriptionOf(user.id)).active_until;
+
+        await service.cancelSubscription(user.id);
+        const cancelled = await subscriptionOf(user.id);
+        expect(cancelled.cancelled_at).not.toBeNull();
+        expect(cancelled.active_until).toEqual(until);
+        await service.cancelSubscription(user.id);
+        expect((await subscriptionOf(user.id)).cancelled_at).toEqual(
+            cancelled.cancelled_at,
+        );
+
+        // A charge sent just before the cancellation and confirmed after it.
+        const [child] = await dataSource.query(
+            `INSERT INTO "payment_order" ("user_id", "user_email", "product", "amount_kopecks", "is_test", "previous_inv_id")
+             VALUES ($1, $2, 'subscription_month', 50000, true, $3) RETURNING "inv_id"`,
+            [user.id, user.email, parent],
+        );
+        await service.handleResult(
+            notification(String(child.inv_id), "subscription_month", "500.00"),
+        );
+        await expect(service.getSubscription(user.id)).resolves.toMatchObject({
+            autoRenew: false,
+            cancelled: true,
+        });
+
+        await pay();
+        await expect(service.getSubscription(user.id)).resolves.toMatchObject({
+            active: true,
+            cancelled: false,
         });
     });
 
